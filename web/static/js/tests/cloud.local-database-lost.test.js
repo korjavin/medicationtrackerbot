@@ -1325,13 +1325,19 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
             shell.locked = true;
             forceCloseDatabase(await (await import('../../../cloud/js/localdb.js')).cachedDb());
             await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+            // The reload message (bd med-4kmt.18) waits for the unlocked app.
+            const notes = () => env.window.document.querySelectorAll('#store-reload-banner').length;
             await boot();
             await expectWaiting();
+            expect(notes()).toBe(0);
             await unlock();
             await boot();
             expect(verdict).toBe('start');
+            expect(notes()).toBe(1);
             expect(shell.state).toBe('has-data');
             expect(await env.window.apiCall('/api/weight?days=0&limit=10')).toHaveLength(1);
+            await boot();
+            expect(notes()).toBe(0);
         });
 
         it('no reload while it stays locked, one after an unlock no event told of', async () => {
