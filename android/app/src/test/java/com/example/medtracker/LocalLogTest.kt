@@ -21,6 +21,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowAlarmManager
 import java.io.File
+import java.io.IOException
 import java.util.concurrent.CountDownLatch
 
 /** bd med-4kmt.14.1: the six ops through MainActivity.onBridge, the lock, the release gate, every deletion. */
@@ -40,6 +41,7 @@ class LocalLogTest {
     @After
     fun gateOn() {
         LocalLog.on = true
+        LocalLog.sync = LogFile.SYNC
     }
 
     private fun drain() {
@@ -285,6 +287,34 @@ class LocalLogTest {
         File(dir, "stuck/x").mkdirs()
         assertEquals("erase failed", error("log.erase"))
         assertEquals("erase failed", error("local.reset"))
+    }
+
+    /** S9b: the log's file is gone, but the disk does not confirm it: failed, nothing else changes, until a try is confirmed. */
+    @Test
+    fun anEraseTheDiskDoesNotConfirmFails() {
+        for (on in listOf(true, false)) for ((name, erase) in erasers) {
+            if (!on && name == "log.erase") continue // no such op then
+            val what = "$name, gate $on"
+            LocalLog.on = true
+            start()
+            LocalLog.on = on
+            LocalState.set(c, LocalState.HAS_DATA)
+            LocalLog.sync = { if (!File(dir, "active").exists()) throw IOException("EIO") else LogFile.SYNC(it) }
+            repeat(2) { // the second one finds no file any more
+                assertFalse(what, erase(::drain))
+                assertFalse(what, dir.exists())
+                assertEquals(what, LocalState.HAS_DATA, LocalState.get(c))
+            }
+            var confirmed = 0
+            LocalLog.sync = { LogFile.SYNC(it); confirmed++ }
+            assertTrue(what, erase(::drain))
+            assertEquals(what, 1, confirmed)
+            assertEquals(what, if (name == "log.erase") LocalState.HAS_DATA else LocalState.NONE, LocalState.get(c))
+            LocalLog.sync = LogFile.SYNC
+        }
+        LocalLog.on = true
+        LocalLog.sync = { if (!File(dir, "active").exists()) throw IOException("EIO") else LogFile.SYNC(it) }
+        for (op in listOf("log.erase", "local.reset")) assertEquals(op, "erase failed", error(op))
     }
 
     /** S9: the log goes first. Not deleted: nothing of the reset happens; the next try does all of it. */

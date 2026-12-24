@@ -54,7 +54,10 @@ object LocalLog {
         return File(File(c.noBackupFilesDir, "log"), address)
     }
 
-    private fun log(c: Context, address: String) = dir(c, address).let { d -> logs.getOrPut(d) { LogFile(d) } }
+    /** Only tests set it: a disk that does not confirm. */
+    @Volatile internal var sync = LogFile.SYNC
+
+    private fun log(c: Context, address: String) = dir(c, address).let { d -> logs.getOrPut(d) { LogFile(d, sync = { sync(it) }) } }
 
     /**
      * The id of a log.append message as the page writes it, {op, args, id} (native/index.js call), read
@@ -135,7 +138,8 @@ object LocalLog {
      * this address's log is left. Without a log to delete and with the gate off it runs at once.
      */
     fun erase(c: Context, address: String, done: (Boolean) -> Unit) {
-        if (!on && !dir(c, address).exists()) return done(true)
+        // Not the address's own folder: after an erase the disk did not confirm it is gone, and still to be confirmed (S9b).
+        if (!on && !dir(c, address).parentFile!!.exists()) return done(true)
         worker.execute {
             val gone = runCatching { log(c, address).erase() }.getOrDefault(false)
             Handler(Looper.getMainLooper()).post { done(gone) }
@@ -155,7 +159,7 @@ object LocalLog {
 class LogFile(
     private val dir: File,
     /** Returns only when a directory's names are on the disk. Tests: one that fails. */
-    private val sync: (File) -> Unit = { d -> FileChannel.open(d.toPath(), StandardOpenOption.READ).use { it.force(true) } },
+    private val sync: (File) -> Unit = SYNC,
     /** Returns only when the bytes are on the disk. Tests: a write that fails halfway. */
     private val write: (RandomAccessFile, ByteArray) -> Unit = { f, bytes -> f.write(bytes); f.fd.sync() },
 ) {
@@ -397,6 +401,8 @@ class LogFile(
         /** In characters of bodies: log.read's largest answer and the largest single row; the largest append of several rows. */
         const val MAX = 5_000_000
         const val MAX_APPEND = 500_000
+        /** Puts a directory's names on the disk. */
+        internal val SYNC: (File) -> Unit = { d -> FileChannel.open(d.toPath(), StandardOpenOption.READ).use { it.force(true) } }
 
         private const val COMPLETED = "complete-"
         /** No dot: [tag] ends the generation with one. */
