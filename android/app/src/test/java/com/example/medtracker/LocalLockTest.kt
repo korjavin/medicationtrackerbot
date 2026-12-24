@@ -133,8 +133,8 @@ class LocalLockTest {
             assertTrue(it.holds(true))
             assertNull("its cancel is final", it.activate(true, true))
         }
-        assertFalse("4 s: open", answered(true, 4_000).holds(true))
-        assertTrue("6 s: asks", answered(true, 6_000).holds(true))
+        assertFalse("9 s: open", answered(true, 9_000).holds(true))
+        assertTrue("11 s: asks", answered(true, 11_000).holds(true))
         for (ok in listOf(true, false)) answered(ok, LocalLock.AWAY_MS + 1).let {
             assertTrue("later: locked, whatever the answer was", it.holds(true))
             assertNotNull("and the return asks", it.activate(true, true))
