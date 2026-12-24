@@ -1359,7 +1359,8 @@
         // A streak's bestDays / goal come along (that slip may have cut the best run).
         const refetchClean = trackerIsLimit(t) && Number((t.progress || {}).cleanDays) === 0;
         const res = await trackerWrite(patchTracker(t.id, dropLog(log.id)), patchTracker(t.id, addLog(log)),
-            () => api(`/api/trackers/${encodeURIComponent(t.id)}/log/${encodeURIComponent(log.id)}`, 'DELETE'),
+            // An un-ticked check is a save to the person: it keeps the save's message.
+            () => api(`/api/trackers/${encodeURIComponent(t.id)}/log/${encodeURIComponent(log.id)}`, 'DELETE', null, { deleting: t.kind !== 'check' }),
             refetchClean ? async () => {
                 const fp = (await serverTrackerRow(api, t.id) || {}).progress || {};
                 if (fp.cleanDays === undefined) return null;
@@ -1385,7 +1386,7 @@
         const without = (x) => ({ ...x, earlierLogs: (x.earlierLogs || []).filter((l) => l.id !== log.id) });
         const res = await trackerWrite(patchTracker(t.id, without),
             patchTracker(t.id, (x) => ({ ...without(x), earlierLogs: [log, ...without(x).earlierLogs] })),
-            () => api(`/api/trackers/${tid}/log/${encodeURIComponent(log.id)}`, 'DELETE'),
+            () => api(`/api/trackers/${tid}/log/${encodeURIComponent(log.id)}`, 'DELETE', null, { deleting: true }),
             () => refreshTrackerRow(api, t.id));
         if (res && !quiet) {
             const what = t.kind === 'check' ? (trackerIsLimit(t) ? 'slip' : 'done day') : `+${fmtNum(log.amount)}`;
@@ -2740,7 +2741,7 @@
         return trackerWrite(
             (prev) => (Array.isArray(prev) ? prev.filter((x) => x.id !== t.id) : prev),
             (cur) => (cur.some((x) => x.id === t.id) ? cur : sortTrackers([...cur, t])),
-            () => api(`/api/trackers/${encodeURIComponent(t.id)}`, 'DELETE'));
+            () => api(`/api/trackers/${encodeURIComponent(t.id)}`, 'DELETE', null, { deleting: true }));
     }
 
     // Manage: every active tracker (tap = edit) plus New tracker.
