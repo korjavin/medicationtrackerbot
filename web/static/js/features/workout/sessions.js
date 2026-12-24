@@ -396,7 +396,7 @@ function renderWorkoutSessionLogs(logsContainer) {
 // empty and inert. A drag fills the boxes it can bring into view (still inert),
 // and once the strip stands on a box the settle goes there like Prev / Next.
 // The gesture itself is the engine's: nothing here detects a swipe.
-const SESSION_STRIP_QUIET_MS = 100; // no scroll event for this long = at rest (WebView 113 has no scrollend)
+const SESSION_STRIP_QUIET_MS = 100; // a tap this soon after a movement was meant for the moving page
 // Spare room below a card, added by _rerenderAfterTick. It belongs to that card:
 // gone when the box is left, gets another exercise or is opened again.
 const SESSION_ROOM_CLASS = 'wg-session-strip__box--room';
@@ -473,43 +473,12 @@ function _renderSessionStrip(container) {
 }
 
 function _bindSessionStrip(strip) {
-    let quiet = null;
-    let nudges = 0; // corrections left since the last finger lifted; 0 while one is down
-    // Chromium 113 drops its snap animation when a vertical scroll starts during
-    // it and leaves the strip between two boxes: go to the nearest. Only once two
-    // fresh frames show it standing: on a busy page the quiet timer can fire
-    // before the engine's own movement is known here, and both would add up.
-    const nudge = (at) => {
-        if (!nudges) return;
-        if (strip.scrollLeft !== at) { wait(); return; }
-        if (_settleSessionStrip(strip)) { nudges = 0; return; }
-        nudges -= 1;
-        strip.scrollLeft = strip.children[Math.round(at / strip.clientWidth)].offsetLeft;
-        wait();
-    };
-    const settle = () => {
-        clearTimeout(quiet);
-        if (_settleSessionStrip(strip)) nudges = 0;
-        else if (nudges) {
-            const at = strip.scrollLeft;
-            requestAnimationFrame(() => requestAnimationFrame(() => nudge(at)));
-        }
-    };
-    const wait = () => { clearTimeout(quiet); quiet = setTimeout(settle, SESSION_STRIP_QUIET_MS); };
-    strip.addEventListener('scroll', () => { _fillSessionBoxesInReach(strip); wait(); }, { passive: true });
-    strip.addEventListener('scrollend', settle);
-    // Pointer events end when the browser takes the scroll; touchend is the finger's own.
-    // touchcancel: the system took the touch, e.g. for a scroll begun during the slide.
-    const lifted = (e) => {
-        if (e.touches.length || 'onscrollend' in window) return; // later engines finish their own snap
-        nudges = 3;
-        wait();
-    };
-    strip.addEventListener('touchstart', (e) => {
-        nudges = 0;
-        // On the touched element itself: a card rebuilt under the finger no longer bubbles to here.
-        ['touchend', 'touchcancel'].forEach((t) => e.target.addEventListener(t, lifted, { passive: true }));
-    }, { passive: true });
+    strip.addEventListener('scroll', () => _fillSessionBoxesInReach(strip), { passive: true });
+    strip._snap = window.WGSnapStrip.bind(strip, {
+        now: () => _settleSessionStrip(strip),
+        paused: () => !window.WorkoutSessionsState.data || !!window.WorkoutSessionsState.closing,
+        rest: (near) => (_settleSessionStrip(strip) ? null : near),
+    });
     _bindSessionTaps(strip);
 }
 
@@ -588,6 +557,24 @@ function _canGoToSessionBox(k) {
     return !_sessionUi().overview && k >= 0 && k <= window.WorkoutSessionsState.logs.length;
 }
 
+// Before the strip leaves the screen (med-5ot3): the end of a slide, see WGSnapStrip's
+// ended(). Nothing to wait for (null) when it stands on the current exercise.
+function _sessionSlideEnded() {
+    const strip = _sessionStrip();
+    return strip && strip.clientWidth && !_stripStandsOn(strip, _sessionBox()) ? strip._snap.ended() : null;
+}
+
+// Prev / Next count from the exercise in view: while the page still moves, or
+// stands between two, that isn't always the current one.
+function _stepSessionBox(by) {
+    const strip = _sessionStrip();
+    const at = strip && strip.clientWidth
+        ? Array.from(strip.children).indexOf(window.WGSnapStrip.nearest(strip)) : _sessionBox();
+    if (!_canGoToSessionBox(at + by)) return;
+    _goToSessionBox(at + by);
+    _placeSessionStrip(strip || _sessionStrip()); // it may be the current one: then nothing was drawn anew
+}
+
 function _goToSessionBox(k) {
     if (!_canGoToSessionBox(k)) return;
     // Notes save on change: leave the field while its card is still there.
@@ -630,9 +617,15 @@ function _renderSessionProgress() {
 
 function toggleWorkoutSessionOverview(open) {
     const ui = _sessionUi();
-    ui.overview = typeof open === 'boolean' ? open : !ui.overview;
-    ui.addStep = false;
-    _rerenderSessionLogs();
+    const overview = typeof open === 'boolean' ? open : !ui.overview;
+    const show = () => {
+        ui.overview = overview;
+        ui.addStep = false;
+        _rerenderSessionLogs();
+    };
+    const ended = _sessionSlideEnded();
+    if (ended) ended.then(show);
+    else show();
 }
 
 function _showSessionExercise(index) {
@@ -3131,10 +3124,10 @@ function renderSessionDetailActions(container) {
     if (!show) return;
 
     const at = _sessionBox();
-    const prev = _wgBtn('', 'wg-workouts-session-actions__prev', () => _goToSessionBox(at - 1));
+    const prev = _wgBtn('', 'wg-workouts-session-actions__prev', () => _stepSessionBox(-1));
     prev.disabled = !_canGoToSessionBox(at - 1);
     prev.append(_wgIco('chev-l', 'wg-ico--sm'), document.createTextNode('Prev'));
-    const next = _wgBtn('', 'wg-workouts-session-actions__next', () => _goToSessionBox(at + 1));
+    const next = _wgBtn('', 'wg-workouts-session-actions__next', () => _stepSessionBox(1));
     next.disabled = !_canGoToSessionBox(at + 1);
     next.append(document.createTextNode('Next'), _wgIco('chev-r', 'wg-ico--sm'));
     container.append(prev, next);
@@ -3159,7 +3152,10 @@ async function closeWorkoutSessionModal() {
     const again = refused && performance.now() - refused < 500;
     if (!again) {
         st.closing = true;
-        try { flushed = await flushPendingAutosave(); } finally { st.closing = false; }
+        try {
+            await _sessionSlideEnded();
+            flushed = await flushPendingAutosave();
+        } finally { st.closing = false; }
     }
     if (!flushed && (again || !(refused && _closeRefused))) {
         if (!_closeRefused) {
@@ -3167,7 +3163,7 @@ async function closeWorkoutSessionModal() {
             safeToast("This change couldn't be saved. Close again to leave without it.", 'error');
         }
         const strip = _sessionStrip();
-        if (strip) _settleSessionStrip(strip);
+        if (strip && !_settleSessionStrip(strip)) strip._snap.wait();
         return;
     }
     // med-laj4: closing a still-running workout that has saved sets is how a
