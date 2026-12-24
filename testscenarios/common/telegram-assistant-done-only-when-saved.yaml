@@ -31,7 +31,7 @@ invariants:
   - With private messages, a message that only teaches the assistant a preference is answered with "Noted. No health record was changed."
   - An interrupted message is never logged twice
   - With the app open twice, each message is logged once and answered once, and the second message is handled after the first
-  - Reminders and their Take, Skip and Snooze buttons work as before, also while a message sent earlier is still being worked on
+  - Reminders and their Take, Skip and Snooze buttons work as before, and on a dose reminder also while a message sent earlier is still being worked on
 covered_by:
   web: web/cloud/js/tests/inbox-apply.test.js
   android: web/cloud/js/tests/inbox-apply.test.js  # shared web code, no native part

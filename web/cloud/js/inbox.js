@@ -182,12 +182,13 @@ async function serverIsUp(fetchImpl) {
 export const INBOX_HELD = 'inbox_held';
 export const inboxHeldError = ({ paused = false } = {}) => Object.assign(new Error(paused ? 'this page leaves the message to another one' : 'another page is working on this message'), { code: INBOX_HELD, paused });
 
-// The kinds that don't wait behind a held message: button taps name their own
-// slot and carry their own time, an import's records have ids of their own, so
-// neither refers to an earlier text. Everything else waits, also a kind this
-// version does not know. The constants live in inbox-apply.js, which imports
-// this file.
-const PASSES_HELD = new Set(['intake_slot_action', 'workout_session_action', 'measure_reminder_action', 'vitals_import']);
+// The kinds that don't wait behind a held message: a tap on a dose or
+// measurement reminder names its own slot and time, an import's records have ids
+// of their own, so neither refers to an earlier text. Everything else waits. A
+// workout tap too: completing a session that a Skip already closed moves the
+// rotation on a second time. So does a kind this version does not know. The
+// constants live in inbox-apply.js, which imports this file.
+const PASSES_HELD = new Set(['intake_slot_action', 'measure_reminder_action', 'vitals_import']);
 
 // clearInbox drops the whole server-side backlog and returns the count cleared.
 // This DISCARDS any un-applied sealed events — the same recovery trade
@@ -240,7 +241,7 @@ export function getUnopenableCount() {
 //      on the server by its applier (claimInboxEvent). When another page holds
 //      it (`held`), the texts, commands and photos behind it wait: they may
 //      refer to it ("make that two"), so rule 4 holds for them across devices
-//      too. Taps and imports go on (PASSES_HELD).
+//      too. Dose and measurement taps and imports go on (PASSES_HELD).
 //
 // One event's failure must not strand the rest: we log it, skip its ack (so it
 // is retried next drain) and continue. That holds for an event this device
@@ -419,7 +420,7 @@ export function startInboxPolling(ctx, {
         // is swallowed rather than falling into the catch below: the drain DID
         // make progress, so a failed recompute must not arm the poll backoff.
         await Promise.resolve(onApplied(result)).catch((e) => console.error('[inbox] onApplied failed', e));
-      } else if (!result.held && (result.wedged || result.stalled || result.failed > (result.unopenable || 0))) {
+      } else if (result.wedged || result.stalled || result.failed > (result.unopenable || 0)) {
         // No progress this tick: wedged, a leading flush-false stall, or every
         // event failed to APPLY (a poison event that throws in apply). Back off
         // on ANY such no-progress drain, not just the flush-false one — the byte

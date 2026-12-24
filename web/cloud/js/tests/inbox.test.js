@@ -585,16 +585,20 @@ describe('startInboxPolling', () => {
     });
 
     // bd med-w6gx.62: another page is working on the first message. It is free
-    // again within minutes, so the poll keeps its pace, also next to a failure.
-    it('keeps full cadence while another page holds a message', async () => {
+    // again within minutes, so the poll keeps its pace. A tap or import behind it
+    // that fails or can't be flushed still backs it off, like without a held one.
+    it.each([
+        ['nothing else', { failed: 0 }, 4],
+        ['only seals it cannot open', { failed: 1, unopenable: 1 }, 4],
+        ['a failed event', { failed: 1 }, 2],
+        ['a stalled flush', { failed: 1, stalled: true }, 2],
+    ])('polling while another page holds a message, next to %s', async (_name, extra, polls) => {
         vi.useFakeTimers();
-        for (const report of [{ applied: 0, failed: 0, held: true }, { applied: 0, failed: 1, held: true }]) {
-            const drain = vi.fn(async () => report);
-            const stop = startInboxPolling(ctx, { apply: () => {}, intervalMs: 1000, doc: fakeDoc('visible'), drain });
-            await vi.advanceTimersByTimeAsync(4000);
-            expect(drain).toHaveBeenCalledTimes(4);
-            stop();
-        }
+        const drain = vi.fn(async () => ({ applied: 0, held: true, ...extra }));
+        const stop = startInboxPolling(ctx, { apply: () => {}, intervalMs: 1000, doc: fakeDoc('visible'), drain });
+        await vi.advanceTimersByTimeAsync(4000);
+        expect(drain).toHaveBeenCalledTimes(polls);
+        stop();
         vi.useRealTimers();
     });
 
