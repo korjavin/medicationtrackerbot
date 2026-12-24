@@ -159,7 +159,7 @@ export default async function lockStore(ctx) {
       const fresh = async (extras) => { await shell(`am force-stop ${pkg}`); await sleep(1500); const asked = await start(extras); await attach(); return asked; };
       // Both hooks: the yes arrives 0.5 s after the stop and is handled 6 s later, long after the return got the focus.
       await fresh('--ez wgQALateAnswer true --ez wgQALateHandling true');
-      await check('turn on, handled after the return', { askedBefore: false, askedByItself: true, askedAfterRestart: true }, async () => {
+      await check('turn on, handled after the return', { handledAfterFocus: true, askedByItself: true, askedAfterRestart: true }, async () => {
         await page.evaluate(() => document.querySelector('#settings-local-lock-toggle').click());
         await ctx.waitFor(CREDENTIAL_FIELD, 20_000);
         await sleep(1000);
@@ -168,11 +168,19 @@ export default async function lockStore(ctx) {
         await shell('input keyevent KEYCODE_HOME');
         await sleep(2500);
         await shell(`am start -W -n ${main}`);
-        const row = { askedBefore: await has(CREDENTIAL_FIELD, 1000) };
+        // In front with the focus, and no prompt: from here on neither onResume nor the focus can bring one.
+        const row = {};
+        for (let i = 0; i < 20 && !row.focusAt; i++) {
+          if ((await shell('dumpsys window displays | grep mCurrentFocus || true')).includes(main)) row.focusAt = Number(await shell('date +%s'));
+          else await sleep(100);
+        }
         row.askedByItself = await has(CREDENTIAL_FIELD, 12_000);
         row.unlockButton = await has({ text: 'Unlock' }, 500);
         await ctx.shot('handled-after-return');
-        row.answers = (await shell('logcat -d -s WGLOCK:I | grep answer | tail -2')).split('\n').map((l) => l.replace(/.*WGLOCK *: /, ''));
+        // "waiting": no stop came between the return and the handling, the hook's 6 s ran out. focusAt is in whole seconds.
+        row.answers = (await shell('logcat -d -v epoch -s WGLOCK:I | grep answer | tail -2')).trim().split('\n').map((l) => [Number(l.trim().split(/\s+/)[0]), l.replace(/.*answer after /, '').trim()]);
+        const [arrived, handled] = row.answers;
+        row.handledAfterFocus = arrived?.[1] === 'onStop' && handled?.[1] === 'waiting' && row.focusAt + 1 < handled[0];
         row.askedAfterRestart = await fresh('');
         return row;
       });
