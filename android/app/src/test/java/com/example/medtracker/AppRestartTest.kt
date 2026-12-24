@@ -65,7 +65,7 @@ class AppRestartTest {
         val reply = { s: String -> replies += s; Unit }
         MainActivity::class.java.declaredMethods.single { it.name == "onBridge" }.apply { isAccessible = true }
             .invoke(a, JSONObject().put("op", op).put("id", 1).put("args", args).toString(), Uri.parse(origin), main, reply)
-        if (op == "local.reset") afterTheLog()
+        if (op == "local.reset" || op == "local.erase") afterTheLog()
         assertTrue("$op answered ${replies.size} times: $replies", replies.size <= 1)
         return replies.firstOrNull()?.let { JSONObject(it) }
     }
