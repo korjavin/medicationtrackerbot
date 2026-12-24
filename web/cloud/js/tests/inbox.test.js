@@ -569,7 +569,7 @@ describe('inbox.js — drainInbox', () => {
             });
             vi.spyOn(console, 'warn').mockImplementation(() => {});
             server = { ops: [], inbox: [{ id: 41, created_at_unix: 1, ct: VECTOR.sealed_b64 }], takesOps: true };
-            Object.assign(server, { script: [], replies: [], hangs: '', hung: 0 });
+            Object.assign(server, { script: [], replies: [], onReply: async () => {}, hangs: '', hung: 0, claim: { holder: null, closed: false }, claimExpired: false });
             vi.stubGlobal('fetch', vi.fn(async (input, { method = 'GET', body, signal } = {}) => {
                 const url = new URL(String(input), 'https://x.test');
                 const json = (value) => new Response(JSON.stringify(value), { status: 200 });
@@ -577,8 +577,22 @@ describe('inbox.js — drainInbox', () => {
                     server.hung++;
                     return new Promise((_, reject) => { signal?.addEventListener('abort', () => reject(signal.reason)); });
                 }
-                if (url.pathname.endsWith('/claim')) return json({ state: 'mine' }); // one page: always its own
-                if (url.pathname === '/api/telegram/reply-edit') server.replies.push(JSON.parse(body).text);
+                if (url.pathname.endsWith('/claim')) { // ClaimInboxEvent (cloudstore); `claimExpired` stands for its clock
+                    const { holder, closed = false } = JSON.parse(body);
+                    const { claim } = server;
+                    const mine = claim.holder === holder;
+                    if (mine || (!closed && (!claim.holder || (server.claimExpired && !claim.closed)))) {
+                        server.claim = { holder, closed: closed || (mine && claim.closed) };
+                        server.claimExpired = false;
+                        return json({ state: 'mine' });
+                    }
+                    return server.claimExpired && claim.closed && !closed
+                        ? new Response('{"state":"abandoned"}', { status: 410 }) : new Response('{"state":"held"}', { status: 409 });
+                }
+                if (url.pathname === '/api/telegram/reply-edit') {
+                    await server.onReply();
+                    server.replies.push(JSON.parse(body).text);
+                }
                 if (body && Array.isArray(JSON.parse(body).messages)) {
                     let next = server.script.shift();
                     while (typeof next === 'function') { await next(); next = server.script.shift(); }
@@ -696,6 +710,45 @@ describe('inbox.js — drainInbox', () => {
                 expect(await notes()).toEqual(['one', 'two']);
                 expect(server.replies).toEqual([DONE]);
                 expect(server.inbox).toEqual([]);
+            });
+
+            // A reload makes a new page: the claim of the old one has to run out.
+            const reloaded = { claim: (id, opts) => claimInboxEvent(id, { ...opts, holder: 'reloaded' }) };
+            it.each([
+                ['before the first save: the reloaded page runs it all', 0, ['one', 'two'], DONE],
+                ['after the first save: the reloaded page says to check', 1, [], UNSURE],
+            ])('a reset and a reload %s', async (_when, saves, kept, answer) => {
+                const script = both();
+                script.splice(saves, 0, () => resetLocalSync(vaultCtx));
+                expect(await read(script)).toEqual(HELD);
+                expect(await read(both(), reloaded)).toEqual(HELD);
+                server.claimExpired = true;
+                expect(await read(both(), reloaded)).toEqual({ applied: 1, failed: 0 });
+                expect(await notes()).toEqual(kept);
+                expect(server.replies).toEqual([answer]);
+            });
+
+            it('a reset while "Done" is on its way: the readings are on the server already', async () => {
+                server.onReply = otherTabReset;
+                await read(both());
+                server.onReply = async () => {};
+                await resetLocalSync(vaultCtx);
+                expect(await notes()).toEqual(['one', 'two']);
+                await read(both());
+                expect(await notes()).toEqual(['one', 'two']);
+                expect(new Set(server.replies)).toEqual(new Set([DONE]));
+                expect(server.inbox).toEqual([]);
+            });
+
+            it('no "Done" while the readings are not on the server; the next pass uploads them and answers', async () => {
+                server.takesOps = false;
+                expect(await read(both())).toEqual({ applied: 0, failed: 0, stalled: true });
+                expect(server.replies).toEqual([]);
+                server.takesOps = true;
+                expect(await read(both())).toEqual({ applied: 1, failed: 0 });
+                expect(await notes()).toEqual(['one', 'two']);
+                expect(server.replies).toEqual([DONE]);
+                expect(server.script).toHaveLength(3);
             });
 
             it('a save that reached the server before the reset stays, once, and the answer says to check', async () => {

@@ -40,7 +40,7 @@ import { cancelMedRefire, rearmMedRefire } from './reminders.js';
 import { CATALOG, createDispatcher } from './mcp-responder.js';
 import { createTGAgent } from './tg-agent.js';
 import { claimInboxEvent, deadline, inboxHeldError, INBOX_CLAIM_TRUST_MS, INBOX_CLAIM_TTL_MS, INBOX_HELD } from './inbox.js';
-import { recordsPort, ORIGIN_EXTERNAL, deviceValues, watchReset } from './sync.js';
+import { recordsPort, ORIGIN_EXTERNAL, deviceValues, flushConfirmed, watchReset } from './sync.js';
 
 export const INTAKE_SLOT_ACTION = 'intake_slot_action';
 export const TG_COMMAND = 'tg_command';
@@ -1049,7 +1049,7 @@ async function keepClaim(run, { closed = false } = {}) {
 // reply. A failed run is answered and acked, never re-run; only a run that was
 // INTERRUPTED (no reply on its marker) before any tool write gets one retry —
 // see the marker rule below (bd med-ramv).
-export async function applyTGText(event, eventId, { agent, records, verbosity = 'detailed', now = Date.now, editReply = editTelegramReply, claim = claimInboxEvent, watch = async () => async () => false }) {
+export async function applyTGText(event, eventId, { agent, records, verbosity = 'detailed', now = Date.now, editReply = editTelegramReply, claim = claimInboxEvent, watch = async () => async () => false, flush = async () => true }) {
   const wiped = await watch(); // before the marker is read
   // ...rest, not (text, opts): a plain confirmation must call editReply with
   // exactly two arguments, the shape every other caller and stub expects.
@@ -1098,12 +1098,21 @@ export async function applyTGText(event, eventId, { agent, records, verbosity = 
       replyScope: (rest[0] && rest[0].trialConsentScope) || '',
       ...(attempts ? { attempts } : {}),
     });
-    if (run.wroteFlag) await stopIfReset(run, () => markWrote(records, run, now));
+    if (run.wroteFlag) await uploaded(run, () => markWrote(records, run, now));
     await reply(text, ...rest);
+  };
+  // "Done" only for what is on the server: a reset while the reply is on its way
+  // could still wipe it. Not uploaded: no answer yet, the next pass sends the
+  // stored one.
+  const uploaded = async (current, mayHaveLanded) => {
+    const flushed = await flush();
+    await stopIfReset(current, mayHaveLanded);
+    if (!flushed) throw inboxHeldError({ paused: true });
   };
 
   if (marker) {
     if (marker.reply) {
+      await uploaded({ wiped });
       // replyScope rides along so a replayed trial-consent refusal keeps its
       // "Allow trial AI" button — the text says "Tap Allow", so re-issuing it
       // button-less would point at nothing. Absent for every other answer,
@@ -1304,7 +1313,7 @@ export function createInboxRouter(ctx, { records, now, timeZone }) {
 // in place of the Telegram tap's own relay chain calls (pass no-op
 // rearmRefire / cancelRefire with it) — apishim's reconcileMedChains, the
 // in-app action's. A Telegram tap passes none.
-export function createInboxApplier(ctx, { records: recordsOverride, now = Date.now, editReply = editTelegramReply, rearmRefire = rearmMedRefire, cancelRefire = cancelMedRefire, onOutOfDate = queueMedsOutOfDate, reconcileChains = null, foodAI: foodAIOverride, activityAI: activityAIOverride, agent: agentOverride, prefs: prefsOverride, history: historyOverride, claim = claimInboxEvent, watch = recordsOverride ? undefined : watchReset } = {}) {
+export function createInboxApplier(ctx, { records: recordsOverride, now = Date.now, editReply = editTelegramReply, rearmRefire = rearmMedRefire, cancelRefire = cancelMedRefire, onOutOfDate = queueMedsOutOfDate, reconcileChains = null, foodAI: foodAIOverride, activityAI: activityAIOverride, agent: agentOverride, prefs: prefsOverride, history: historyOverride, claim = claimInboxEvent, watch = recordsOverride ? undefined : watchReset, flush = recordsOverride ? undefined : () => flushConfirmed(ctx) } = {}) {
   // A Telegram-drained /bp must repaint an open BP screen (med-d5t.10), so this
   // is explicitly external even though that is already the default. deferFlush:
   // an applied event's writes only queue to 'pending'; drainInbox pushes them
@@ -1421,7 +1430,7 @@ export function createInboxApplier(ctx, { records: recordsOverride, now = Date.n
       const { verbosity } = await reminders.getDeliveryPref();
       if (performance.now() < claimPausedUntil.get(eventId)) throw inboxHeldError({ paused: true });
       try {
-        await applyTGText(event, eventId, { agent, records, verbosity, now, editReply, claim, watch });
+        await applyTGText(event, eventId, { agent, records, verbosity, now, editReply, claim, watch, flush });
       } catch (e) {
         if (e && e.code === INBOX_HELD) throw e;
         console.error('[inbox] free-text message failed, leaving it to another page', eventId, e);

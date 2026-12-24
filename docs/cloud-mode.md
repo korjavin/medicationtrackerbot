@@ -777,11 +777,11 @@ A drain that took doses shows one receipt toast (kit RT1/RT2: "N doses taken" or
 
   **Reset local sync keeps the mailbox (bd med-rxhu).** It used to call `DELETE /api/inbox` too, which threw away waiting Takes the dialog never mentioned. The route stays only for older clients (the pinned 1.0 apps too) and deletes nothing: it answers `{"cleared":0}`, and their reset goes on. Deleting the account removes the rows. So an event that opens but whose ops the server refuses for good would wedge sync again after a reset; none is known, and it needs a fix in the app, not a reset. A reset in the middle of a drain (this tab or another) must not cost a message either: it wipes `pending`, and a flush with nothing pending says true, so `drainInbox` takes a `watchReset()` (`sync.js`: `syncEpoch` plus the shared `syncGen`) before it reads the key and, when the store was wiped since, stops without acking; the next drain applies the event again. A store that has not pulled the server's whole tail since (`hasCaughtUp`) drains nothing: it may lack the marker of a message that was already run.
 
-  The free-text assistant watches for the reset too, before every step, every save and its answer (`stopIfReset`, `inbox-apply.js`), because what it saved is gone and "Done" would be wrong. It stops without an answer, and the message stays queued. What the next pass does:
+  The free-text assistant watches for the reset too, before every step, every save and its answer (`stopIfReset`, `inbox-apply.js`), because what it saved is gone and "Done" would be wrong. It stops without an answer, and the message stays queued. A run that saved something uploads it before it answers, so a reset while the answer is on its way finds it on the server; when the upload fails there is no answer yet, and the next pass sends the stored one. What the next pass does:
 
   | At the reset | Next pass |
   |---|---|
-  | Nothing saved yet | runs it from the start. After a reload the claim of the old page has to expire first (150 s) |
+  | Nothing saved yet | runs it from the start. After a reload the claim of the old page has to expire first (150 s). A run without a save that was already storing its answer has `closed` the claim: then as in the reload row below, although nothing was to be saved |
   | Saved, not yet on the server, and this page goes on (the reset was in another tab) | runs it from the start; every reading is saved once |
   | Saved, not yet on the server, and this page was reloaded | the claim is `closed`, so after 150 s the answer is "This may not have been saved. …" and nothing is run again |
   | A save had reached the server | its marker (`wrote`) comes back with the pull: after the 2 min lease "This may not have been saved. …", never run again |
