@@ -40,6 +40,14 @@
         loads = Number(window.sessionStorage.getItem('wg-qa-loads') || 0) + 1;
         window.sessionStorage.setItem('wg-qa-loads', String(loads));
     } catch (_) { /* no storage: stays 1 */ }
+    // The iOS shell's invite slot as this launch found it, asked before the app
+    // can clear it. A link left by another scene opens its join dialog over this
+    // one, but only when the 10 minutes still hold at the pinned 23:00: run()
+    // fails on the link itself, at any hour (bd med-7hr6). ?invite=1 is a link
+    // opened during this launch (a flow test's).
+    const bridge = window.webkit?.messageHandlers?.wgNative;
+    const leftInvite = bridge && !new URLSearchParams(window.location.search).has('invite')
+        ? bridge.postMessage({ op: 'invite.pending', args: {} }).catch(() => null) : null;
     qa.done = run(scene).catch((e) => publish({ scene, ok: false, error: String((e && e.message) || e) }));
 
     // Time-dependent text ("Now 05:28", "in 3h 25m", past/future readings)
@@ -85,6 +93,7 @@
         const def = (Array.isArray(list) ? list : list.scenes || []).find((s) => s.name === name);
         const nativeOnly = def && (def.nativeOnly !== undefined ? def.nativeOnly : def.name.startsWith('native-'));
         if (!def || nativeOnly) throw new Error(`no in-page scene "${name}"`);
+        if (await leftInvite && !(def.args || []).includes('-wgQACapture')) throw new Error('an invite link from an earlier scene is still in the shell\'s slot');
         // checkAuth (bootstrap.js) awaits the local boot, then the first
         // switchTab sets currentTab and the same sync callback runs the deep
         // links: once currentTab is set and a task has passed, the app owns no

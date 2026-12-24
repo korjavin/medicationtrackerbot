@@ -695,6 +695,22 @@ describe('iOS visual QA driver (med-y5xx.1)', () => {
         expect(window.document.getElementById('wg-firstrun-overlay')).not.toBeNull();
     }, 20000);
 
+    // The join dialog shows over a later scene only when the link is under 10
+    // minutes old at the pinned 23:00, so the driver judges the slot, not the age.
+    it('fails a scene that starts with another scene\'s invite link in the shell slot, whatever its age (med-7hr6)', async () => {
+        const { window } = env;
+        expect(await load('today')).toBeNull();
+        let slot = { url: 'https://demo.qa.test/claim#a.b', receivedAt: 0 };
+        window.webkit = { messageHandlers: { wgNative: { postMessage: vi.fn(async ({ op }) => {
+            if (op === 'invite.pending') return slot;
+            throw new Error(`unsupported: ${op}`);
+        }) } } };
+        expect(await load('today')).toMatchObject({ ok: false, error: expect.stringContaining('invite link') });
+        expect(await load('add-device-from-link')).toMatchObject({ ok: true }); // its own link
+        slot = null;
+        expect(await load('today')).toMatchObject({ ok: true, failed: [] });
+    });
+
     it.each(['sleep', 'steps', 'hr', 'spo2', 'missing'])('rejects incorrect rendered Health values (%s) while the API remains correct', async (defect) => {
         const { window } = env;
         expect(await load('today')).toBeNull();
