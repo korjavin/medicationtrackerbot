@@ -257,6 +257,8 @@ class Notifications(private val activity: Activity, private val diag: (String) -
         private const val SLACK = 5L
         /** Rows missed by more than this (the phone was off) are dropped, not posted late. */
         private const val STALE = 3600L
+        /** [armAfterRestart]'s look back. */
+        private const val LOST = 60L
 
         private const val PREFS = "reminders"
         /**
@@ -521,6 +523,19 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             val e = s.edit().remove(HOST).remove(ROWS).remove(POSTED)
             s.all.keys.filter { it.startsWith(QUEUE) }.forEach { e.remove(it) }
             e.commit()
+            arm(c)
+        }
+
+        /**
+         * [arm] in a process that follows a restart (bd med-4kmt.19). On a full phone neither what was posted
+         * nor the page's newer rows may have reached the disk, so an older row there may have rung and been
+         * taken already: it must not ring again. Only the last [LOST] seconds can hold the alarm that went
+         * off while the old process ended. The mark holds in memory, for every later arm and [Fire] too.
+         */
+        internal fun armAfterRestart(c: Context) {
+            val s = store(c)
+            val floor = System.currentTimeMillis() / 1000 - LOST
+            if (s.getLong(POSTED, 0) < floor) s.edit().putLong(POSTED, floor).apply()
             arm(c)
         }
 

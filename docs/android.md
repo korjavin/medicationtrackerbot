@@ -1278,8 +1278,10 @@ a forced throw and a forced out-of-memory do not stop the start;
 **`app-restart`** (bd med-4kmt.19; dispatch alone, on API 34 = WebView 113 and API
 35 = WebView 124): [the restart](#the-restart-on-a-full-phone-bd-med-4kmt19) called on
 the plain document. In front: a new process, the cut's line before its first WebView
-line, never "in-use", 1, 2, 3 in a row, 2 with `fresh`, a message sent behind the
-call unanswered. In the background: nothing starts; opened by hand 0 and the message
+line, never "in-use" at its end, 1, 2, 3 in a row, also with `quiet` (no message, an owed
+one stays), 2 with `fresh`, a message sent behind the call unanswered. A fourth within a
+minute: ended, not started, the system message on the screen, also without the
+notification permission. In the background: nothing starts; opened by hand 0 and the message
 owed. Ended by hand after a restart, opened from the launcher and from Recents: 0.
 
 **`lock-prompt`** (bd med-5yht; dispatch alone, on API 34 and 35, ~30 min): the
@@ -1702,7 +1704,8 @@ WebView 113.
   bytes=<n>` (with `unsynced <class>` if only the sync failed), `clean`, `bad`, `no-folder`, `no-log`, `not-needed` (the WebView is
   new enough), `changed` (the file grew while it was read) or `error <class>`;
   for the MANIFEST also `no-current`, `no-name` and `no-file`. `no-folder`,
-  `not-needed`, `no-lock`, `in-use` (another process has the database open) and an
+  `not-needed`, `no-lock`, `in-use` (another process has the database open; tried again
+  for about a second [after a restart](#the-restart-on-a-full-phone-bd-med-4kmt19)) and an
   error while taking the lock stand for both files, in the log's line.
   The two times add up to all that the check adds to a start, but for storing the
   last line. No path, no content. `clean`, `not-needed` and `no-folder` say that nothing was
@@ -1747,7 +1750,8 @@ opened it again; Android 15, WebView 124). So the page opens nothing, calls
 `app.restart`, and the new process makes the cut before the first WebView
 ([`AppRestart.kt`](../android/app/src/main/java/com/example/medtracker/AppRestart.kt)).
 
-- **Order:** the page's process is ended (`WebViewRenderProcess.terminate()`;
+- **Order:** the page's process is ended (`WebViewRenderProcess.terminate()`, where the
+  WebView has a process of its own;
   `destroy()` alone only queues its work on the thread that ends here), the `shell`
   and `diag` settings still waiting in `apply()` are written, the owed message is
   noted, the app is started again, its process ends. Nothing after the first step
@@ -1769,16 +1773,23 @@ opened it again; Android 15, WebView 124). So the page opens nothing, calls
 - **`note`**: the app restarted by itself and the page has not told the person yet. In
   `wg_local_state`, set by a restart without `fresh` or `quiet`; cleared by
   `local.state {noted: true}`, `local.reset` and `LocalWipe.run`. A full phone may
-  refuse it, so the launch carries it too, under the number's rule. It is missing only
-  when it could not be stored and the app was not started again.
+  refuse it, so the launch carries it too, under the number's rule, and each start, stop
+  and restart tries to store it again. It is missing only when the disk refused it up to
+  the end of a process that no restart followed.
 - **`quiet`**: `app.restart {quiet: true}` counts like any other, but sets no new `note`
   and keeps an owed one: the start's first reading failed, no save was lost.
 - **`full`**: `app.restart {full: true}` said that the phone had no room, for the
   message's extra line. Only in the launch, never stored: `false` after a restart that
-  only ended the app. It ends with the message.
+  only ended the app. It ends with the message. Only a restart that sets a message counts:
+  with `quiet` or `fresh` it is ignored, and an owed message keeps what it said.
 - **Reminders:** an alarm that goes off while the process ends is lost, and with it the
   next one. The first start after a restart sets it again from the stored rows, also
-  behind the app lock and at "can't be opened".
+  behind the app lock and at "can't be opened". It looks back one minute only: on a full
+  phone an older row on the disk may have rung already, and the dose been taken. So a
+  reminder that fell into an end without a start doesn't ring if the app is opened later
+  than that, nor one that is late because exact alarms are off; Today shows the dose.
+- **The old process still has the database open** (`in-use`): the cut is tried again for
+  about a second, only in a process a restart started and before its first WebView.
 - **A save picker answered after the process ended:** the file to save is gone. The
   empty document the picker has just made is deleted, and the app says that the file
   could not be saved. A file with content, or an older one, is never deleted.

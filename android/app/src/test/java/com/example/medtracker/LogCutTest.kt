@@ -73,7 +73,10 @@ class LogCutTest {
     }
 
     @After
-    fun noWebViewPackage() = webView(null)
+    fun noWebViewPackage() {
+        webView(null)
+        AppRestart.carried = null
+    }
 
     @Test
     fun everyFileGetsTheScriptsAnswerAndNothingElseInTheFolderChanges() {
@@ -524,7 +527,8 @@ class LogCutTest {
     }
 
     /** Another process that takes LOCK as the engine does, a record lock of the whole file. [use] runs while it lives. */
-    private fun <T> otherProcess(use: (answer: String) -> T): T {
+    private fun <T> otherProcess(use: (answer: String) -> T): T = holding { answer, _ -> use(answer) }
+    private fun <T> holding(use: (answer: String, letGo: () -> Unit) -> T): T {
         val source = File(c.cacheDir, "Hold.java").apply {
             writeText("""
                 class Hold { public static void main(String[] a) throws Exception {
@@ -534,7 +538,7 @@ class LogCutTest {
         }
         val p = ProcessBuilder(System.getProperty("java.home") + "/bin/java", source.path, File(dir, "LOCK").path).redirectErrorStream(true).start()
         try {
-            return use(p.inputStream.bufferedReader().readLine() ?: "nothing")
+            return use(p.inputStream.bufferedReader().readLine() ?: "nothing") { p.outputStream.close(); p.waitFor() }
         } finally {
             p.outputStream.close()
             p.waitFor()
@@ -562,6 +566,53 @@ class LogCutTest {
         LogCut.beforeWebView(c) // the next process, the old one gone
         for (n in listOf("000007.log", "MANIFEST-000002")) assertEquals(164L, File(dir, n).length())
         assertEquals("LOCK as it was, its time too", before["LOCK"], state()["LOCK"])
+    }
+
+    /** bd med-4kmt.19: the process that app.restart ended may let go of the lock a moment after the new one's App.onCreate. */
+    @Test
+    fun afterARestartTheCutWaitsForTheOldProcessToLetGo() {
+        bothHalf()
+        holding { answer, letGo ->
+            assertEquals("got it", answer)
+            LogCut.atStart(c)
+            assertEquals("no wait before the activity", 224L, File(dir, "000007.log").length())
+            AppRestart.carried = 1
+            val end = thread { Thread.sleep(300); letGo() }
+            LogCut.beforeWebView(c)
+            end.join()
+        }
+        for (n in listOf("000007.log", "MANIFEST-000002")) assertEquals(164L, File(dir, n).length())
+        assertTrue("${lines()}", " cut bytes=60 " in lines().last())
+        put("000007.log", half)
+        LogCut.beforeWebView(c) // the second WebView, over an engine
+        assertEquals("once", 224L, File(dir, "000007.log").length())
+    }
+
+    @Test
+    fun aLockThatIsNeverLetGoEndsTheWaitAndIsNotTriedAgain() {
+        bothHalf()
+        val before = state()
+        otherProcess { _ ->
+            AppRestart.carried = 0
+            LogCut.atStart(c)
+            LogCut.beforeWebView(c)
+            assertEquals("no restart, no second try", 1, lines().size)
+        }
+        fresh()
+        bothHalf()
+        otherProcess { _ ->
+            LogCut.atStart(c)
+            AppRestart.carried = 1
+            val t0 = System.nanoTime()
+            LogCut.beforeWebView(c)
+            val ms = (System.nanoTime() - t0) / 1_000_000
+            assertTrue("waited $ms ms", ms in 900..10_000)
+        }
+        assertEquals(before.keys, state().keys)
+        assertEquals(224L, File(dir, "000007.log").length())
+        assertTrue("${lines()}", " in-use " in lines().last())
+        LogCut.beforeWebView(c)
+        assertEquals("the lock is free now, but an engine may be open", 224L, File(dir, "000007.log").length())
     }
 
     @Test

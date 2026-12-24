@@ -275,6 +275,20 @@ class AppRestartTest {
         assertFalse("shown", full(JSONObject().put("noted", true)))
         nextProcess(restart(args = fresh)!!)
         assertFalse(full())
+        // full belongs to the message its own restart sets: quiet and fresh set none, and an older one keeps what it said.
+        AppRestart.carried = 0
+        nextProcess(restart()!!)
+        for (other in listOf("fresh", "quiet")) {
+            nextProcess(restart(args = JSONObject().put(other, true).put("full", true))!!)
+            assertTrue(LocalState.owed(c))
+            assertFalse("$other adds nothing to an older message", full())
+        }
+        AppRestart.carried = 0
+        nextProcess(restart(args = JSONObject().put("full", true))!!)
+        for (other in listOf("fresh", "quiet")) {
+            nextProcess(restart(args = JSONObject().put(other, true))!!)
+            assertTrue("$other takes nothing from it", full())
+        }
         restart(activity(resumed = false), JSONObject().put("full", true))
         nextProcess(Intent())
         assertTrue(LocalState.owed(c))
@@ -300,6 +314,67 @@ class AppRestartTest {
         LocalState.shown(c)
         assertNull("no restart before", next { nextProcess(Intent()) })
         Notifications.clear(c)
+    }
+
+    /** The disk of a full phone may still hold a row that rang and was taken; one that fell into the restart must come. */
+    @Test
+    fun afterARestartOnlyTheLastMinuteCanStillRing() {
+        val nm = c.getSystemService(NotificationManager::class.java)
+        shadowOf(nm).setNotificationsEnabled(true)
+        ShadowAlarmManager.setCanScheduleExactAlarms(true)
+        val alarms = c.getSystemService(AlarmManager::class.java)
+        val now = System.currentTimeMillis() / 1000
+        fun row(tag: String, at: Long) = JSONObject().put("fireAtUnix", at).put("body", "b").put("tag", "s:$tag")
+        fun onDisk(vararg rows: JSONObject) = c.createDeviceProtectedStorageContext().getSharedPreferences("reminders", Context.MODE_PRIVATE)
+            .edit().clear().putString("host", LocalOrigin.HOST).putString("rows", JSONArray(rows.toList()).toString()).commit()
+        fun next() = shadowOf(alarms).peekNextScheduledAlarm()?.triggerAtTime?.div(1000)
+        val sent = restart()!!
+
+        onDisk(row("old", now - 300), row("later", now + 600))
+        nextProcess(sent)
+        assertEquals("the old one is not armed", now + 600, next())
+        Notifications.Fire().onReceive(c, Intent())
+        assertEquals("nor posted with another", emptyList<String>(), nm.activeNotifications.map { it.tag })
+        Notifications.arm(c)
+        assertEquals("nor by a later arm of this process", now + 600, next())
+
+        onDisk(row("old", now - 300), row("in-the-restart", now - 10), row("later", now + 600))
+        nextProcess(sent)
+        assertEquals(now - 10, next())
+        Notifications.Fire().onReceive(c, Intent())
+        assertEquals(listOf("s:in-the-restart"), nm.activeNotifications.map { it.tag })
+        assertEquals(now + 600, next())
+        Notifications.clear(c)
+    }
+
+    /** "Start new" opens without a message about records that are gone. */
+    @Test
+    fun aResetForgetsTheMessageAlsoOneOnlyTheLaunchHolds() {
+        nextProcess(restart(args = JSONObject().put("full", true))!!)
+        assertTrue(LocalState.owed(c))
+        assertTrue(bridge(activity(), "local.reset")!!.getBoolean("result"))
+        assertFalse(LocalState.owed(c))
+        val after = state().getJSONObject("result")
+        assertFalse(after.getBoolean("note") || after.getBoolean("full"))
+    }
+
+    /** The disk refused the message, so only the launch brought it: stored as soon as there is room. */
+    @Test
+    fun aCarriedMessageIsStoredAtTheNextChance() {
+        val sent = restart()!!
+        for ((name, chance) in listOf<Pair<String, () -> Unit>>(
+            "the next start" to {},
+            "onStop" to { AppRestart.keepNote(c) },
+            "a quiet restart" to { restart(args = JSONObject().put("quiet", true)) },
+            "Try again" to { restart(args = fresh) },
+        )) {
+            c.getSharedPreferences(LocalState.FILE, Context.MODE_PRIVATE).edit().clear().commit()
+            nextProcess(sent)
+            if (name != "the next start") c.getSharedPreferences(LocalState.FILE, Context.MODE_PRIVATE).edit().clear().commit()
+            chance()
+            nextProcess(Intent()) // Android ended the app, opened by hand
+            assertTrue(name, LocalState.owed(c))
+        }
     }
 
     @Test
