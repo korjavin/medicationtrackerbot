@@ -22,11 +22,12 @@ export default async function reminderDueStart(ctx) {
   const deviceNow = async () => Number(await shell('date +%s'));
   const posted = async (tag) => (await shell('cmd notification list')).split('\n').map((l) => l.trim().split('|'))
     .some((k) => k[1] === pkg && k[3] === tag);
-  /** The shell's lines since `from` (epoch s): { t, arm: next } or { t, fire: through, due }. */
-  const lines = async (from) => (await shell('logcat -d -v epoch -s Notifications:I')).split('\n').map((l) => {
+  /** The shell's lines since `from` (epoch s): { t, arm: next } or { t, fire: through, due }; { t, go } is this script's own mark. */
+  const lines = async (from) => (await shell('logcat -d -v epoch -s Notifications:I QADUE:I')).split('\n').map((l) => {
     const t = Number((l.match(/^\s*(\d+\.\d+)/) || [])[1]);
     const arm = l.match(/: arm \w+ next=(\d+)/);
     const fire = l.match(/: fire posted \d+ of (\d+) due through=(\d+)/);
+    if (l.includes('QADUE')) return { t, go: true };
     return arm ? { t, arm: +arm[1] } : fire ? { t, fire: +fire[2], due: +fire[1] } : null;
   }).filter((l) => l && l.t >= from);
   /** On the device itself: at `sec` (its clock) plus `ms`, run `cmd`. */
@@ -92,9 +93,13 @@ export default async function reminderDueStart(ctx) {
     r.starts = [];
     for (let i = 0; i < 3; i++) {
       await close();
-      const from = Number(await shell(`date +%s.%N; ${main} >/dev/null`));
+      const from = await deviceNow();
+      await shell(`log -t QADUE go; ${main}`);
       await sleep(12_000);
-      r.starts.push((await lines(from)).filter((l) => l.arm).map((l) => +(l.t - from).toFixed(2)));
+      const l = await lines(from);
+      const go = l.find((x) => x.go);
+      expect(go, `no mark in the log: ${JSON.stringify(l)}`);
+      r.starts.push(l.filter((x) => x.arm && x.t > go.t).map((x) => +(x.t - go.t).toFixed(2)));
     }
     const first = r.starts.map((s) => s[0]).sort((a, b) => a - b)[1];
     expect(first > 0, `no list after a start: ${JSON.stringify(r.starts)}`);
