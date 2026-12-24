@@ -539,6 +539,7 @@ class Notifications(private val activity: Activity, private val diag: (String) -
          * Account or mode switch, local erase: the previous vault's reminders go — the scheduled
          * rows, the ones already in the shade (their text and tap belong to that vault) and its
          * queued button presses; the new page sends its own. Reminders are the app's only notifications.
+         * The Today widget's list goes here too, not at the callers, so no caller can forget it.
          */
         fun clear(c: Context) {
             manager(c).cancelAll()
@@ -547,6 +548,7 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             s.all.keys.filter { it.startsWith(QUEUE) }.forEach { e.remove(it) }
             e.commit()
             arm(c)
+            TodayWidget.clear(c)
         }
 
         /** The last row this process knows as posted; a full phone may have refused to store it. */
@@ -619,9 +621,6 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             channel(nm)
             // A row from a page before med-9d1a has no url: its section.
             val path = ReminderPath.sanitize(row.optString("url").ifEmpty { ReminderPath.legacy(row.optString("section")) })
-            // The URL is the intent's identity, so each row target keeps its own PendingIntent.
-            val tap = Intent(ACTION_TAP, Uri.parse("https://$host$path"), c, MainActivity::class.java)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
             val body = row.optString("body")
             val n = Notification.Builder(c, CHANNEL)
                 .setSmallIcon(android.R.drawable.ic_popup_reminder)
@@ -630,10 +629,21 @@ class Notifications(private val activity: Activity, private val diag: (String) -
                 .setStyle(Notification.BigTextStyle().bigText(body))
                 .setCategory(Notification.CATEGORY_REMINDER)
                 .setAutoCancel(true)
-                .setContentIntent(PendingIntent.getActivity(c, 0, tap, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+                .setContentIntent(tap(c, host, path))
             if (tag != null) buttons(row).forEach { n.addAction(button(c, host, tag, it, row)) }
             nm.notify(tag, id, n.build())
         }
+
+        /** Opens [host]'s vault on a sanitized [path] ([tappedPath]); also the Today widget's tap. */
+        internal fun tap(c: Context, host: String, path: String): PendingIntent {
+            // The URL is the intent's identity, so each row target keeps its own PendingIntent.
+            val i = Intent(ACTION_TAP, Uri.parse("https://$host$path"), c, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            return PendingIntent.getActivity(c, 0, i, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        }
+
+        /** The vault the last schedule came from; null after [clear]. */
+        internal fun host(c: Context): String? = store(c).getString(HOST, null)
 
         /**
          * Take (behind the device unlock) / Snooze 30 min / Skip (no unlock) for [Act]. The data URI (tag +

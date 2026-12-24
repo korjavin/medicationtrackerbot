@@ -5,6 +5,7 @@ import { listRecords, listRecordsInRange, readAllLiveRecords, readAllRawRecords,
 import { recomputeAndPush, scheduleReminderRecompute } from '../reminders.js';
 import { openDb, cachedDb, dropCachedDb, onCachedDbDropped } from '../localdb.js';
 import { mergeSleep } from '../../../domain/healthsource.js';
+import { device, failRecordPut, failRecordPutOnce, fixtureAccount, syncServer } from './helpers/two-devices.js';
 
 // reauthenticate() dynamic-imports unlock.js for the passkey ceremony; the real
 // module drives navigator.credentials, which doesn't exist in jsdom.
@@ -940,9 +941,9 @@ describe('writeRecord does not await the background oplog push (med-eas.77)', ()
     }
   });
 
-  // bd med-ejgf: hasCaughtUp gates first-run W1. An accepted push stamps
-  // lastSyncedAt even when a peer interleaved and the re-pull failed, so only
-  // the last page of a successful pull may mark the mirror caught up.
+  // bd med-ejgf: hasCaughtUp gates first-run W1. Only the last page of a
+  // successful pull may mark the mirror caught up. Nor is a push that a peer
+  // interleaved "Synced" while its re-pull fails (bd med-w614).
   it('a failed pull plus an accepted mispredicted push is not caught up; a full pull is', async () => {
     await seedMeta({ localLastSeq: 0, lastSnapshotSeq: 0 });
     let pullOk = false;
@@ -962,7 +963,7 @@ describe('writeRecord does not await the background oplog push (med-eas.77)', ()
     await pullOnOpen(ctx);
     await writeRecord(ctx, 'note', { recordId: 'note-1', text: 'hello' });
     await flushConfirmed(ctx);
-    expect((await getSyncStatus(ctx)).lastSyncedAt).not.toBeNull(); // the push was accepted
+    expect((await getSyncStatus(ctx)).lastSyncedAt).toBeNull(); // accepted, but no peer can read it yet
     expect(await hasCaughtUp()).toBe(false);
 
     pullOk = true;
@@ -5585,5 +5586,398 @@ describe('another tab\'s reset or same-millisecond edit (med-0vdh)', () => {
       expect(await getAll('records')).toEqual([]);
       expect(await getAll('pending')).toEqual([]);
     });
+  });
+});
+
+// bd med-w614: a snapshot claims every change up to the cursor, and the server
+// deletes those. A device whose cursor passed a change it never stored would
+// drop that change for the whole account at its next ordinary compaction.
+describe('ordinary compaction claims only what this device holds', () => {
+  afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.resetModules(); });
+
+  const bp = (id) => ({ recordId: id, clientTs: 1751000000000, deleted: false, systolic: 120, diastolic: 80, measured_at: '2026-07-02T08:00:00Z' });
+
+  // The account's saved state holds bp-1; saveOnB adds bp-2 as a change.
+  async function setup() {
+    const server = syncServer();
+    const ctx = await fixtureAccount();
+    const b = await device(server, ctx);
+    await b.sync.pullOnOpen(ctx);
+    await b.sync.writeRecord(ctx, 'bp', bp('bp-1'));
+    expect(await b.sync.flushConfirmed(ctx)).toBe(true);
+    expect(await b.sync.forceSnapshot(ctx)).toBe('synced');
+    return {
+      server,
+      ctx,
+      saveOnB: async (id = 'bp-2') => {
+        b.use();
+        await b.sync.writeRecord(ctx, 'bp', bp(id));
+        expect(await b.sync.flushConfirmed(ctx)).toBe(true);
+      },
+      // What B and a new device hold once A has compacted.
+      expectNothingLost: async () => {
+        expect(server.snapshots).toHaveLength(2);
+        b.use();
+        await b.sync.pullOnOpen(ctx);
+        const onB = await b.ids(/^bp-/);
+        const c = await device(server, ctx);
+        await c.sync.pullOnOpen(ctx);
+        expect({ onB, onServer: await c.ids(/^bp-/) }).toEqual({ onB: ['bp-1', 'bp-2'], onServer: ['bp-1', 'bp-2'] });
+      },
+    };
+  }
+
+  // Past SNAPSHOT_THRESHOLD, each write pushed at once.
+  async function writeUntilCompaction(a, ctx) {
+    for (let i = 0; i < 510; i += 1) {
+      await a.sync.writeRecord(ctx, 'weight', { recordId: `w-${i}`, clientTs: 1751000000000 + i, deleted: false, weight: 70 });
+      await a.sync.flushConfirmed(ctx);
+    }
+  }
+
+  it('another device saves after this one pulled', async () => {
+    const { server, ctx, saveOnB, expectNothingLost } = await setup();
+    const a = await device(server, ctx);
+    await a.sync.pullOnOpen(ctx);
+    await saveOnB();
+    a.use();
+    await writeUntilCompaction(a, ctx);
+    await expectNothingLost();
+  }, 30000);
+
+  it('the pull of the changes fails, this device writes, a later pull works', async () => {
+    const { server, ctx, saveOnB, expectNothingLost } = await setup();
+    await saveOnB();
+    const a = await device(server, ctx);
+    server.opsDown = true;
+    await a.sync.pullOnOpen(ctx);
+    expect(await a.ids(/^bp-/)).toEqual(['bp-1']);
+    for (let i = 0; i < 510; i += 1) {
+      await a.sync.writeRecord(ctx, 'bpgoal', { recordId: `early-${i}`, clientTs: 1 + i, deleted: false }, undefined, { flush: false });
+    }
+    expect(await a.sync.flushConfirmed(ctx)).toBe(false);
+    expect(server.snapshots).toHaveLength(1); // only B's: this device lacks bp-2
+    server.opsDown = false;
+    await a.sync.pullOnOpen(ctx);
+    await writeUntilCompaction(a, ctx);
+    await expectNothingLost();
+  }, 30000);
+
+  it.each([
+    ['one pulled change', 'bp-2'],
+    ['the saved state', 'bp-1'],
+  ])('this device could not store %s once', async (_what, id) => {
+    const { server, ctx, saveOnB, expectNothingLost } = await setup();
+    await saveOnB();
+    const a = await device(server, ctx);
+    failRecordPutOnce(id);
+    await a.sync.pullOnOpen(ctx).catch(() => {}); // refusing out loud is fine too
+    expect(await a.ids(/^bp-/)).not.toContain(id);
+    await a.sync.pullOnOpen(ctx);
+    await writeUntilCompaction(a, ctx);
+    await expectNothingLost();
+  }, 30000);
+
+  const count = (server, what) => server.requests.filter((r) => r === what).length;
+  const writeWeights = async (a, ctx, n, from = 0) => {
+    for (let i = from; i < from + n; i += 1) {
+      await a.sync.writeRecord(ctx, 'weight', { recordId: `w-${i}`, clientTs: 1751000000000 + i, deleted: false, weight: 70 });
+      await a.sync.flushConfirmed(ctx);
+    }
+  };
+
+  // `body` posted as a change of record `id`, encrypted for the seq it gets.
+  async function postChange(server, ctx, seq, id, body) {
+    const { nonce, ct } = await encryptRecord({
+      kData: ctx.kData, accountId: ctx.accountId, recordType: 'bp', recordId: id, seq, plaintext: new TextEncoder().encode(body),
+    });
+    const res = await server.fetch('/api/sync/ops', {
+      method: 'POST', body: JSON.stringify({ ops: [{ record_type_tag: `bp:${id}`, nonce: toBase64(nonce), ct: toBase64(new Uint8Array(ct)) }] }),
+    });
+    expect((await res.json()).assigned).toEqual([seq]);
+  }
+
+  it.each([
+    ['cannot be decrypted', 99, '{}'],
+    ['is not JSON', 0, 'not json'],
+    ['is null', 0, 'null'],
+    ['has no id', 0, '{"systolic":120}'],
+  ])('a change that %s is passed over, what follows it lands', async (_what, wrongBy, body) => {
+    const { server, ctx } = await setup(); // seqs 1 (bp-1) and 2 (the snapshot's bump)
+    const { nonce, ct } = await encryptRecord({
+      kData: ctx.kData, accountId: ctx.accountId, recordType: 'bp', recordId: 'bp-bad', seq: 3 + wrongBy, plaintext: new TextEncoder().encode(body),
+    });
+    await server.fetch('/api/sync/ops', { method: 'POST', body: JSON.stringify({ ops: [{ record_type_tag: 'bp:bp-bad', nonce: toBase64(nonce), ct: toBase64(new Uint8Array(ct)) }] }) });
+    await postChange(server, ctx, 4, 'bp-2', JSON.stringify(bp('bp-2')));
+    const a = await device(server, ctx);
+    await a.sync.pullOnOpen(ctx);
+    expect(await a.ids(/^bp-/)).toEqual(['bp-1', 'bp-2']);
+    expect(await a.sync.getSyncStatus(ctx)).toMatchObject({ storeFailed: null, integrityErrors: 0 });
+    expect(await a.sync.describeSyncStatus(ctx)).toMatch(/^Synced [^·]*$/); // junk is not worth a warning
+  });
+
+  it.each([
+    ['a pulled change', 'bp-2', 'GET ops'],
+    ['the saved state', 'bp-1', 'GET snapshot'],
+  ])('while the disk stays too full for %s: own entries kept, nothing uploaded, few requests, then it recovers', async (_what, id, asked) => {
+    const { server, ctx, saveOnB } = await setup();
+    await saveOnB();
+    const a = await device(server, ctx);
+    let now = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    failRecordPut(id);
+    await a.sync.pullOnOpen(ctx);
+    const { lastSyncedAt } = await a.sync.getSyncStatus(ctx);
+    server.requests.length = 0;
+    for (let i = 0; i < 30; i += 1) {
+      await a.sync.writeRecord(ctx, 'weight', { recordId: `w-${i}`, clientTs: now, deleted: false, weight: 70 });
+      expect(await a.sync.flushConfirmed(ctx)).toBe(false);
+      await a.sync.requestDrain(ctx, { wake: true });
+      await a.sync.listRecords(ctx, 'weight');
+    }
+    expect(server.requests).toEqual([]); // inside the 5 s window
+    for (let i = 0; i < 600; i += 1) { // ten minutes, one try a second
+      now += 1000;
+      await a.sync.flushConfirmed(ctx);
+      await a.sync.requestDrain(ctx, { wake: true });
+    }
+    expect(count(server, asked)).toBeGreaterThan(3);
+    expect(server.requests.length).toBeLessThan(20);
+    expect(server.requests.filter((r) => r.startsWith('POST'))).toEqual([]);
+    const st = await a.sync.getSyncStatus(ctx);
+    expect(st).toMatchObject({ pendingCount: 30, integrityErrors: 0, lastSyncedAt });
+    expect(st.storeFailed).toBeTruthy();
+    expect(await a.sync.describeSyncStatus(ctx)).toContain('Couldn\'t save changes from your other devices — this device may be full, free up some space');
+    expect(await a.ids(/^w-/)).toHaveLength(30);
+
+    vi.mocked(IDBObjectStore.prototype.put).mockRestore(); // room again
+    await a.sync.pullOnOpen(ctx);
+    expect(await a.ids(/^bp-/)).toEqual(['bp-1', 'bp-2']);
+    expect(await a.sync.getSyncStatus(ctx)).toMatchObject({ pendingCount: 0, storeFailed: null });
+    const c = await device(server, ctx);
+    await c.sync.pullOnOpen(ctx);
+    expect(await c.ids(/^(bp|w)-/)).toHaveLength(32);
+  }, 30000);
+
+  // A pages through B's saved state it cannot read, with enough own changes to compact.
+  async function markedDevice() {
+    const t = await setup();
+    await t.saveOnB();
+    t.server.snapshotGarbled = true;
+    const a = await device(t.server, t.ctx);
+    await a.sync.pullOnOpen(t.ctx);
+    expect(await a.ids(/^bp-/)).toEqual(['bp-2']);
+    return { ...t, a };
+  }
+  // The same store after an app restart: a fresh sync.js over the same database.
+  async function reopen(server, ctx) {
+    const idb = indexedDB;
+    const d = await device(server, ctx);
+    vi.stubGlobal('indexedDB', idb);
+    return { ...d, use: () => vi.stubGlobal('indexedDB', idb) };
+  }
+
+  it('a saved state it cannot read: no snapshot of the rest, one more try per start, whole again once readable', async () => {
+    const { server, ctx, a } = await markedDevice();
+    expect(await a.sync.describeSyncStatus(ctx)).toContain('Some of your account\'s records couldn\'t be loaded on this device — close the app and open it again');
+    await writeWeights(a, ctx, 510);
+    await a.sync.pullOnOpen(ctx);
+    expect(server.snapshots).toHaveLength(1); // B's
+
+    let again = await reopen(server, ctx);
+    server.requests.length = 0;
+    await again.sync.pullOnOpen(ctx);
+    await again.sync.pullOnOpen(ctx);
+    await again.sync.requestDrain(ctx);
+    expect(count(server, 'GET snapshot')).toBe(1);
+    expect(count(server, 'POST snapshot')).toBe(0);
+    expect((await again.sync.getSyncStatus(ctx)).integrityErrors).toBe(1);
+    expect(await again.ids(/^(bp|w)-/)).toHaveLength(511);
+
+    server.snapshotGarbled = false;
+    // B removes bp-2 meanwhile, and A has an entry B never saw.
+    const aIdb = indexedDB;
+    const b = await device(server, ctx);
+    await b.sync.pullOnOpen(ctx);
+    await b.sync.writeRecord(ctx, 'bp', { ...bp('bp-2'), clientTs: 1751000009999, deleted: true });
+    expect(await b.sync.flushConfirmed(ctx)).toBe(true);
+    vi.stubGlobal('indexedDB', aIdb);
+    again = await reopen(server, ctx);
+    await again.sync.writeRecord(ctx, 'bp', bp('bp-3'), undefined, { flush: false });
+    await again.sync.pullOnOpen(ctx);
+    expect(await again.ids(/^bp-/)).toEqual(['bp-1', 'bp-3']);
+    expect(await again.ids(/^w-/)).toHaveLength(510);
+    expect(await again.sync.getSyncStatus(ctx)).toMatchObject({ integrityErrors: 0, pendingCount: 0 });
+    expect(server.snapshots.length).toBeGreaterThan(1); // compaction is back
+    const c = await device(server, ctx);
+    await c.sync.pullOnOpen(ctx);
+    expect(await c.ids(/^bp-/)).toEqual(['bp-1', 'bp-3']);
+    expect(await c.ids(/^w-/)).toHaveLength(510);
+  }, 60000);
+
+  it('the reload of a marked store fails half way: nothing moved, the next start does it', async () => {
+    const { server, ctx } = await markedDevice();
+    server.snapshotGarbled = false;
+    let a = await reopen(server, ctx);
+    failRecordPutOnce('bp-1');
+    await a.sync.pullOnOpen(ctx);
+    expect(await a.ids(/^bp-/)).toEqual(['bp-2']);
+    expect((await a.sync.getSyncStatus(ctx)).integrityErrors).toBe(1);
+    a = await reopen(server, ctx);
+    await a.sync.pullOnOpen(ctx);
+    expect(await a.ids(/^bp-/)).toEqual(['bp-1', 'bp-2']);
+    expect((await a.sync.getSyncStatus(ctx)).integrityErrors).toBe(0);
+  }, 30000);
+
+  it('a push in flight while the store is reloaded cannot put the old cursor back', async () => {
+    const { server, ctx } = await markedDevice();
+    server.snapshotGarbled = false;
+    const a = await reopen(server, ctx);
+    const real = server.fetch;
+    let release;
+    let posted;
+    const inPost = new Promise((r) => { posted = r; });
+    vi.stubGlobal('fetch', async (url, init) => {
+      const res = await real(url, init);
+      if (init?.method === 'POST' && String(url).endsWith('/ops') && !release) {
+        await new Promise((r) => { release = r; posted(); });
+      }
+      return res;
+    });
+    await a.sync.writeRecord(ctx, 'bp', bp('bp-3'), undefined, { flush: false });
+    const push = a.sync.flushConfirmed(ctx);
+    await inPost;
+    server.opsDown = true; // the reload lands, the pull after it does not
+    const open = a.sync.pullOnOpen(ctx);
+    await vi.waitFor(async () => expect((await a.sync.getSyncStatus(ctx)).integrityErrors).toBe(0));
+    release();
+    await Promise.all([push, open]);
+    server.opsDown = false;
+    await a.sync.pullOnOpen(ctx);
+    expect(await a.ids(/^bp-/)).toEqual(['bp-1', 'bp-2', 'bp-3']);
+  }, 30000);
+
+  it('"Synced" keeps its time when the pull stops on a later page or after a push', async () => {
+    const { server, ctx } = await setup();
+    const a = await device(server, ctx);
+    let now = Date.now();
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    await a.sync.pullOnOpen(ctx);
+    const aIdb = indexedDB;
+    const { lastSyncedAt } = await a.sync.getSyncStatus(ctx);
+    const b = await device(server, ctx);
+    await b.sync.pullOnOpen(ctx);
+    await writeWeights(b, ctx, 210); // more than one page
+    vi.stubGlobal('indexedDB', aIdb);
+    failRecordPut('w-205');
+    now += 60_000;
+    await a.sync.writeRecord(ctx, 'bp', bp('bp-3'), undefined, { flush: false });
+    expect(await a.sync.flushConfirmed(ctx)).toBe(false); // the push collides, then the pull stops
+    expect(await a.ids(/^w-/)).toHaveLength(205);
+    expect(await a.sync.getSyncStatus(ctx)).toMatchObject({ lastSyncedAt, pendingCount: 1 });
+    expect(count(server, 'POST ops')).toBe(1 + 1 + 210 + 1); // bp-1, B's bump, B's weights, one try of A's
+  }, 30000);
+
+  it('another tab got further while this one was loading the saved state', async () => {
+    const { server, ctx, saveOnB } = await setup();
+    await saveOnB();
+    const one = await device(server, ctx);
+    const real = server.fetch;
+    let release;
+    const loading = new Promise((asked) => {
+      vi.stubGlobal('fetch', async (url, init) => {
+        const res = await real(url, init);
+        if (String(url).endsWith('/snapshot') && !release) await new Promise((r) => { release = r; asked(); });
+        return res;
+      });
+    });
+    const first = one.sync.pullOnOpen(ctx);
+    await loading;
+    const two = await reopen(server, ctx); // same store, another sync.js
+    let releaseTwo;
+    const pushing = new Promise((asked) => {
+      vi.stubGlobal('fetch', async (url, init) => {
+        const res = await real(url, init);
+        if (init?.method === 'POST' && !releaseTwo) await new Promise((r) => { releaseTwo = r; asked(); });
+        return res;
+      });
+    });
+    await two.sync.pullOnOpen(ctx);
+    await two.sync.writeRecord(ctx, 'bp', bp('bp-3'), undefined, { flush: false });
+    const push = two.sync.flushConfirmed(ctx);
+    await pushing;
+    server.opsDown = true; // tab one replaces the store, its pull fails
+    release();
+    await first;
+    releaseTwo();
+    await push;
+    server.opsDown = false;
+    await two.sync.pullOnOpen(ctx);
+    expect(await two.ids(/^bp-/)).toEqual(['bp-1', 'bp-2', 'bp-3']);
+  }, 30000);
+
+  it('a pull in flight while the store is reloaded cannot put the old cursor back', async () => {
+    const { server, ctx } = await markedDevice();
+    await postChange(server, ctx, 4, 'bp-3', JSON.stringify(bp('bp-3')));
+    const one = await reopen(server, ctx);
+    const real = server.fetch;
+    let release;
+    const pulling = new Promise((asked) => {
+      vi.stubGlobal('fetch', async (url, init) => {
+        const res = await real(url, init);
+        if (String(url).includes('/ops?') && !release) await new Promise((r) => { release = r; asked(); });
+        return res;
+      });
+    });
+    const pull = one.sync.pullOnOpen(ctx); // its own reload meets the garbled state, then it pulls bp-3
+    await pulling;
+    server.snapshotGarbled = false;
+    server.opsDown = true;
+    const two = await reopen(server, ctx); // another tab reloads the store, its pull fails
+    await two.sync.pullOnOpen(ctx);
+    expect(await two.ids(/^bp-/)).toEqual(['bp-1']);
+    release();
+    await pull;
+    server.opsDown = false;
+    await two.sync.pullOnOpen(ctx);
+    expect(await two.ids(/^bp-/)).toEqual(['bp-1', 'bp-2', 'bp-3']);
+  }, 30000);
+
+  it.each([
+    ['answers 503', () => new Response('', { status: 503 })],
+    ['breaks off', () => new Response('{"snapshot_seq":')],
+  ])('only the saved state %s: pull and push go on, wakes do not ask for it each time, it still heals', async (_what, answer) => {
+    const { server, ctx, saveOnB } = await markedDevice();
+    const mine = indexedDB;
+    await saveOnB('bp-4');
+    vi.stubGlobal('indexedDB', mine);
+    const again = await reopen(server, ctx);
+    let down = true;
+    let asked = 0;
+    vi.stubGlobal('fetch', async (url, init) => {
+      if (!down || init?.method === 'POST' || !String(url).endsWith('/snapshot')) return server.fetch(url, init);
+      asked += 1;
+      return answer();
+    });
+    await again.sync.writeRecord(ctx, 'bp', bp('bp-3'), undefined, { flush: false });
+    await again.sync.pullOnOpen(ctx);
+    expect(await again.sync.getSyncStatus(ctx)).toMatchObject({ pendingCount: 0, offline: false, integrityErrors: 1 });
+    expect(await again.ids(/^bp-/)).toEqual(['bp-2', 'bp-3', 'bp-4']);
+    for (let i = 0; i < 20; i += 1) await again.sync.pullOnOpen(ctx, { retryForcedSnapshot: false });
+    expect(asked).toBe(1);
+    down = false;
+    server.snapshotGarbled = false;
+    const later = Date.now() + 3600_000;
+    vi.spyOn(Date, 'now').mockImplementation(() => later);
+    await again.sync.pullOnOpen(ctx, { retryForcedSnapshot: false });
+    expect(await again.ids(/^bp-/)).toEqual(['bp-1', 'bp-2', 'bp-3', 'bp-4']);
+  }, 30000);
+
+  it('Reset sync clears the mark', async () => {
+    const { server, ctx, a } = await markedDevice();
+    server.snapshotGarbled = false;
+    await a.sync.resetLocalSync(ctx);
+    expect(await a.ids(/^bp-/)).toEqual(['bp-1', 'bp-2']);
+    expect((await a.sync.getSyncStatus(ctx)).integrityErrors).toBe(0);
   });
 });

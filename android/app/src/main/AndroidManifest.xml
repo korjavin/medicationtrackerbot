@@ -176,6 +176,21 @@
                 <action android:name="android.app.action.SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED" />
             </intent-filter>
         </receiver>
+        <!-- The Today widget (bd med-3p2h.2). Not direct-boot aware: its list is in credential-encrypted
+             storage. Not exported: only Android and our own alarm reach it. -->
+        <receiver
+            android:name=".TodayWidget"
+            android:label="Today"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.intent.action.TIME_SET" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/today_widget" />
+        </receiver>
         <!-- Health Connect's permission rationale (privacy policy); without it Android 14 grants no health permission.
              The app theme (pinned dark) and the token mirror's views, bd med-ckm5.14. -->
         <activity
