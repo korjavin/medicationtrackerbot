@@ -2,11 +2,15 @@
 // keypair lives in the vault (so every device can drain), only its public half
 // reaches the server, and the mailbox transport opens what the Go server sealed.
 import 'fake-indexeddb/auto';
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ackInboxEvent, claimInboxEvent, clearInbox, drainInbox, ensureInboxKey, getUnopenableCount, inboxHeldError, INBOX_CLAIM_TTL_MS,listInboxEvents, readInboxKey, startInboxEventStream, startInboxPolling } from '../inbox.js';
+import { ackInboxEvent, claimInboxEvent, deleteUnopenable, drainInbox, ensureInboxKey, getUnopenableIds, inboxHeldError, INBOX_CLAIM_TTL_MS, INBOX_UNOPENABLE, listInboxEvents, readInboxKey, startInboxEventStream, startInboxPolling } from '../inbox.js';
+import { createInboxApplier } from '../inbox-apply.js';
+import { openDb } from '../localdb.js';
+import { flushConfirmed, pullOnOpen, recordsPort, resetLocalSync, watchReset } from '../sync.js';
+import { TRIALCONSENT_VERSIONS } from '../../../domain/settings.js';
 import { inboxPublicFromPrivate, fromBase64, toBase64 } from '../crypto.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..');
@@ -291,7 +295,7 @@ describe('inbox.js — drainInbox', () => {
         expect(await drainInbox(ctx, { apply, records, fetchImpl, flush: async () => answers.shift() })).toEqual({ applied: 1, failed: 2, unopenable: 1, held: true });
         expect(apply.mock.calls.map(([, id]) => id)).toEqual([7, 8, 9]);
         expect(deleted).toEqual([7]);
-        expect(getUnopenableCount()).toBe(1);
+        expect(getUnopenableIds()).toEqual([10]);
     });
 
     // Rule 4: apply in SERVER-timestamp order, not mailbox arrival order. Event
@@ -382,7 +386,7 @@ describe('inbox.js — drainInbox', () => {
             const records = await seededRecords();
             const tampered = fromBase64(VECTOR.sealed_b64);
             tampered[tampered.length - 1] ^= 0x01;
-            return { records, ...mailbox([{ id: 7, created_at_unix: 1, ct: toBase64(tampered) }]) };
+            return { records, ...mailbox([{ id: 70, created_at_unix: 1, ct: toBase64(tampered) }]) };
         }
 
         it('records the un-openable count from a completed drain', async () => {
@@ -390,7 +394,7 @@ describe('inbox.js — drainInbox', () => {
             const { records, fetchImpl } = await poisonMailbox();
             const res = await drainInbox(ctx, { apply: vi.fn(), records, fetchImpl, flush: async () => true });
             expect(res.unopenable).toBe(1);
-            expect(getUnopenableCount()).toBe(1);
+            expect(getUnopenableIds()).toEqual([70]);
             err.mockRestore();
         });
 
@@ -398,11 +402,11 @@ describe('inbox.js — drainInbox', () => {
             const err = vi.spyOn(console, 'error').mockImplementation(() => {});
             const poisoned = await poisonMailbox();
             await drainInbox(ctx, { apply: vi.fn(), records: poisoned.records, fetchImpl: poisoned.fetchImpl, flush: async () => true });
-            expect(getUnopenableCount()).toBe(1);
+            expect(getUnopenableIds()).toEqual([70]);
             const { fetchImpl } = mailbox([]);
             const res = await drainInbox(ctx, { apply: vi.fn(), records: await seededRecords(), fetchImpl, flush: async () => true });
             expect(res).toEqual({ applied: 0, failed: 0 });
-            expect(getUnopenableCount()).toBe(0);
+            expect(getUnopenableIds()).toEqual([]);
             err.mockRestore();
         });
 
@@ -410,39 +414,421 @@ describe('inbox.js — drainInbox', () => {
             const err = vi.spyOn(console, 'error').mockImplementation(() => {});
             const poisoned = await poisonMailbox();
             await drainInbox(ctx, { apply: vi.fn(), records: poisoned.records, fetchImpl: poisoned.fetchImpl, flush: async () => true });
-            expect(getUnopenableCount()).toBe(1);
+            expect(getUnopenableIds()).toEqual([70]);
             const { fetchImpl } = mailbox([]);
             const res = await drainInbox(ctx, { apply: vi.fn(), records: await seededRecords(), fetchImpl, flush: async () => true, wedged: async () => true });
             expect(res.wedged).toBe(true);
-            expect(getUnopenableCount()).toBe(1); // unknown, not zero
+            expect(getUnopenableIds()).toEqual([70]); // unknown, not none
             err.mockRestore();
         });
 
-        it('leaves the count untouched on a leading stall (un-openable seals sort last)', async () => {
+        it('follows the listing on a leading stall too', async () => {
             const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
             const err = vi.spyOn(console, 'error').mockImplementation(() => {});
             const poisoned = await poisonMailbox();
             await drainInbox(ctx, { apply: vi.fn(), records: poisoned.records, fetchImpl: poisoned.fetchImpl, flush: async () => true });
-            expect(getUnopenableCount()).toBe(1);
-            // A good event whose flush never confirms: leading stall, aborted
-            // before any un-openable seal would have been observed.
-            const { fetchImpl } = mailbox([{ id: 8, created_at_unix: 2, ct: VECTOR.sealed_b64 }]);
+            expect(getUnopenableIds()).toEqual([70]);
+            // A good event whose flush never confirms aborts the drain; the
+            // listing already said that 70 is gone and 71 can't be opened.
+            const { fetchImpl } = mailbox([{ id: 8, created_at_unix: 2, ct: VECTOR.sealed_b64 }, { id: 71,created_at_unix: 2, ct: 'AAAA' }]);
             const res = await drainInbox(ctx, { apply: vi.fn(async () => {}), records: await seededRecords(), fetchImpl, flush: async () => false });
             expect(res.stalled).toBe(true);
-            expect(getUnopenableCount()).toBe(1);
+            expect(getUnopenableIds()).toEqual([71]);
             warn.mockRestore();
             err.mockRestore();
         });
 
-        it('resets to 0 when the backlog is cleared', async () => {
-            const err = vi.spyOn(console, 'error').mockImplementation(() => {});
-            const poisoned = await poisonMailbox();
-            await drainInbox(ctx, { apply: vi.fn(), records: poisoned.records, fetchImpl: poisoned.fetchImpl, flush: async () => true });
-            expect(getUnopenableCount()).toBe(1);
-            const fetchImpl = vi.fn(async () => okJson({ cleared: 1 }));
-            await clearInbox({ fetchImpl });
-            expect(getUnopenableCount()).toBe(0);
-            err.mockRestore();
+        // bd med-rxhu: Settings deletes the messages it counted, one by one.
+        const unopenable = (...ids) => ids.map((id) => ({ id, created_at_unix: 1, ct: 'AAAA' }));
+        const drained = async (fetchImpl) => drainInbox(ctx, { apply: vi.fn(), records: await seededRecords(), fetchImpl, flush: async () => true });
+
+        it('deletes only the given messages this device still cannot open', async () => {
+            vi.spyOn(console, 'error').mockImplementation(() => {});
+            await drained(mailbox(unopenable(20, 21, 22, 23)).fetchImpl);
+            const records = await seededRecords();
+            const { fetchImpl, deleted } = mailbox(unopenable(21, 22, 23)); // 20 was handled by another device
+            await expect(deleteUnopenable(ctx, [20, 21, 22], { records, fetchImpl })).resolves.toBe(2);
+            expect(deleted).toEqual([21, 22]);
+            expect(getUnopenableIds()).toEqual([23]);
+        });
+
+        // The key for 41 arrives while the dialog is open, and a drain is saving 41 when Delete is pressed.
+        it('never deletes a message this device can open now, nor during the drain that applies it', async () => {
+            vi.spyOn(console, 'error').mockImplementation(() => {});
+            await drained(mailbox(unopenable(41, 42)).fetchImpl);
+            expect(getUnopenableIds()).toEqual([41, 42]);
+            const records = await seededRecords();
+            const { fetchImpl, deleted } = mailbox([{ id: 41, created_at_unix: 1, ct: VECTOR.sealed_b64 }, ...unopenable(42)]);
+            // Before any drain has seen the new key:
+            await expect(deleteUnopenable(ctx, [41], { records, fetchImpl })).resolves.toBe(0);
+            let saved;
+            const drain = drainInbox(ctx, { apply: () => new Promise((resolve) => { saved = resolve; }), records, fetchImpl, flush: async () => false });
+            await vi.waitFor(() => expect(saved).toBeTypeOf('function'));
+            expect(getUnopenableIds()).toEqual([42]);
+            const removal = deleteUnopenable(ctx, [41, 42], { records, fetchImpl });
+            await new Promise((resolve) => { setTimeout(resolve, 20); });
+            expect(deleted).toEqual([]); // it waits for the drain
+            vi.spyOn(console, 'warn').mockImplementation(() => {});
+            saved();
+            await drain; // its flush failed: 41 has to be there for the next one
+            await expect(removal).resolves.toBe(1);
+            expect(deleted).toEqual([42]);
+        });
+
+        const oldKeyRecords = async () => {
+            const { rawX25519PrivateToPkcs8 } = await import('../crypto.js');
+            return fakeRecords({ inboxkey: [{ recordId: 'inboxkey', deleted: false, privateKey: toBase64(await rawX25519PrivateToPkcs8(new Uint8Array(32).fill(9))) }] });
+        };
+
+        it('keeps a message whose key arrives while the delete is listing; no drain runs meanwhile', async () => {
+            vi.spyOn(console, 'error').mockImplementation(() => {});
+            const records = await oldKeyRecords();
+            const { fetchImpl, deleted } = mailbox([{ id: 61, created_at_unix: 1, ct: VECTOR.sealed_b64 }, ...unopenable(62)]);
+            await drainInbox(ctx, { apply: vi.fn(), records, fetchImpl, flush: async () => true });
+            expect(getUnopenableIds()).toEqual([61, 62]);
+
+            let answer;
+            const slow = vi.fn(async (url, opts) => {
+                if (url === '/api/inbox') await new Promise((resolve) => { answer = resolve; });
+                return fetchImpl(url, opts);
+            });
+            const removal = deleteUnopenable(ctx, [61, 62], { records, fetchImpl: slow });
+            await vi.waitFor(() => expect(answer).toBeTypeOf('function'));
+            const [arrived] = await (await seededRecords()).list('inboxkey');
+            await records.put('inboxkey', arrived);
+            expect(await drainInbox(ctx, { apply: vi.fn(), records, fetchImpl, flush: async () => true })).toMatchObject({ skipped: true });
+            answer();
+            await expect(removal).resolves.toBe(1);
+            expect(deleted).toEqual([62]);
+            expect(getUnopenableIds()).toEqual([]);
+        });
+
+        it('names a message again that it could open once, when the key was replaced since', async () => {
+            vi.spyOn(console, 'error').mockImplementation(() => {});
+            vi.spyOn(console, 'warn').mockImplementation(() => {});
+            const { fetchImpl } = mailbox([{ id: 63, created_at_unix: 1, ct: VECTOR.sealed_b64 }]);
+            await drainInbox(ctx, { apply: vi.fn(), records: await seededRecords(), fetchImpl, flush: async () => false });
+            expect(getUnopenableIds()).toEqual([]);
+            await drainInbox(ctx, { apply: vi.fn(), records: await oldKeyRecords(), fetchImpl, flush: async () => true });
+            expect(getUnopenableIds()).toEqual([63]);
+        });
+
+        it('throws when the server does not delete one, and keeps what is left', async () => {
+            vi.spyOn(console, 'error').mockImplementation(() => {});
+            const box = mailbox(unopenable(31, 32));
+            const fetchImpl = vi.fn(async (url, opts) => (url.endsWith('/32') ? { ok: false, status: 500 } : box.fetchImpl(url, opts)));
+            await expect(deleteUnopenable(ctx, [31, 32], { records: await seededRecords(), fetchImpl })).rejects.toThrow(/500/);
+            expect(getUnopenableIds()).toEqual([32]);
+        });
+
+        it('says so on document when the list changes, and only then', async () => {
+            vi.spyOn(console, 'error').mockImplementation(() => {});
+            await drained(mailbox([]).fetchImpl);
+            const target = new EventTarget();
+            const heard = vi.fn();
+            target.addEventListener(INBOX_UNOPENABLE, heard);
+            vi.stubGlobal('document', target);
+            try {
+                const { fetchImpl } = mailbox(unopenable(51));
+                await drained(fetchImpl);
+                await drained(fetchImpl);
+                expect(heard).toHaveBeenCalledTimes(1);
+                await drained(mailbox([]).fetchImpl);
+                expect(heard).toHaveBeenCalledTimes(2);
+            } finally { vi.unstubAllGlobals(); }
+        });
+    });
+
+    // bd med-rxhu, on the real store and applier: "Reset local sync" leaves the
+    // mailbox alone, and a reset in the middle of a drain does not ack a message
+    // whose record it wiped (with nothing pending a flush says true).
+    describe('Reset local sync and the waiting messages', () => {
+        const SLOT = 1767225600; // the slot of the vector's Confirm tap
+        const slotIso = new Date(SLOT * 1000).toISOString();
+        let vaultCtx;
+        let server;
+        const taken = async () => (await recordsPort(vaultCtx).list('intake')).filter((r) => r.status === 'TAKEN');
+        const drain = (after = async () => {}) => {
+            const apply = createInboxApplier(vaultCtx, { now: () => (SLOT + 3600) * 1000, rearmRefire: vi.fn(), cancelRefire: vi.fn() });
+            return drainInbox(vaultCtx, { apply: async (event, id) => { await apply({ ...event, medication_ids: ['med-a'] }, id); await after(); } });
+        };
+        const otherTabReset = async () => {
+            const db = await openDb();
+            const tx = db.transaction(['records', 'pending', 'sync_meta'], 'readwrite');
+            for (const store of ['records', 'pending', 'sync_meta']) tx.objectStore(store).clear();
+            tx.objectStore('sync_meta').put(crypto.randomUUID(), 'syncGen');
+            await new Promise((resolve, reject) => { tx.oncomplete = resolve; tx.onerror = () => reject(tx.error); });
+            db.close();
+        };
+
+        beforeEach(async () => {
+            await new Promise((resolve, reject) => {
+                const req = indexedDB.deleteDatabase('medtracker-cloud');
+                req.onsuccess = resolve;
+                req.onerror = () => reject(req.error);
+            });
+            vi.spyOn(console, 'warn').mockImplementation(() => {});
+            server = { ops: [], inbox: [{ id: 41, created_at_unix: 1, ct: VECTOR.sealed_b64 }], takesOps: true };
+            Object.assign(server, { script: [], replies: [], onReply: async () => {}, hangs: '', hung: 0, claim: { holder: null, closed: false }, claimExpired: false });
+            vi.stubGlobal('fetch', vi.fn(async (input, { method = 'GET', body, signal } = {}) => {
+                const url = new URL(String(input), 'https://x.test');
+                const json = (value) => new Response(JSON.stringify(value), { status: 200 });
+                if (url.pathname === server.hangs) {
+                    server.hung++;
+                    return new Promise((_, reject) => { signal?.addEventListener('abort', () => reject(signal.reason)); });
+                }
+                if (url.pathname.endsWith('/claim')) { // ClaimInboxEvent (cloudstore); `claimExpired` stands for its clock
+                    const { holder, closed = false } = JSON.parse(body);
+                    const { claim } = server;
+                    const mine = claim.holder === holder;
+                    if (mine || (!closed && (!claim.holder || (server.claimExpired && !claim.closed)))) {
+                        server.claim = { holder, closed: closed || (mine && claim.closed) };
+                        server.claimExpired = false;
+                        return json({ state: 'mine' });
+                    }
+                    return server.claimExpired && claim.closed && !closed
+                        ? new Response('{"state":"abandoned"}', { status: 410 }) : new Response('{"state":"held"}', { status: 409 });
+                }
+                if (url.pathname === '/api/telegram/reply-edit') {
+                    await server.onReply();
+                    server.replies.push(JSON.parse(body).text);
+                }
+                if (body && Array.isArray(JSON.parse(body).messages)) {
+                    let next = server.script.shift();
+                    while (typeof next === 'function') { await next(); next = server.script.shift(); }
+                    return json({ choices: [{ message: { role: 'assistant', ...next } }] });
+                }
+                if (url.pathname === '/api/sync/snapshot') return new Response(null, { status: 204 });
+                if (url.pathname === '/api/sync/ops' && method === 'POST') {
+                    if (!server.takesOps) return new Response('', { status: 503 });
+                    return json({ assigned: JSON.parse(body).ops.map((op) => server.ops.push({ ...op, seq: server.ops.length + 1 })) });
+                }
+                if (url.pathname === '/api/sync/ops') return json({ ops: server.ops.filter((op) => op.seq > Number(url.searchParams.get('since'))), next: false });
+                if (url.pathname === '/api/inbox') return json({ events: server.inbox });
+                if (url.pathname.startsWith('/api/inbox/') && method === 'DELETE') {
+                    server.inbox = server.inbox.filter((row) => row.id !== Number(url.pathname.split('/').pop()));
+                    return new Response(null, { status: 204 });
+                }
+                return json({});
+            }));
+            const { rawX25519PrivateToPkcs8, deriveDataKeys, generateDEK } = await import('../crypto.js');
+            vaultCtx = { accountId: VECTOR.account_id, ...(await deriveDataKeys(generateDEK())) };
+            await pullOnOpen(vaultCtx);
+            const records = recordsPort(vaultCtx);
+            await records.put('inboxkey', { recordId: 'inboxkey', clientTs: 1, deleted: false, privateKey: toBase64(await rawX25519PrivateToPkcs8(privRaw())) });
+            await records.put('medication', { recordId: 'med-a', clientTs: 1, deleted: false, name: 'Aspirin', dosage: '100mg', schedule: '', inventory_count: 30 });
+            await records.put('intake', { recordId: `intake-med-a-${SLOT}`, clientTs: 1, deleted: false, medication_id: 'med-a', scheduled_at: slotIso, status: 'PENDING', taken_at: null, snoozed_until: null, source: 'schedule' });
+            await flushConfirmed(vaultCtx);
+        });
+        const privRaw = () => fromBase64(VECTOR.recipient_private_b64);
+
+        it('a reset keeps the waiting tap, and the dose is logged once afterwards', async () => {
+            await resetLocalSync(vaultCtx);
+            expect(server.inbox).toHaveLength(1);
+            expect(await drain()).toEqual({ applied: 1, failed: 0 });
+            expect(await drain()).toEqual({ applied: 0, failed: 0 });
+            expect(await taken()).toHaveLength(1);
+            expect((await recordsPort(vaultCtx).list('medication'))[0].inventory_count).toBe(29);
+            expect(server.inbox).toEqual([]);
+        });
+
+        it.each([
+            ['this tab', () => resetLocalSync(vaultCtx)],
+            ['another tab', otherTabReset],
+        ])('a reset in %s between saving and uploading leaves the tap queued; it is logged once later', async (_name, reset) => {
+            server.takesOps = false;
+            const report = await drain(async () => {
+                expect(await taken()).toHaveLength(1);
+                await reset();
+                server.takesOps = true;
+            });
+            expect(report).toEqual({ applied: 0, failed: 1, stalled: true });
+            expect(server.inbox).toHaveLength(1);
+
+            await resetLocalSync(vaultCtx); // the reload after a reset: this page's store is the server's again
+            expect(await taken()).toHaveLength(0);
+            expect(await drain()).toEqual({ applied: 1, failed: 0 });
+            expect(await taken()).toHaveLength(1);
+            expect((await recordsPort(vaultCtx).list('medication'))[0].inventory_count).toBe(29);
+            expect(server.inbox).toEqual([]);
+        });
+
+        it.each([
+            ['is held', () => inboxHeldError(), { applied: 0, failed: 1, stalled: true, held: true }],
+            ['fails', () => new Error('boom'), { applied: 0, failed: 2, stalled: true }],
+        ])('a reset while a message %s: the tap behind it is not applied to the wiped store', async (_name, error, report) => {
+            vi.spyOn(console, 'error').mockImplementation(() => {});
+            server.inbox.push({ id: 40, created_at_unix: 1, ct: VECTOR.sealed_earlier_b64 }); // sent earlier, so first
+            const apply = vi.fn(async () => {
+                await otherTabReset();
+                throw error();
+            });
+            expect(await drainInbox(vaultCtx, { apply })).toEqual(report);
+            expect(apply.mock.calls.map(([, id]) => id)).toEqual([40]);
+            expect(server.inbox).toHaveLength(2);
+        });
+
+        it('a store that has not caught up with the server handles nothing yet', async () => {
+            const db = await openDb();
+            const tx = db.transaction('sync_meta', 'readwrite');
+            tx.objectStore('sync_meta').delete('tailCaughtUpAt');
+            await new Promise((resolve) => { tx.oncomplete = resolve; });
+            db.close();
+            fetch.mockClear();
+            expect(await drain()).toEqual({ applied: 0, failed: 0 });
+            expect(fetch).not.toHaveBeenCalled();
+            await resetLocalSync(vaultCtx);
+            expect(await drain()).toEqual({ applied: 1, failed: 0 });
+        });
+
+        // The real assistant loop; `script` holds the model's answers, a function
+        // among them runs while the model is thinking.
+        describe('a message the assistant works on', () => {
+            const DONE = '✅ Done.';
+            const UNSURE = 'This may not have been saved. Check the app before you send it again.';
+            const HELD = { applied: 0, failed: 0, held: true };
+            const save = (content) => ({ content: null, tool_calls: [{ id: 'c', function: { name: 'mcp_call', arguments: JSON.stringify({ operation_id: 'health.notes.create', body: { content }, mode: 'write', intent: 'log it' }) } }] });
+            const both = () => [save('one'), save('two'), { content: 'Noted' }];
+            const notes = async () => (await recordsPort(vaultCtx).list('note')).map((r) => r.content).sort();
+            const read = (script, { minutes = 0, ...ports } = {}) => {
+                server.script = script;
+                const apply = createInboxApplier(vaultCtx, { now: () => (SLOT + 60 * minutes) * 1000, ...ports });
+                return drainInbox(vaultCtx, { apply: (_event, id) => apply({ kind: 'tg_text', text: 'two notes', at_unix: SLOT, reply_message_id: 500 }, id) });
+            };
+
+            beforeEach(async () => {
+                vi.stubGlobal('document', { querySelector: (q) => (q === 'meta[name="medtracker-trial-ai"]' ? { content: '1' } : null) });
+                const records = recordsPort(vaultCtx);
+                await records.put('trialconsent', { recordId: 'trialconsent', clientTs: 1, deleted: false, ai: true, voice: null, tg: true, anon: null, updated_at: 1, agreed: { ...TRIALCONSENT_VERSIONS } });
+                await records.put('reminderdeliverypref', { recordId: 'reminderdeliverypref', clientTs: 1, deleted: false, delivery: 'telegram', verbosity: 'generic' });
+                await flushConfirmed(vaultCtx);
+            });
+
+            it.each([
+                ['this tab', 'the first save', 1, () => resetLocalSync(vaultCtx)],
+                ['this tab', 'both saves', 2, () => resetLocalSync(vaultCtx)],
+                ['another tab', 'the first save', 1, otherTabReset],
+                ['another tab', 'both saves', 2, otherTabReset],
+            ])('a reset in %s after %s: no answer yet, and the next pass saves both once', async (_tab, _when, saves, reset) => {
+                const script = both();
+                script.splice(saves, 0, async () => {
+                    expect(await notes()).toHaveLength(saves);
+                    await reset();
+                });
+                expect(await read(script)).toEqual(HELD);
+                expect(server.replies).toEqual([]);
+                expect(server.inbox).toHaveLength(1);
+
+                await resetLocalSync(vaultCtx); // as above: the store is the server's again
+                expect(await notes()).toEqual([]);
+                expect(await read(both())).toEqual({ applied: 1, failed: 0 });
+                expect(await notes()).toEqual(['one', 'two']);
+                expect(server.replies).toEqual([DONE]);
+                expect(server.inbox).toEqual([]);
+            });
+
+            // A reload makes a new page: the claim of the old one has to run out.
+            const reloaded = { claim: (id, opts) => claimInboxEvent(id, { ...opts, holder: 'reloaded' }) };
+            it.each([
+                ['before the first save: the reloaded page runs it all', 0, ['one', 'two'], DONE],
+                ['after the first save: the reloaded page says to check', 1, [], UNSURE],
+            ])('a reset and a reload %s', async (_when, saves, kept, answer) => {
+                const script = both();
+                script.splice(saves, 0, () => resetLocalSync(vaultCtx));
+                expect(await read(script)).toEqual(HELD);
+                expect(await read(both(), reloaded)).toEqual(HELD);
+                server.claimExpired = true;
+                expect(await read(both(), reloaded)).toEqual({ applied: 1, failed: 0 });
+                expect(await notes()).toEqual(kept);
+                expect(server.replies).toEqual([answer]);
+            });
+
+            it('a reset while "Done" is on its way: the readings are on the server already', async () => {
+                server.onReply = otherTabReset;
+                await read(both());
+                server.onReply = async () => {};
+                await resetLocalSync(vaultCtx);
+                expect(await notes()).toEqual(['one', 'two']);
+                await read(both(), { minutes: 3 });
+                expect(await notes()).toEqual(['one', 'two']);
+                expect(server.replies).toEqual([DONE, UNSURE]); // the stored answer was wiped with the reset
+                expect(server.inbox).toEqual([]);
+            });
+
+            it('an upload that takes only a part, then a reset: never "Done" for the rest', async () => {
+                server.takesOps = false;
+                expect(await read(both())).toEqual({ applied: 0, failed: 0, stalled: true });
+                // The marker sits in an earlier batch than the notes, and only that one lands.
+                const marker = (await recordsPort(vaultCtx).list('tgagentrun'))[0];
+                expect(marker).toMatchObject({ wrote: true });
+                expect(marker.reply).toBeUndefined();
+                await resetLocalSync(vaultCtx);
+                server.takesOps = true;
+                await recordsPort(vaultCtx).put('tgagentrun', marker);
+                expect(await read(both(), { minutes: 3 })).toEqual(HELD); // the kept answer is dropped
+                expect(await read(both(), { minutes: 3 })).toEqual({ applied: 1, failed: 0 });
+                expect(server.replies).toEqual([UNSURE]);
+            });
+
+            it('an answer that was stored but not sent does not wait for other uploads', async () => {
+                await recordsPort(vaultCtx).put('tgagentrun', { recordId: 'tgtext-41', clientTs: 1, deleted: false, reply: 'Your last weight is 81 kg.', replyScope: '' });
+                server.takesOps = false;
+                await recordsPort(vaultCtx, undefined, { deferFlush: true }).put('note', { recordId: 'n', clientTs: 1, deleted: false, content: 'x' });
+                await read([]);
+                expect(server.replies).toEqual(['Your last weight is 81 kg.']);
+            });
+
+            it('no "Done" while the readings are not on the server; the next pass uploads them and answers', async () => {
+                server.takesOps = false;
+                expect(await read(both())).toEqual({ applied: 0, failed: 0, stalled: true });
+                expect(server.replies).toEqual([]);
+                server.takesOps = true;
+                expect(await read(both())).toEqual({ applied: 1, failed: 0 });
+                expect(await notes()).toEqual(['one', 'two']);
+                expect(server.replies).toEqual([DONE]);
+                expect(server.script).toHaveLength(3);
+            });
+
+            it('a save that reached the server before the reset stays, once, and the answer says to check', async () => {
+                const script = both();
+                script.splice(1, 0, async () => {
+                    await flushConfirmed(vaultCtx);
+                    await resetLocalSync(vaultCtx);
+                });
+                expect(await read(script)).toEqual(HELD);
+                expect(await notes()).toEqual(['one']);
+                expect(await read(both(), { minutes: 3 })).toEqual({ applied: 1, failed: 0 });
+                expect(await notes()).toEqual(['one']);
+                expect(server.replies).toEqual([UNSURE]);
+                expect(server.script).toHaveLength(3); // the model was not asked again
+            });
+
+            it('a save that lands in the new store while the reset runs is not saved a second time', async () => {
+                const port = recordsPort(vaultCtx, undefined, { deferFlush: true });
+                const put = async (type, record) => {
+                    if (type === 'note') await resetLocalSync(vaultCtx);
+                    return port.put(type, record);
+                };
+                expect(await read(both(), { records: { ...port, put }, watch: watchReset })).toEqual(HELD);
+                expect(await notes()).toEqual(['one']);
+                expect(await read(both(), { minutes: 3 })).toEqual({ applied: 1, failed: 0 });
+                expect(await notes()).toEqual(['one']);
+                expect(server.replies).toEqual([UNSURE]);
+            });
+
+            it.each([
+                ['the Telegram reply', '/api/telegram/reply-edit', (id, apply) => apply({ kind: 'tg_command', command: 'note', text: '/note dizzy', args: 'dizzy', at_unix: SLOT, reply_message_id: 500 }, id)],
+                ['the photo', '/api/telegram/photo', (id, apply) => apply({ kind: 'tg_photo', file_id: 'f', mime: 'image/jpeg', at_unix: SLOT, reply_message_id: 500 }, id)],
+            ])('%s never answers: the drain ends at the deadline and frees the mailbox', async (_name, path_, act) => {
+                const realTimeout = AbortSignal.timeout.bind(AbortSignal);
+                const deadlines = vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => realTimeout(50));
+                server.hangs = path_;
+                const apply = createInboxApplier(vaultCtx, { now: () => SLOT * 1000 });
+                expect(await drainInbox(vaultCtx, { apply: (_event, id) => act(id, apply) })).toEqual({ applied: 1, failed: 0 });
+                expect(server.hung).toBe(1);
+                expect(deadlines).toHaveBeenCalledWith(15000);
+                expect(await drainInbox(vaultCtx, { apply })).toEqual({ applied: 0, failed: 0 });
+            });
         });
     });
 

@@ -2227,6 +2227,14 @@ export async function flushConfirmed(ctx) {
   return flushPending(ctx);
 }
 
+// watchReset answers, whenever asked, whether the local store was wiped since
+// the call (resetLocalSync here or in another tab, a dropped database). After a
+// wipe flushConfirmed is no proof: nothing is pending, so it resolves true.
+export async function watchReset() {
+  const epoch = await captureEpoch();
+  return () => genMoved(epoch);
+}
+
 // isSyncWedged reports the same syncWedged meta flushPending gates on. The inbox
 // drain (med-eas.51) reads it to skip the whole GET /api/inbox fetch while sync
 // is wedged — a wedged flush can never ack, so re-fetching the (up to 160MB)

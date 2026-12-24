@@ -27,8 +27,9 @@ invariants:
   - Records from before a restore in Settings never come back, also when the phone had no space for the new log; the screen then says "Your records on this phone are gone"
   - After a restore in Settings that went through, a later loss brings the restored records back; after one that failed, the records from before it
   - Reminders already set go on ringing while the app finds out what it kept, and on a phone without space until a medicine is added
+  - A complete log of another store is never deleted by a start, unless a restore from a file replaced that store
   - An app nobody entered anything into shows neither the loss screen nor the note
   - Connected Health data is not imported twice
 covered_by:
-  android: manual  # partial: web/static/js/tests/cloud.local-log.test.js#the records come back from the log, and cloud.local-database-lost.test.js#the app kept the records, over a fake of the shell's log; by hand: the real log file, a full phone, the app lock
-source: [med-4kmt.14.5, med-4kmt.14.6]
+  android: manual  # partial: web/static/js/tests/cloud.local-log.test.js#the records come back from the log and #the log of another store, and cloud.local-database-lost.test.js#the app kept the records, over a fake of the shell's log; by hand: the real log file, a full phone, the app lock
+source: [med-4kmt.14.5, med-4kmt.14.6, med-4kmt.14.13]

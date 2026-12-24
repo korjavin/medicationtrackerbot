@@ -18,7 +18,7 @@ import {
   toBase64,
   fromBase64,
 } from './crypto.js';
-import { recordsPort, flushConfirmed, isSyncWedged } from './sync.js';
+import { recordsPort, flushConfirmed, hasCaughtUp, isSyncWedged, watchReset } from './sync.js';
 
 const INBOXKEY_RECORD_TYPE = 'inboxkey';
 const INBOXKEY_RECORD_ID = 'inboxkey';
@@ -36,9 +36,10 @@ const INBOXKEY_RECORD_ID = 'inboxkey';
 // legitimately takes tens of seconds.
 const INBOX_FETCH_TIMEOUT_MS = 15000;
 
-// Options for one mailbox fetch. The signal rides in the ordinary options object
+// Options for one mailbox fetch, or for a relay call an applier waits for (the
+// Telegram reply, a photo). The signal rides in the ordinary options object
 // the real fetch takes, so an injected test fake is free to ignore it.
-const deadline = (opts = {}) => ({ ...opts, signal: AbortSignal.timeout(INBOX_FETCH_TIMEOUT_MS) });
+export const deadline = (opts = {}) => ({ ...opts, signal: AbortSignal.timeout(INBOX_FETCH_TIMEOUT_MS) });
 
 function findSingleton(all, recordId) {
   return all.find((r) => r.recordId === recordId && !r.deleted) || null;
@@ -115,15 +116,17 @@ export async function listInboxEvents(ctx, privateKey, { fetchImpl = fetch } = {
   const { events = [] } = await res.json();
 
   const out = [];
-  for (const e of events) {
-    try {
-      const plaintext = await openInboxEvent(privateKey, ctx.accountId, fromBase64(e.ct));
-      out.push({ id: e.id, event: JSON.parse(new TextDecoder().decode(plaintext)) });
-    } catch (error) {
-      out.push({ id: e.id, error });
-    }
-  }
+  for (const e of events) out.push(await openSealed(ctx, privateKey, e));
   return out;
+}
+
+async function openSealed(ctx, privateKey, { id, ct }) {
+  try {
+    const plaintext = await openInboxEvent(privateKey, ctx.accountId, fromBase64(ct));
+    return { id, event: JSON.parse(new TextDecoder().decode(plaintext)) };
+  } catch (error) {
+    return { id, error, ct };
+  }
 }
 
 // ackInboxEvent deletes one event. Only ever call this once the ops the event
@@ -182,43 +185,78 @@ async function serverIsUp(fetchImpl) {
 export const INBOX_HELD = 'inbox_held';
 export const inboxHeldError = ({ paused = false } = {}) => Object.assign(new Error(paused ? 'this page leaves the message to another one' : 'another page is working on this message'), { code: INBOX_HELD, paused });
 
-// The kinds that don't wait behind a held message: a tap on a dose or
-// measurement reminder names its own slot and time, an import's records have ids
-// of their own, so neither refers to an earlier text. Everything else waits. A
-// workout tap too: completing a session that a Skip already closed moves the
-// rotation on a second time. So does a kind this version does not know. The
+// The kinds that don't wait behind a held message: a tap on a dose, measurement
+// or workout reminder names its own slot, time or day, an import's records have
+// ids of their own, so none refers to an earlier text. A workout closed by both
+// a tap and a text moves the plan on once (closeSession in web/domain/workout.js).
+// Everything else waits. So does a kind this version does not know. The
 // constants live in inbox-apply.js, which imports this file.
-const PASSES_HELD = new Set(['intake_slot_action', 'measure_reminder_action', 'vitals_import']);
-
-// clearInbox drops the whole server-side backlog and returns the count cleared.
-// This DISCARDS any un-applied sealed events — the same recovery trade
-// resetLocalSync makes when it wipes un-synced local writes. It exists only for
-// the reset escape hatch (med-eas.51): a permanently un-appliable sealed .nxk
-// wedges sync forever, so un-wedging must also drop the poison backlog or the
-// drain re-fetches it (up to ~160MB) on the very next poll. Never call this on a
-// healthy account — it throws away real queued Confirms.
-export async function clearInbox({ fetchImpl = fetch } = {}) {
-  const res = await fetchImpl('/api/inbox', deadline({ method: 'DELETE' }));
-  if (!res.ok) throw new Error(`could not clear the inbox (${res.status})`);
-  const { cleared = 0 } = await res.json();
-  lastUnopenableCount = 0;
-  return cleared;
-}
+const PASSES_HELD = new Set(['intake_slot_action', 'measure_reminder_action', 'workout_session_action', 'vitals_import']);
 
 // One drain at a time per account. Two overlapping drains in the SAME tab would
 // both apply every event and race on the ack; across tabs/devices that is fine
 // (deletes are idempotent, applies converge) but within a tab it is pure waste.
-const draining = new Set();
+// deleteUnopenable takes the same place, so it never sees a message that a drain
+// is applying, and no older listing overwrites a newer one. Account → a promise
+// that settles when the place is free.
+const draining = new Map();
+function holdMailbox(key) {
+  let done;
+  draining.set(key, new Promise((resolve) => { done = resolve; }));
+  return () => { draining.delete(key); done(); };
+}
+const mailboxOf = (ctx) => (ctx && ctx.accountId) || ctx;
 
-// Last observed count of sealed events this device could not open (med-0tp).
-// Every drain that lists the mailbox refreshes it; Settings reads it through
-// getUnopenableCount so a "Queued" command stuck on a superseded device key is
-// visible instead of silent. Last completed drain wins (one account per tab in
-// practice). Drains that never list (wedged, skipped, no key) or abort on a
-// leading stall leave it untouched — the count is unknown, not zero.
-let lastUnopenableCount = 0;
-export function getUnopenableCount() {
-  return lastUnopenableCount;
+// Ids of the sealed events this device could not open (med-0tp), as of the last
+// listing. Settings reads them so a "Queued" command stuck on a superseded
+// device key is visible instead of silent, and repaints on INBOX_UNOPENABLE
+// (sent on document, only when they change). A drain that never lists (wedged,
+// skipped, no key) leaves them untouched — unknown, not none.
+export const INBOX_UNOPENABLE = 'inbox:unopenable';
+let unopenableIds = [];
+export function getUnopenableIds() {
+  return unopenableIds.slice();
+}
+function noteListing(pending) {
+  setUnopenable(pending.filter((p) => p.error).map((p) => p.id));
+}
+function setUnopenable(ids) {
+  if (ids.join() === unopenableIds.join()) return;
+  unopenableIds = ids;
+  globalThis.document?.dispatchEvent?.(new CustomEvent(INBOX_UNOPENABLE));
+}
+
+// deleteUnopenable deletes the given events for good, on the user's word
+// (Settings, bd med-rxhu), and returns how many it deleted. It waits for a
+// running drain and lists the mailbox again: an event that was handled meanwhile
+// is skipped, and so is one this device can open now. The key is read again
+// before each delete, because it can arrive at any time. Throws at the first one
+// the server does not delete; getUnopenableIds then says what is left.
+export async function deleteUnopenable(ctx, ids, { records, fetchImpl = fetch } = {}) {
+  const key = mailboxOf(ctx);
+  while (draining.has(key)) await draining.get(key);
+  const release = holdMailbox(key);
+  try {
+    const currentKey = async () => {
+      const privateKey = await readInboxKey(ctx, { records });
+      if (!privateKey) throw new Error('no inbox key on this device yet');
+      return privateKey;
+    };
+    const pending = await listInboxEvents(ctx, await currentKey(), { fetchImpl });
+    noteListing(pending);
+    let deleted = 0;
+    for (const p of pending) {
+      if (!p.error || !ids.includes(p.id)) continue;
+      if ((await openSealed(ctx, await currentKey(), p)).error) {
+        await ackInboxEvent(p.id, { fetchImpl });
+        deleted++;
+      }
+      setUnopenable(unopenableIds.filter((id) => id !== p.id));
+    }
+    return deleted;
+  } finally {
+    release();
+  }
 }
 
 // drainInbox applies every pending event, then acks it. The binding rules
@@ -232,7 +270,9 @@ export function getUnopenableCount() {
 //   1. Ack strictly AFTER flush. `apply` writes through the domain layer, then
 //      flushConfirmed() must resolve true — meaning the ops reached the sync
 //      log — before the event is deleted. A crash anywhere earlier leaves the
-//      event queued for the next drain, which is the whole point.
+//      event queued for the next drain, which is the whole point. So does a
+//      "Reset local sync" in between, in any tab: it wipes the pending ops, and
+//      a flush with nothing pending says true (bd med-rxhu).
 //   2. At-least-once + idempotent. Re-draining an applied event must converge,
 //      not duplicate; `apply` is responsible for that (deterministic ids).
 //   3. Concurrent drainers are expected. A second drainer deleting an event we
@@ -241,17 +281,19 @@ export function getUnopenableCount() {
 //      on the server by its applier (claimInboxEvent). When another page holds
 //      it (`held`), the texts, commands and photos behind it wait: they may
 //      refer to it ("make that two"), so rule 4 holds for them across devices
-//      too. Dose and measurement taps and imports go on (PASSES_HELD).
+//      too. Taps on reminders and imports go on (PASSES_HELD).
 //
 // One event's failure must not strand the rest: we log it, skip its ack (so it
 // is retried next drain) and continue. That holds for an event this device
 // cannot even OPEN too (bd med-3q8.3) — it is counted in `unopenable`, left
 // queued, and stepped over, never allowed to abort the page. Returns a small
 // report for tests/logs.
-export async function drainInbox(ctx, { apply, records, fetchImpl = fetch, flush = flushConfirmed, wedged = isSyncWedged } = {}) {
-  const key = (ctx && ctx.accountId) || ctx;
+export async function drainInbox(ctx, { apply, records, fetchImpl = fetch, flush = flushConfirmed, wedged = isSyncWedged, watch = watchReset, caughtUp = records ? async () => true : hasCaughtUp } = {}) {
+  const key = mailboxOf(ctx);
   if (draining.has(key)) return { applied: 0, failed: 0, skipped: true };
-  draining.add(key);
+  const release = holdMailbox(key);
+  let failed = 0;
+  let stalled = false;
   try {
     // Sync wedged (med-eas.51): flushConfirmed can never resolve true, so no
     // event could ever ack. Skip the fetch entirely — the backlog can be ~160MB
@@ -259,14 +301,27 @@ export async function drainInbox(ctx, { apply, records, fetchImpl = fetch, flush
     // Derived from the same syncWedged meta, so resetLocalSync un-pauses us.
     if (await wedged(ctx)) return { applied: 0, failed: 0, wedged: true };
 
+    // Before the key is read: a vault wiped after this line ends the drain.
+    const wiped = await watch();
+    const stopAfterReset = async (id) => {
+      if (!(await wiped())) return false;
+      failed++;
+      stalled = true;
+      console.warn('[inbox] local sync was reset during the drain; leaving the rest queued', id);
+      return true;
+    };
+    // A store still being rebuilt may lack the mark of a message that was
+    // handled already, and an assistant message would run a second time.
+    if (!(await caughtUp())) return { applied: 0, failed: 0 };
+
     const privateKey = await readInboxKey(ctx, { records });
     if (!privateKey) return { applied: 0, failed: 0 };
 
     const pending = await listInboxEvents(ctx, privateKey, { fetchImpl });
-    if (pending.length === 0) {
-      lastUnopenableCount = 0;
-      return { applied: 0, failed: 0 };
-    }
+    // Before anything is applied: Settings must not offer to delete an event
+    // this drain is about to handle.
+    noteListing(pending);
+    if (pending.length === 0) return { applied: 0, failed: 0 };
 
     // Rule 4. Ties (same second) fall back to arrival order. An un-openable
     // event carries no sealed instant, so it sorts LAST: the events we can
@@ -276,12 +331,9 @@ export async function drainInbox(ctx, { apply, records, fetchImpl = fetch, flush
     pending.sort((a, b) => (atUnix(a) - atUnix(b)) || (a.id - b.id));
 
     let applied = 0;
-    let failed = 0;
     let unopenable = 0;
-    let stalled = false;
     let held = false;
     let waiting = false; // behind a held message
-    let complete = true;
     for (const { id, event, error } of pending) {
       if (error) {
         // Left QUEUED (no ack) — another device may still hold the private key
@@ -294,6 +346,7 @@ export async function drainInbox(ctx, { apply, records, fetchImpl = fetch, flush
         continue;
       }
       if (waiting && !PASSES_HELD.has(event?.kind)) continue;
+      if (await stopAfterReset(id)) break; // the one before may have run for a minute
       try {
         // The event id is passed so appliers can derive a DETERMINISTIC record
         // id from it (drain rule 2): a crash between flush and ack re-applies
@@ -302,6 +355,7 @@ export async function drainInbox(ctx, { apply, records, fetchImpl = fetch, flush
         // Rule 1: the barrier. `false` means ops are still pending — leave the
         // event queued rather than ack something that may never land.
         const flushed = await flush(ctx);
+        if (await stopAfterReset(id)) break;
         if (!flushed) {
           failed++;
           console.warn('[inbox] ops not confirmed flushed; leaving event queued', id);
@@ -311,7 +365,7 @@ export async function drainInbox(ctx, { apply, records, fetchImpl = fetch, flush
           // signal the poller to back off (med-eas.51). Once we've made
           // progress, a later flush-false is just that event's ops still
           // settling, so keep the existing leave-queued-and-continue behaviour.
-          if (applied === 0) { stalled = true; complete = false; break; }
+          if (applied === 0) { stalled = true; break; }
           continue;
         }
         await ackInboxEvent(id, { fetchImpl });
@@ -330,14 +384,13 @@ export async function drainInbox(ctx, { apply, records, fetchImpl = fetch, flush
     }
     // `unopenable`/`stalled`/`held` only appear when they happened — the report
     // is read by the poller's backoff gate and asserted verbatim by its tests.
-    if (complete) lastUnopenableCount = unopenable;
     const report = { applied, failed };
     if (unopenable) report.unopenable = unopenable;
     if (stalled) report.stalled = true;
     if (held) report.held = true;
     return report;
   } finally {
-    draining.delete(key);
+    release();
   }
 }
 

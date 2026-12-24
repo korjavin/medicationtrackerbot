@@ -3693,9 +3693,9 @@ async function completeWorkoutSession(sessionId) {
 // moves on; no pre-skip, no undo (a mis-tap is fixed from the Timeline row).
 // Resolves true once the user confirmed (the write may still have failed),
 // false on Cancel (or while another skip is open or writing).
-// The domain skip has no already-skipped guard: a second skip of the same
-// session would advance a rotating plan twice. So one skip at a time, from
-// its confirm opening until its write settles; a tap meanwhile does nothing.
+// One skip at a time, from its confirm opening until its write settles; a tap
+// meanwhile does nothing, so it can't open a second confirm or repeat the write.
+// (The plan itself moves on once per session: closeSession, bd med-909d.)
 let _skipWorkoutPending = false; // module-state: one skip (confirm + write) at a time, card + modal
 async function skipWorkoutSession(sessionId, dayName) {
     if (_skipWorkoutPending) return false;
