@@ -61,7 +61,7 @@ class TodayWidget : AppWidgetProvider() {
 
         /**
          * widget.set from [host]'s page (MainActivity checked the caller): true = stored, false = nothing
-         * kept (no widget on the home screen), null = refused, the stored list stays. Nothing of a
+         * kept (no widget on the home screen, no room on the phone), null = refused, the stored list stays. Nothing of a
          * refused list is logged.
          */
         fun set(c: Context, host: String, args: JSONObject?): Boolean? {
@@ -76,19 +76,37 @@ class TodayWidget : AppWidgetProvider() {
             // A stored time far ahead of the clock was made before the clock was corrected: void, or it would
             // refuse every list until real time catches up (contract note on med-3p2h.2).
             if (stored != null && plan.generatedAt < stored && stored <= now() + CLOCK_AHEAD) return null.also { Log.w("TodayWidget", "older list refused") }
-            val ok = store(c).edit().putString(LIST, plan.json().toString()).putString(HOST, host).putLong(ARRIVED, now()).commit()
+            if (!store(c).edit().putString(LIST, plan.json().toString()).putString(HOST, host).putLong(ARRIVED, now()).commit()) {
+                // Full phone: the new list is in memory only, the old one is on the disk and would be back with the
+                // next process, perhaps as "All done today". Deleting takes both away and needs no room.
+                clear(c)
+                return false
+            }
             refresh(c)
-            return ok
+            return true
         }
 
-        /** Sign-out, erase, account or mode switch: the names go from the phone and from the drawn widgets (WD10). */
+        /**
+         * Sign-out, erase, account or mode switch: the names go from the phone, then from the drawn widgets (WD10).
+         * Never throws: the caller is in the middle of a wipe.
+         */
         fun clear(c: Context) {
-            drop(c)
+            guarded { drop(c) }
             refresh(c)
         }
 
-        /** Redraws every widget and arms the next redraw; without a widget (a missed removal broadcast) drops the list. */
-        fun refresh(c: Context) {
+        /**
+         * Redraws every widget and arms the next redraw; without a widget (a missed removal broadcast) drops the list.
+         * Never throws: it also runs at app start.
+         */
+        fun refresh(c: Context) = guarded { redraw(c) }
+
+        /** The exception's class only: a message could carry a name. */
+        private fun guarded(block: () -> Unit) {
+            runCatching(block).onFailure { Log.w("TodayWidget", "failed: ${it.javaClass.simpleName}") }
+        }
+
+        private fun redraw(c: Context) {
             if (!unlocked(c)) return
             val ids = ids(c)
             if (ids.isEmpty()) return drop(c)

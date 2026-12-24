@@ -40,11 +40,15 @@ class TodayWidgetTest {
     @Implements(AppWidgetManager::class)
     class Widgets {
         @Implementation fun getAppWidgetIds(provider: ComponentName): IntArray = ids
-        @Implementation fun updateAppWidget(to: IntArray, views: RemoteViews) { drawn += to.toList() }
+        @Implementation fun updateAppWidget(to: IntArray, views: RemoteViews) {
+            if (broken) throw IllegalStateException("no home screen")
+            drawn += to.toList()
+        }
 
         companion object {
             var ids = intArrayOf()
             val drawn = mutableListOf<List<Int>>()
+            var broken = false
             @JvmStatic @Implementation fun getInstance(c: Context): AppWidgetManager = Shadow.newInstanceOf(AppWidgetManager::class.java)
         }
     }
@@ -67,6 +71,7 @@ class TodayWidgetTest {
     fun placed() {
         Widgets.ids = intArrayOf(4, 9)
         Widgets.drawn.clear()
+        Widgets.broken = false
         Notifications.schedule(c, "a.test", JSONArray()) // reminders off: still the vault's host
     }
 
@@ -199,6 +204,60 @@ class TodayWidgetTest {
         assertEquals(Kind.SIGNED_OUT, TodayWidget.frame(c).kind)
     }
 
+    /** A failed commit() leaves the new list in memory and the old one on the disk, as the backup file. */
+    @Test
+    fun aListAFullPhoneCannotStoreLeavesNoOldListBehind() {
+        TodayWidget.set(c, "a.test", list(made = now - 10, name = "Old"))
+        val backup = File(file.path + ".bak")
+        val full = object : ContextWrapper(c) {
+            override fun getSharedPreferences(name: String, mode: Int): SharedPreferences {
+                val real = super.getSharedPreferences(name, mode)
+                if (name != TodayWidget.PREFS) return real
+                return object : SharedPreferences by real {
+                    override fun edit(): SharedPreferences.Editor {
+                        val e = real.edit()
+                        return object : SharedPreferences.Editor by e {
+                            override fun putString(key: String?, value: String?) = apply { e.putString(key, value) }
+                            override fun putLong(key: String?, value: Long) = apply { e.putLong(key, value) }
+                            override fun commit(): Boolean {
+                                val old = file.readBytes()
+                                e.commit()
+                                file.delete()
+                                backup.writeBytes(old)
+                                return false
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Widgets.drawn.clear()
+        assertEquals(false, TodayWidget.set(full, "a.test", list(name = "New")))
+        assertEquals(Kind.SIGNED_OUT, TodayWidget.frame(c).kind)
+        assertEquals("redrawn", listOf(listOf(4, 9)), Widgets.drawn)
+        assertFalse("nothing for the next process to read", file.exists() || backup.exists())
+        assertTrue(alarms.isEmpty())
+        // Room again: the next list is taken.
+        assertEquals(true, TodayWidget.set(c, "a.test", list(name = "New")))
+        assertEquals(listOf("New"), shown())
+    }
+
+    @Test
+    fun aWidgetThatCannotBeDrawnDoesNotStopAWipe() {
+        Notifications.schedule(c, "a.test", JSONArray().put(JSONObject().put("fireAtUnix", now + 900).put("body", "b").put("tag", "s:1")))
+        TodayWidget.set(c, "a.test", list())
+        Widgets.broken = true
+        Notifications.clear(c)
+        assertFalse("the names are gone", file.exists())
+        assertNull(Notifications.host(c))
+        assertTrue("no alarm of either", shadowOf(c.getSystemService(AlarmManager::class.java)).scheduledAlarms.isEmpty())
+        TodayWidget.refresh(c) // app start
+        Widgets.broken = false
+        Widgets.drawn.clear()
+        TodayWidget.refresh(c)
+        assertEquals("the next redraw catches up", listOf(listOf(4, 9)), Widgets.drawn)
+    }
+
     /** Erase / Start new, sign-out, account and mode switch: each drops the list through [Notifications.clear]. */
     @Test
     fun everyWayOutOfAVaultClears() {
@@ -220,11 +279,12 @@ class TodayWidgetTest {
         val nm = c.getSystemService(NotificationManager::class.java)
         shadowOf(nm).setNotificationsEnabled(true)
         Notifications.schedule(c, "a.test", JSONArray().put(JSONObject().put("fireAtUnix", now + 3).put("body", "b").put("tag", "s:1")))
-        // Credential-encrypted storage throws while locked.
+        // Credential-encrypted storage throws while locked; counted, because the widget swallows what it throws.
+        var opened = 0
         val locked = object : ContextWrapper(c) {
             override fun getSharedPreferences(name: String, mode: Int): SharedPreferences =
-                if (name == TodayWidget.PREFS) throw IllegalStateException("locked") else super.getSharedPreferences(name, mode)
-            override fun deleteSharedPreferences(name: String): Boolean = throw IllegalStateException("locked")
+                if (name == TodayWidget.PREFS) { opened++; throw IllegalStateException("locked") } else super.getSharedPreferences(name, mode)
+            override fun deleteSharedPreferences(name: String): Boolean { opened++; throw IllegalStateException("locked") }
         }
         val user = shadowOf(c.getSystemService(UserManager::class.java))
         user.setUserUnlocked(false)
@@ -235,6 +295,7 @@ class TodayWidgetTest {
             TodayWidget.refresh(locked)
             TodayWidget.clear(locked)
             assertEquals(false, TodayWidget.set(locked, "a.test", list()))
+            assertEquals(0, opened)
         } finally {
             user.setUserUnlocked(true)
         }

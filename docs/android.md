@@ -546,7 +546,8 @@ only so far: a tap opens the app on Today.
 
 - **`widget.set {v: 1, generatedAtUnix, timeZone, fixedZone?, rules, days}`** → `{stored}`. `stored: false`: no
   widget on the home screen, or this vault has sent no `notifications.schedule` since the last
-  clear; nothing is kept. Any breach of the grammar, or a list older than the stored one, answers
+  clear, or the phone has no room for the list; nothing is kept, the old list included, so a full
+  phone shows "Open Med Tracker" until a list fits. Any breach of the grammar, or a list older than the stored one, answers
   `refused` and the stored list stays. A stored list more than 5 minutes ahead of the phone's clock
   (the clock was corrected since) refuses nothing: the next list is taken. Unknown item kinds are
   skipped.
@@ -554,7 +555,7 @@ only so far: a tap opens the app on Today.
   credential-encrypted storage (nothing opens it before the first unlock), outside the backup
   rules, and exists only while a widget does. Removing the last widget deletes it, also at the next
   app start when that broadcast was missed; `Notifications.clear` deletes it and redraws every
-  widget as "Open Med Tracker". Logs carry the state, counts and times only.
+  widget as "Open Med Tracker"; a widget that fails there never stops the wipe. Logs carry the state, counts and times only.
 - **Honest states:** a list that does not cover today or was made for another time zone shows "Open
   the app to see today's doses", without names or a count. Zones compare by their rules: the page
   and Android may name one zone differently.
