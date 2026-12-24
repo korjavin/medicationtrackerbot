@@ -19,8 +19,9 @@ import java.time.Instant
  * record at the end of the local origin's LevelDB log. WebView below [Tables.FIXED] writes on behind it, and
  * the start after that finds a damaged log and deletes the whole database: the person's only copy.
  * So before the engine opens the file, the shell takes the unfinished end off, which the engine's own
- * reader would drop anyway. In every other case the file is not changed. The MANIFEST has the same format
- * and the same fault, so the one that CURRENT names gets the same cut.
+ * reader would drop anyway. From that version on it stays; everything else here is for every version, because a
+ * write refused on a full phone still damages the log there. In every other case the file is not changed. The
+ * MANIFEST has the same format and the same fault, so the one that CURRENT names gets the same cut.
  *
  * Where one of the two is damaged in a way the engine reports ([End.BAD]), it would delete the whole database.
  * So the folder is moved out of its reach, as it is (bd med-4kmt.22, [setAside]); the engine starts an empty
@@ -87,17 +88,15 @@ internal object LogCut {
         try {
             val t0 = SystemClock.elapsedRealtime()
             val neither = try {
-                if (!needed(webViewVersion())) "not-needed" else {
-                    var answer = cutBoth(c, t0)
-                    var tries = if (AppRestart.count > 0) 20 else 0
-                    while (answer == IN_USE && tries-- > 0) {
-                        Thread.sleep(50)
-                        answer = cutBoth(c, t0)
-                    }
-                    // Uncut, the page must not open the database: it reads the last number and stops there.
-                    if (answer == IN_USE && AppRestart.count > 0) AppRestart.carried = AppRestart.LIMIT
-                    answer
+                var answer = cutBoth(c, t0)
+                var tries = if (AppRestart.count > 0) 20 else 0
+                while (answer == IN_USE && tries-- > 0) {
+                    Thread.sleep(50)
+                    answer = cutBoth(c, t0)
                 }
+                // Unchecked, the page must not open the database: it reads the last number and stops there.
+                if (answer == IN_USE && AppRestart.count > 0) AppRestart.carried = AppRestart.LIMIT
+                answer
             } catch (e: Throwable) {
                 "error ${e.javaClass.simpleName}"
             }
@@ -117,6 +116,7 @@ internal object LogCut {
     private fun cutBoth(c: Context, t0: Long): String? {
         val dir = File(c.dataDir, DIR)
         if (!dir.isDirectory) return "no-folder"
+        val cuts = needed(webViewVersion())
         val lock = File(dir, "LOCK")
         if (!lock.exists()) return "no-lock" // nothing to take, so cut nothing: the safe side
         // WRITE alone neither creates nor empties the file. Closing it lets the lock go.
@@ -128,12 +128,15 @@ internal object LogCut {
             // Read before either is cut: when one of them is damaged, the folder goes as it is.
             val read = cutManifest(dir, write = false)
             // The hook is acceptance 11's forced failure.
-            val log = guarded { DebugHooks.logCut(c); cutIn(dir, write = !bad) }
+            val log = guarded { DebugHooks.logCut(c); cutIn(dir, write = cuts && !bad) }
             if (bad) {
                 val aside = setAside(c, dir)
                 said(c, "log", t0, ifBad(log, aside)) to ifBad(read, aside)
             } else {
-                said(c, "log", t0, log) to cutManifest(dir)
+                val since = said(c, "log", t0, log)
+                // An error can have ended the first read, and this one finds the damage.
+                val again = cutManifest(dir, write = cuts)
+                since to if (bad) ifBad(again, setAside(c, dir)) else again
             }
         } finally {
             try { ch.close() } catch (_: Throwable) {}
@@ -199,7 +202,7 @@ internal object LogCut {
     private fun webViewVersion(): String? =
         try { WebView.getCurrentWebViewPackage()?.versionName } catch (_: Throwable) { null }
 
-    /** A version that can't be read needs it: a wrong skip costs the database. */
+    /** Whether an unfinished end must be cut, and nothing else. A version that can't be read needs it: a wrong skip costs the database. */
     fun needed(version: String?): Boolean {
         val v = Tables.VERSION.find(version ?: "")
             ?.groupValues?.drop(1)?.map { it.toLongOrNull() ?: return true } ?: return true

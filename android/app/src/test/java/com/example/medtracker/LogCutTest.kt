@@ -233,12 +233,9 @@ class LogCutTest {
     }
 
     @Test
-    fun aFixedWebViewOrAHeldLockSetsNothingAside() {
+    fun aHeldLockSetsNothingAside() {
         put("000007.log", damaged)
         val before = state()
-        webView("160.0.8195.60")
-        start()
-        webView("113.0.5672.136")
         otherProcess { start() }
         File(dir, "LOCK").delete()
         start()
@@ -247,6 +244,40 @@ class LogCutTest {
         assertEquals(emptySet<String>(), setAside())
         start()
         assertEquals("the control", setOf("wg-aside-1.leveldb"), setAside())
+    }
+
+    /** A write refused on a full phone damages the log there too: only the plain cut depends on the version. */
+    @Test
+    fun aFixedWebViewSetsADamagedDatabaseAsideToo() {
+        for (inLog in listOf(true, false)) {
+            fresh()
+            nothingSetAside()
+            webView("160.0.8195.60")
+            put("000007.log", if (inLog) damaged else half)
+            put("MANIFEST-000002", if (inLog) half else damaged)
+            put("CURRENT", "MANIFEST-000002\n".toByteArray())
+            val before = tree(dir)
+            start()
+            assertEquals(setOf("wg-aside-1.leveldb"), setAside())
+            assertEquals(before, tree(File(aside, "wg-aside-1.leveldb")))
+        }
+    }
+
+    /** The MANIFEST is read twice; what only the second read finds counts too. The log is cut by then. */
+    @Test
+    fun aDamagedManifestWhoseFirstReadFailedIsSetAside() {
+        put("000007.log", half)
+        val manifest = put("MANIFEST-000002", damaged)
+        put("CURRENT", "MANIFEST-000002\n".toByteArray())
+        Faults.unreadableOnce = manifest
+        withFault("open", File(dir, "none"), calls = 3)
+        assertEquals("the read failed", null, Faults.unreadableOnce)
+        assertEquals(setOf("wg-aside-1.leveldb"), setAside())
+        val there = File(aside, "wg-aside-1.leveldb")
+        assertArrayEquals(damaged, File(there, "MANIFEST-000002").readBytes())
+        assertArrayEquals(half.copyOf(164), File(there, "000007.log").readBytes())
+        assertTrue(lines().single(), " cut cut bytes=60 size=224 " in lines().single())
+        assertTrue(lines("manifest").single(), Regex("shell manifest cut bad size=271 aside bytes=\\d+ ms=\\d+$").containsMatchIn(lines("manifest").single()))
     }
 
     /** Only what this set aside: no_backup also holds the vault on its way to an account (Move.kt). */
@@ -467,8 +498,8 @@ class LogCutTest {
         webView("160.0.8195.60")
         LogCut.beforeWebView(c)
         assertEquals(before, state())
-        assertEquals("one line for both files", emptyList<String>(), lines("manifest"))
-        assertTrue(lines().single().contains("shell log cut not-needed"))
+        for (file in listOf("log", "manifest"))
+            assertTrue("${lines(file)}", Regex("shell $file cut unfinished size=224 ms=\\d+$").containsMatchIn(lines(file).single()))
         fresh()
         put("000007.log", half)
         webView(null)
@@ -572,17 +603,17 @@ class LogCutTest {
         }
     }
 
-    /** The same on a phone whose WebView is new enough, after an update from one that was not. */
+    /** The same with a WebView new enough to keep the unfinished end, after an update from one that was not. */
     @Test
-    fun threeHundredNotNeededStartsKeepTheLineAboutTheCut() {
+    fun threeHundredUnfinishedStartsKeepTheLineAboutTheCut() {
         put("000007.log", half)
         for (start in 0..301) {
-            if (start == 2) webView("160.0.8195.60")
+            if (start == 2) { webView("160.0.8195.60"); put("000007.log", half) }
             LogCut::class.java.getDeclaredField("done").apply { isAccessible = true }.setBoolean(LogCut, false)
             LogCut.atStart(c)
         }
         assertEquals("${lines()}", 3, lines().size)
-        for ((line, kind) in lines().zip(listOf("cut bytes=60 size=224", "clean size=164", "not-needed")))
+        for ((line, kind) in lines().zip(listOf("cut bytes=60 size=224", "clean size=164", "unfinished size=224")))
             assertTrue(line, Regex("^\\S+Z shell log cut $kind ms=\\d+$").matches(line))
     }
 
@@ -597,10 +628,12 @@ class LogCutTest {
         fun force(@Suppress("UNUSED_PARAMETER") ch: FileChannel, @Suppress("UNUSED_PARAMETER") meta: Boolean) { atSync(); throw IOException("no space") }
         @JvmStatic
         fun truncate(@Suppress("UNUSED_PARAMETER") ch: FileChannel, @Suppress("UNUSED_PARAMETER") size: Long): FileChannel = throw IOException("no space")
+        var unreadableOnce: File? = null
         /** [log] can be read, but not opened for writing; any other file can. */
         @JvmStatic
         fun open(path: Path, vararg how: OpenOption): FileChannel =
-            if (StandardOpenOption.WRITE in how && path == log.toPath()) throw AccessDeniedException("the log") else FileChannel.open(path, *how)
+            if (path == unreadableOnce?.toPath()) { unreadableOnce = null; throw IOException("this time") }
+            else if (StandardOpenOption.WRITE in how && path == log.toPath()) throw AccessDeniedException("the log") else FileChannel.open(path, *how)
     }
 
     private val classes = File("build/tmp/kotlin-classes/debug/com/example/medtracker")
