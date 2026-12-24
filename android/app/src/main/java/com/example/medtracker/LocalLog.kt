@@ -323,7 +323,8 @@ class LogFile(
         } catch (e: Throwable) {
             trouble = "damage not kept ${e.javaClass.simpleName}"
         }
-        return s.copy(damaged = true)
+        // Again, now that it is known: the whole rows of the append that went bad count too.
+        return (try { scan(Long.MAX_VALUE).state } catch (_: IOException) { s }).copy(damaged = true)
     }
 
     private fun beside(kind: String) = dir.listFiles().orEmpty().filter { it.name.startsWith("$kind-") }
@@ -503,6 +504,29 @@ class LogFile(
         var end = 0L
         val rows = LinkedHashMap<Pair<String, String>, Row>()
         val append = ArrayList<Pair<Long, ByteArray>>()
+        fun take() {
+            for ((start, p) in append) {
+                val b = ByteBuffer.wrap(p)
+                val ts = b.double
+                val flags = b.get().toInt()
+                if (flags and (DEL or CLEAN).inv() != 0) throw IOException() // a newer app's row: hands off
+                val chars = b.int
+                val idSize = b.int
+                val typeSize = b.int
+                // An entry's key is its type and its id, both as text (S10): 1 and "1" are two rows.
+                val key = String(p, FIXED + idSize, typeSize) to String(p, FIXED, idSize)
+                val old = rows[key]
+                if (old != null && old.ts > ts) {
+                    old.again = true
+                    stale += HEAD + p.size
+                    continue
+                }
+                if (old != null) stale += old.size
+                val from = FIXED + idSize + typeSize
+                rows[key] = Row(ts, flags, chars, if (bodies) String(p, from, p.size - from) else null, start, HEAD + p.size, again = old != null)
+            }
+            append.clear()
+        }
         RandomAccessFile(file, "r").use { f ->
             val size = minOf(f.length(), limit)
             fun from(pos: Long): DataInputStream {
@@ -535,27 +559,7 @@ class LogFile(
                 if (broken) damaged = true
                 if (kind == MORE) continue
                 end = at
-                for ((start, p) in append) {
-                    val b = ByteBuffer.wrap(p)
-                    val ts = b.double
-                    val flags = b.get().toInt()
-                    if (flags and (DEL or CLEAN).inv() != 0) throw IOException() // a newer app's row: hands off
-                    val chars = b.int
-                    val idSize = b.int
-                    val typeSize = b.int
-                    // An entry's key is its type and its id, both as text (S10): 1 and "1" are two rows.
-                    val key = String(p, FIXED + idSize, typeSize) to String(p, FIXED, idSize)
-                    val old = rows[key]
-                    if (old != null && old.ts > ts) {
-                        old.again = true
-                        stale += HEAD + p.size
-                        continue
-                    }
-                    if (old != null) stale += old.size
-                    val from = FIXED + idSize + typeSize
-                    rows[key] = Row(ts, flags, chars, if (bodies) String(p, from, p.size - from) else null, start, HEAD + p.size, again = old != null)
-                }
-                append.clear()
+                take()
             }
         }
         // A broken end is a stop's and is cut (S2), but not these two lines: the first is there from the start
@@ -563,7 +567,10 @@ class LogFile(
         // Cut, a good log would pass for none, or for one that never got complete.
         tag = itsTag // only now: a read that failed halfway must not leave [complete] another one
         val was = gen != null && completed.exists()
-        if (gen == null || (!complete && was) || hurt.exists()) damaged = true
+        val hurt = hurt.exists()
+        if (gen == null || (!complete && was) || hurt) damaged = true
+        // An append without its last row is a stop's and was never answered. Here answered rows went bad: those still whole count.
+        if (hurt || answered.let { (log, to) -> log == tag && end < to }) take()
         return Seen(State(gen, complete || was, damaged, end, rows.size, rows.values.sumOf { it.chars.toLong() }), rows.values, stale)
     }
 
