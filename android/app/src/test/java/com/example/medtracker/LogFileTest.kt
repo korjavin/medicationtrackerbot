@@ -11,6 +11,10 @@ import org.junit.rules.TemporaryFolder
 import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
+import java.io.SyncFailedException
+import java.nio.ByteBuffer
+import java.nio.file.Files
+import java.util.zip.CRC32
 import kotlin.random.Random
 
 /** bd med-4kmt.14.1: the log's file, without Android. */
@@ -328,6 +332,37 @@ class LogFileTest {
             assertEquals("$restart", GEN to listOf("kept"), at.read())
             assertEquals("$restart", listOf("active", "complete-$GEN"), names())
         }
+    }
+
+    /** S4: "done" and a begin wait for the disk. Linux takes writes to /dev/null and refuses to sync it, so only code that syncs fails there. */
+    @Test
+    fun nothingIsAnsweredWithoutASync() {
+        val nowhere = File("/dev/null")
+        @Suppress("UNCHECKED_CAST")
+        val write = LogFile::class.java.getDeclaredField("write").apply { isAccessible = true }.get(log()) as (RandomAccessFile, ByteArray) -> Unit
+        RandomAccessFile(nowhere, "rw").use { f -> assertThrows(SyncFailedException::class.java) { write(f, ByteArray(10)) } }
+
+        started(entry("a", 1, "kept"))
+        Files.createSymbolicLink(File(dir, "active.tmp").toPath(), nowhere.toPath())
+        assertThrows(SyncFailedException::class.java) { log().begin("generation-2") }
+        assertEquals(GEN to listOf("kept"), log().read())
+    }
+
+    /** A file a newer app wrote: not damaged, not a log to replace; no op touches it but an erase. */
+    @Test
+    fun aNewerFormatIsLeftAlone() {
+        started(entry("a", 1, "x"))
+        val bytes = file.readBytes()
+        val size = ByteBuffer.wrap(bytes).getInt(5)
+        bytes[13] = 2 // the first payload byte of the first record, and its check number again
+        val sum = CRC32().apply { update(bytes, 4, 5); update(bytes, 13, size) }.value.toInt()
+        ByteBuffer.wrap(bytes).putInt(9, sum)
+        file.writeBytes(bytes)
+        val l = log()
+        val ops = listOf<() -> Unit>({ l.info() }, { l.read() }, { l.append(GEN, listOf(entry("b", 1, "x"))) }, { l.complete(GEN) }, { l.begin("generation-2") })
+        for (op in ops) assertEquals(IOException::class.java, assertThrows(IOException::class.java) { op() }.javaClass)
+        assertArrayEquals(bytes, file.readBytes())
+        assertTrue(l.erase())
     }
 
     /** What a stop or a power loss leaves between the steps of a begin. */

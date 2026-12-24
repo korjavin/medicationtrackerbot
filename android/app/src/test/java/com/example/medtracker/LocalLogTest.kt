@@ -558,7 +558,12 @@ class LocalLogTest {
         assertEquals("""{"id":12,"result":{"done":1}}""", raw(args, 12))
         assertEquals("""{"id":13,"result":{"done":1}}""", raw(args, 13, activity(locked = true)))
         assertEquals("""{"id":14,"error":"wrong generation"}""", raw("{}", 14))
+        // Parsed on the main thread, this one would be dropped there without an answer, or throw.
         assertEquals("not JSON", """{"id":15,"error":"write failed"}""", raw("{oops", 15))
+        var parsedOn = Thread.currentThread()
+        LocalLog.handle(c, LocalOrigin.HOST, "log.append", { parsedOn = Thread.currentThread(); null }, {}) { _, _ -> }
+        drain()
+        assertEquals(LocalLog.worker.submit(java.util.concurrent.Callable { Thread.currentThread() }).get(), parsedOn)
         assertEquals("""{"id":16,"error":"forbidden"}""", raw(args, 16, origin = "https://foreign.example.net/"))
         assertEquals("""{"id":17,"error":"unsupported: log.append"}""", raw(args, 17, activity(local = false), "https://$ACCOUNT/"))
         LocalLog.on = false
