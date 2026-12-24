@@ -1321,7 +1321,7 @@ function bindLocalErase() {
             const res = await window.CloudVault.eraseDevice();
             if (res && res.erased === false) btn.disabled = false;
         } catch (e) {
-            errorEl.textContent = `The erase did not finish: ${e.message || 'the data could not be deleted.'} Try again.`;
+            errorEl.textContent = e.whole ? e.message : `The erase did not finish: ${e.message || 'the data could not be deleted.'} Try again.`;
             errorEl.hidden = false;
             btn.disabled = false;
         }

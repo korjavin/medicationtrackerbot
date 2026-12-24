@@ -119,6 +119,11 @@ internal object DebugHooks {
         }
     }
 
+    /** files/wgQALogCut holding `stay` (bd med-4kmt.22): a damaged database can't be set aside at the next start. */
+    fun setAside(c: Context) {
+        if (qa() && File(c.filesDir, "wgQALogCut").run { exists() && readText().trim() == "stay" }) throw java.io.IOException("wgQALogCut")
+    }
+
     fun qa() = BuildConfig.DEBUG && BuildConfig.BASE_DOMAIN == QA_BASE
 }
 

@@ -54,6 +54,8 @@ class LogCutTest {
 
     private fun res(name: String) = javaClass.getResourceAsStream("/leveldb-log/$name")!!.use { it.readBytes() }
     private val half = res("hand-content-half.bin") // 224 bytes, cut to 164
+    private val aside = c.noBackupFilesDir
+    private val blobs = File(dir.path.replace(".leveldb", ".blob"))
     private val block = res("hand-clean-block-end.bin") // one whole record, exactly 32 KB
 
     private fun put(name: String, bytes: ByteArray) = File(dir, name).apply { writeBytes(bytes); setLastModified(1_600_000_000_000) }
@@ -68,8 +70,15 @@ class LogCutTest {
         LogCut::class.java.getDeclaredField("done").apply { isAccessible = true }.setBoolean(LogCut, false)
         dir.deleteRecursively()
         dir.mkdirs()
+        blobs.deleteRecursively()
         put("LOCK", ByteArray(0))
         webView("113.0.5672.136")
+    }
+
+    @Before
+    @After
+    fun nothingSetAside() {
+        aside.listFiles()!!.forEach { it.deleteRecursively() }
     }
 
     @After
@@ -109,6 +118,183 @@ class LogCutTest {
         }
     }
 
+    /** Everything under a folder, byte for byte. */
+    private fun tree(f: File) = f.walk().filter { it.isFile }.associate { it.relativeTo(f).path to it.readBytes().toList() }
+    private fun setAside() = aside.list()!!.toSet()
+    private fun blob(content: String) = File(blobs, "1/00/1").apply { parentFile!!.mkdirs(); writeText(content) }
+    private fun start(context: Context = c) {
+        LogCut::class.java.getDeclaredField("done").apply { isAccessible = true }.setBoolean(LogCut, false)
+        LogCut.beforeWebView(context)
+    }
+    private val damaged = res("hand-bad-middle.bin")
+
+    /** bd med-4kmt.22: a bad log or MANIFEST takes the whole folder out of the engine's reach, as it is; nothing else does. */
+    @Test
+    fun onlyADamagedDatabaseIsSetAsideAndComplete() {
+        val cases = JSONArray(String(res("cases.json")))
+        var moved = 0
+        for (i in 0 until cases.length()) for (inLog in listOf(true, false)) {
+            val file = cases.getJSONObject(i).getString("file")
+            val bad = cases.getJSONObject(i).getString("kind") == "bad"
+            val what = "$file as ${if (inLog) "log" else "MANIFEST"}"
+            fresh()
+            nothingSetAside()
+            c.getSharedPreferences("diag", Context.MODE_PRIVATE).edit().clear().commit()
+            put("000007.log", if (inLog) res(file) else half)
+            put("MANIFEST-000002", if (inLog) half else res(file))
+            put("CURRENT", "MANIFEST-000002\n".toByteArray())
+            put("000005.ldb", half)
+            if (i % 2 == 0) blob(file)
+            val before = tree(dir)
+            val blobsBefore = tree(blobs)
+            LogCut.beforeWebView(c)
+            val line = lines(if (inLog) "log" else "manifest").single()
+            if (!bad) {
+                assertEquals(what, emptySet<String>(), setAside())
+                assertTrue(what, dir.exists() && blobs.exists() == (i % 2 == 0))
+                assertFalse("$what: $line", "aside" in line || " bad " in line)
+                continue
+            }
+            moved++
+            assertFalse(what, dir.exists() || blobs.exists())
+            assertEquals(what, blobsBefore, tree(File(aside, "wg-aside-1.blob")))
+            val there = tree(File(aside, "wg-aside-1.leveldb"))
+            assertEquals("$what: the other file's unfinished end is not cut either", before, there)
+            assertTrue("$what: $line", Regex("shell \\w+ cut bad size=\\d+ aside bytes=${(before.values + blobsBefore.values).sumOf { it.size }} ms=\\d+$").containsMatchIn(line))
+            val other = lines(if (inLog) "manifest" else "log").single()
+            assertTrue("$what: $other", " cut unfinished size=224 ms=" in other)
+        }
+        assertTrue("$moved", moved >= 30)
+    }
+
+    @Test
+    fun aSecondDamagedDatabaseGetsItsOwnPlace() {
+        for (n in 1..3) {
+            fresh()
+            put("000007.log", damaged + ByteArray(n))
+            blob("$n")
+            start()
+        }
+        assertEquals((1..3).flatMap { listOf("wg-aside-$it.leveldb", "wg-aside-$it.blob") }.toSet(), setAside())
+        for (n in 1..3) {
+            assertArrayEquals(damaged + ByteArray(n), File(aside, "wg-aside-$n.leveldb/000007.log").readBytes())
+            assertEquals("$n", File(aside, "wg-aside-$n.blob/1/00/1").readText())
+        }
+    }
+
+    /** Killed between the two moves: the next start finds the damaged log again, and both parts end under one number. */
+    @Test
+    fun aKillBetweenTheTwoMovesIsFinishedByTheNextStart() {
+        File(aside, "wg-aside-1.blob").apply { mkdir(); File(this, "1").writeText("old") }
+        put("000007.log", damaged)
+        start()
+        assertEquals(setOf("wg-aside-1.leveldb", "wg-aside-1.blob"), setAside())
+        assertEquals("old", File(aside, "wg-aside-1.blob/1").readText())
+        // Left there by a move that failed twice; the database made since has blobs of its own.
+        fresh()
+        File(aside, "wg-aside-1.leveldb").deleteRecursively()
+        put("000007.log", damaged)
+        blob("new")
+        start()
+        assertEquals(setOf("wg-aside-1.blob", "wg-aside-2.leveldb", "wg-aside-2.blob"), setAside())
+        assertEquals("new", File(aside, "wg-aside-2.blob/1/00/1").readText())
+    }
+
+    /** [answers]: the folder for things set aside, asked again for every path; false = one that is not there. */
+    private fun withAside(answers: () -> Boolean) = object : ContextWrapper(c) {
+        override fun getNoBackupFilesDir(): File = if (answers()) aside else File(c.cacheDir, "not/there")
+    }
+
+    @Test
+    fun aMoveThatFailsLeavesTheFolderWhereItIs() {
+        put("000007.log", damaged)
+        put("CURRENT", "MANIFEST-000002\n".toByteArray())
+        put("MANIFEST-000002", half)
+        blob("b")
+        val before = state()
+        fun leftInPlace(what: String) {
+            assertEquals(what, before, state())
+            assertEquals(what, "b", File(blobs, "1/00/1").readText())
+            assertEquals(what, emptySet<String>(), setAside())
+            assertTrue("$what: ${lines()}", Regex("shell log cut bad size=271 aside failed NoSuchFileException ms=\\d+$").containsMatchIn(lines().last()))
+        }
+        start(withAside { false })
+        leftInPlace("neither moves")
+        assertEquals("one line, no second try", 1, lines().size)
+        var after = 0
+        start(withAside { !File(aside, "wg-aside-1.blob").exists() || after++ > 0 })
+        leftInPlace("the database does not, and the blobs are back")
+        // And when not even that works: an erase still finds them.
+        start(withAside { !File(aside, "wg-aside-1.blob").exists() })
+        assertEquals(before, state())
+        assertEquals(setOf("wg-aside-1.blob"), setAside())
+        assertTrue(LogCut.eraseAside(c))
+        assertEquals(emptySet<String>(), setAside())
+    }
+
+    @Test
+    fun aHeldLockSetsNothingAside() {
+        put("000007.log", damaged)
+        val before = state()
+        otherProcess { start() }
+        File(dir, "LOCK").delete()
+        start()
+        put("LOCK", ByteArray(0))
+        assertEquals(before, state())
+        assertEquals(emptySet<String>(), setAside())
+        start()
+        assertEquals("the control", setOf("wg-aside-1.leveldb"), setAside())
+    }
+
+    /** A write refused on a full phone damages the log there too: only the plain cut depends on the version. */
+    @Test
+    fun aFixedWebViewSetsADamagedDatabaseAsideToo() {
+        for (inLog in listOf(true, false)) {
+            fresh()
+            nothingSetAside()
+            webView("160.0.8195.60")
+            put("000007.log", if (inLog) damaged else half)
+            put("MANIFEST-000002", if (inLog) half else damaged)
+            put("CURRENT", "MANIFEST-000002\n".toByteArray())
+            val before = tree(dir)
+            start()
+            assertEquals(setOf("wg-aside-1.leveldb"), setAside())
+            assertEquals(before, tree(File(aside, "wg-aside-1.leveldb")))
+        }
+    }
+
+    /** The MANIFEST is read twice; what only the second read finds counts too. The log is cut by then. */
+    @Test
+    fun aDamagedManifestWhoseFirstReadFailedIsSetAside() {
+        put("000007.log", half)
+        val manifest = put("MANIFEST-000002", damaged)
+        put("CURRENT", "MANIFEST-000002\n".toByteArray())
+        Faults.unreadableOnce = manifest
+        withFault("open", File(dir, "none"), calls = 3)
+        assertEquals("the read failed", null, Faults.unreadableOnce)
+        assertEquals(setOf("wg-aside-1.leveldb"), setAside())
+        val there = File(aside, "wg-aside-1.leveldb")
+        assertArrayEquals(damaged, File(there, "MANIFEST-000002").readBytes())
+        assertArrayEquals(half.copyOf(164), File(there, "000007.log").readBytes())
+        assertTrue(lines().single(), " cut cut bytes=60 size=224 " in lines().single())
+        assertTrue(lines("manifest").single(), Regex("shell manifest cut bad size=271 aside bytes=\\d+ ms=\\d+$").containsMatchIn(lines("manifest").single()))
+    }
+
+    /** Only what this set aside: no_backup also holds the vault on its way to an account (Move.kt). */
+    @Test
+    fun anEraseDeletesEverythingSetAsideAndNothingElse() {
+        File(aside, "move").mkdir()
+        assertTrue("nothing there", LogCut.eraseAside(c))
+        for (n in 1..2) { fresh(); put("000007.log", damaged); blob("b"); start() }
+        assertEquals(5, setAside().size)
+        assertTrue(LogCut.eraseAside(c))
+        assertEquals(setOf("move"), setAside())
+        fun at(place: File) = object : ContextWrapper(c) { override fun getNoBackupFilesDir() = place }
+        assertTrue("no folder yet", LogCut.eraseAside(at(File(c.cacheDir, "not/there"))))
+        // A file in its place can't be listed, like a folder with a read error.
+        assertFalse("can't be read: not said to be empty", LogCut.eraseAside(at(File(c.cacheDir, "unlisted").apply { writeText("x") })))
+    }
+
     private fun scan(b: ByteArray, size: Int = b.size): LogCut.Scan {
         val src = ByteBuffer.wrap(b, 0, size)
         return LogCut.scan { to ->
@@ -136,6 +322,15 @@ class LogCutTest {
             }
         }
         assertTrue("$checked", checked > 30_000)
+    }
+
+    @Test
+    fun theScanNamesTheFirstDamagedPieceAndTheLastCompleteRecord() {
+        for ((file, good, at) in listOf(Triple("hand-bad-middle.bin", 107L, 107L), Triple("hand-first-then-full.bin", 0L, 37L), Triple("hand-B1-first-zeros.bin", 107L, 144L))) {
+            val s = scan(res(file))
+            assertEquals(file, LogCut.End.BAD, s.end)
+            assertEquals(file, good to at, s.good to s.at)
+        }
     }
 
     @Test
@@ -303,8 +498,8 @@ class LogCutTest {
         webView("160.0.8195.60")
         LogCut.beforeWebView(c)
         assertEquals(before, state())
-        assertEquals("one line for both files", emptyList<String>(), lines("manifest"))
-        assertTrue(lines().single().contains("shell log cut not-needed"))
+        for (file in listOf("log", "manifest"))
+            assertTrue("${lines(file)}", Regex("shell $file cut unfinished size=224 ms=\\d+$").containsMatchIn(lines(file).single()))
         fresh()
         put("000007.log", half)
         webView(null)
@@ -408,18 +603,20 @@ class LogCutTest {
         }
     }
 
-    /** The same on a phone whose WebView is new enough, after an update from one that was not. */
+    /** The same with a WebView new enough to keep the unfinished end, after an update from one that was not. */
     @Test
-    fun threeHundredNotNeededStartsKeepTheLineAboutTheCut() {
-        put("000007.log", half)
+    fun threeHundredUnfinishedStartsKeepTheLineAboutTheCut() {
+        bothHalf()
         for (start in 0..301) {
-            if (start == 2) webView("160.0.8195.60")
+            if (start == 2) { webView("160.0.8195.60"); bothHalf() }
             LogCut::class.java.getDeclaredField("done").apply { isAccessible = true }.setBoolean(LogCut, false)
             LogCut.atStart(c)
         }
-        assertEquals("${lines()}", 3, lines().size)
-        for ((line, kind) in lines().zip(listOf("cut bytes=60 size=224", "clean size=164", "not-needed")))
-            assertTrue(line, Regex("^\\S+Z shell log cut $kind ms=\\d+$").matches(line))
+        for (file in listOf("log", "manifest")) {
+            assertEquals("${lines(file)}", 3, lines(file).size)
+            for ((line, kind) in lines(file).zip(listOf("cut bytes=60 size=224", "clean size=164", "unfinished size=224")))
+                assertTrue(line, Regex("^\\S+Z shell $file cut $kind ms=\\d+$").matches(line))
+        }
     }
 
     /** What the changed copy of LogCut calls in place of FileChannel's own (see [withFault]). */
@@ -433,10 +630,12 @@ class LogCutTest {
         fun force(@Suppress("UNUSED_PARAMETER") ch: FileChannel, @Suppress("UNUSED_PARAMETER") meta: Boolean) { atSync(); throw IOException("no space") }
         @JvmStatic
         fun truncate(@Suppress("UNUSED_PARAMETER") ch: FileChannel, @Suppress("UNUSED_PARAMETER") size: Long): FileChannel = throw IOException("no space")
+        var unreadableOnce: File? = null
         /** [log] can be read, but not opened for writing; any other file can. */
         @JvmStatic
         fun open(path: Path, vararg how: OpenOption): FileChannel =
-            if (StandardOpenOption.WRITE in how && path == log.toPath()) throw AccessDeniedException("the log") else FileChannel.open(path, *how)
+            if (path == unreadableOnce?.toPath()) { unreadableOnce = null; throw IOException("this time") }
+            else if (StandardOpenOption.WRITE in how && path == log.toPath()) throw AccessDeniedException("the log") else FileChannel.open(path, *how)
     }
 
     private val classes = File("build/tmp/kotlin-classes/debug/com/example/medtracker")
@@ -602,6 +801,7 @@ class LogCutTest {
         }
         fresh()
         bothHalf()
+        webView("160.0.8195.60") // the same on every version: unchecked is unchecked
         otherProcess { _ ->
             LogCut.atStart(c)
             AppRestart.carried = 1

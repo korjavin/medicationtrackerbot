@@ -1,0 +1,148 @@
+// The cut's rule (leveldb-log.mjs) against the engine's reader (bd med-4kmt.22, acceptance 1a): bad exactly where the
+// reader reports damage, which makes Chromium delete the database. node android/qa/leveldb-refused.mjs [number of logs]
+// 1. The test files. 2. Refused writes: the writer as in LevelDB's log_writer.cc counts the refused record as written, the
+// file stops at a 4096 border, then 1 to 3 records go through. 3. Logs of random pieces.
+import assert from 'node:assert';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+import { crc32c, mask, parseLog, repairSize } from './leveldb-log.mjs';
+
+const BLOCK = 32768;
+let seed = 7;
+const random = () => { seed = (seed + 0x6d2b79f5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+const below = (n) => Math.floor(random() * n);
+const bytes = (n) => { const x = Buffer.alloc(n); for (let i = 0; i < n; i++) x[i] = below(256); return x; };
+const piece = (payload, type) => {
+  const x = Buffer.concat([Buffer.alloc(7), payload]);
+  x.writeUInt16LE(payload.length, 4); x[6] = type;
+  x.writeUInt32LE(mask(crc32c(x, 6, x.length)), 0);
+  return x;
+};
+
+/** ReadRecord and ReadPhysicalRecord of db/log_reader.cc, copied branch by branch: what it reports, and how many records it gives. */
+export function engine(file) {
+  const reports = [];
+  let records = 0; let pos = 0; let buf = Buffer.alloc(0); let eof = false; let length = 0;
+  const physical = () => {
+    for (;;) {
+      if (buf.length < 7) {
+        if (eof) return 'eof';
+        buf = file.subarray(pos, pos + BLOCK);
+        pos += buf.length;
+        eof = buf.length < BLOCK;
+        continue;
+      }
+      const all = buf;
+      buf = Buffer.alloc(0);
+      length = all.readUInt16LE(4);
+      if (7 + length > all.length) {
+        if (eof) return 'eof';
+        reports.push('bad record length');
+        return 'bad';
+      }
+      if (all[6] === 0 && length === 0) return 'bad'; // zeros: nothing reported here
+      if (mask(crc32c(all, 6, 7 + length)) !== all.readUInt32LE(0)) { reports.push('checksum mismatch'); return 'bad'; }
+      buf = all.subarray(7 + length);
+      // log_reader.h: kEof is 5 and kBadRecord 6, and the file's own type byte is returned as it is.
+      return { 5: 'eof', 6: 'bad' }[all[6]] ?? all[6];
+    }
+  };
+  let inRecord = false; let scratch = 0;
+  for (;;) {
+    const type = physical();
+    if (type === 'eof') return { reports, records };
+    if (type === 1 || type === 2) {
+      if (inRecord && scratch) reports.push('partial record without end');
+      inRecord = type === 2;
+      scratch = inRecord ? length : 0;
+      if (!inRecord) records++;
+    } else if (type === 3 || type === 4) {
+      if (!inRecord) reports.push('missing start of fragmented record');
+      else { scratch += length; if (type === 4) { inRecord = false; records++; } }
+    } else {
+      if (type !== 'bad') reports.push(`unknown record type ${type}`);
+      else if (inRecord) reports.push('error in middle of record');
+      inRecord = false; scratch = 0;
+    }
+  }
+}
+
+if (process.argv[1]?.endsWith('leveldb-refused.mjs')) {
+  /** db/log_writer.cc: every call gives the bytes of one record, whatever became of those before. */
+  const writer = () => {
+    let at = 0;
+    return (payload) => {
+      const out = [];
+      let done = 0;
+      do {
+        if (BLOCK - at < 7) { out.push(Buffer.alloc(BLOCK - at)); at = 0; }
+        const n = Math.min(payload.length - done, BLOCK - at - 7);
+        const last = n === payload.length - done;
+        out.push(piece(payload.subarray(done, done + n), done || out.at(-1)?.[6] === 2 ? (last ? 4 : 3) : (last ? 1 : 2)));
+        at += 7 + n; done += n;
+      } while (done < payload.length);
+      return Buffer.concat(out);
+    };
+  };
+
+  const seen = new Set();
+  let badAndReports = 0; let badButOpens = 0; let notBadButReports = 0; let neither = 0;
+  const check = (log, name) => {
+    const { bad } = parseLog(log); const { reports, records } = engine(log);
+    const keep = repairSize(log); // what the cut leaves gives the reader every record it gave before
+    if (keep !== null) assert.deepEqual(engine(log.subarray(0, keep)), { reports: [], records }, name);
+    seen.add(createHash('md5').update(log).digest('base64'));
+    if (bad && reports.length) badAndReports++; else if (bad) badButOpens++; else if (reports.length) notBadButReports++; else neither++;
+    if (Boolean(bad) !== reports.length > 0) console.log(name ?? 'a random log', log.length, bad, reports);
+  };
+  const say = (what) => {
+    console.log(what, { different: seen.size, badAndReports, neither, badButOpens, notBadButDamage: notBadButReports });
+    assert.deepEqual([badButOpens, notBadButReports], [0, 0]);
+    assert.ok(badAndReports && neither);
+    seen.clear(); badAndReports = neither = 0;
+  };
+
+  const dir = new URL('../app/src/test/resources/leveldb-log/', import.meta.url);
+  for (const { file } of JSON.parse(readFileSync(new URL('cases.json', dir)))) check(readFileSync(new URL(file, dir)), file);
+  say('test files');
+
+  const N = Number(process.argv[2]) || 40_000;
+  const SIZES = [562, 371, 98]; // one save of the app: the record, its index and commit, the engine's clean-up
+  {
+    const write = writer();
+    assert.deepEqual(engine(Buffer.concat([98, 40000, 0, 5].map((n) => write(bytes(n))))), { reports: [], records: 4 });
+  }
+  for (let i = 0; i < N; i++) {
+    const write = writer(); const parts = []; const stop = 4096 * (1 + below(24));
+    let size = 0; let k = below(3); let refused = false;
+    if (below(2)) { parts.push(write(bytes(1 + below(3000)))); size = parts[0].length; }
+    while (!refused) {
+      const x = write(bytes(SIZES[k++ % 3] + (below(5) ? 0 : 1)));
+      refused = size + x.length > stop;
+      parts.push(refused ? x.subarray(0, Math.max(0, stop - size)) : x);
+      size += x.length;
+    }
+    for (let j = 1 + below(3); j; j--) parts.push(write(bytes(SIZES[k++ % 3])));
+    check(Buffer.concat(parts));
+  }
+  say('refused writes');
+
+  const TYPES = [1, 1, 1, 2, 2, 3, 4, 4, 0, 5, 6, 7, 200];
+  for (let i = 0; i < N; i++) {
+    const parts = []; let size = 0;
+    for (let k = 1 + below(6); k; k--) {
+      let left = BLOCK - (size % BLOCK);
+      if (left < 7) { parts.push(Buffer.alloc(left)); size += left; left = BLOCK; }
+      const what = below(20); const type = TYPES[below(TYPES.length)];
+      let p = piece(bytes(Math.min(left - 7, [0, 0, 1, 20, 50][below(5)])), type);
+      if (what < 4) p = piece(Buffer.alloc(Math.max(0, left - 7 - [0, 3, 6, 7, 8][below(5)]), 97), type); // up to the block's end
+      else if (what === 4) p = Buffer.alloc(below(3) ? left : Math.min(left, 1 + below(60)));
+      else if (what === 5) p.writeUInt16LE(below(65536), 4);
+      if (what > 5 && !below(12)) p[0] ^= 1;
+      parts.push(p); size += p.length;
+    }
+    const log = Buffer.concat(parts);
+    check(below(3) ? log : log.subarray(0, log.length - below(Math.min(log.length, 60))));
+  }
+  say('random pieces');
+}

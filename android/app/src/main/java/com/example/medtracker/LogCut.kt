@@ -10,6 +10,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.channels.FileChannel
 import java.nio.channels.OverlappingFileLockException
+import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import java.time.Instant
 
@@ -18,8 +19,13 @@ import java.time.Instant
  * record at the end of the local origin's LevelDB log. WebView below [Tables.FIXED] writes on behind it, and
  * the start after that finds a damaged log and deletes the whole database: the person's only copy.
  * So before the engine opens the file, the shell takes the unfinished end off, which the engine's own
- * reader would drop anyway. In every other case the file is not changed. The MANIFEST has the same format
- * and the same fault, so the one that CURRENT names gets the same cut.
+ * reader would drop anyway. From that version on it stays; everything else here is for every version, because a
+ * write refused on a full phone still damages the log there. In every other case the file is not changed. The
+ * MANIFEST has the same format and the same fault, so the one that CURRENT names gets the same cut.
+ *
+ * Where one of the two is damaged in a way the engine reports ([End.BAD]), it would delete the whole database.
+ * So the folder is moved out of its reach, as it is (bd med-4kmt.22, [setAside]); the engine starts an empty
+ * one, which the page tells from a new install (LocalState). Only an erase deletes what was set aside.
  *
  * Once per process and finished before its first WebView: an ordering, never a timer. Nothing else in
  * that folder is ever written, renamed or deleted. The engine's LOCK file is opened in one place only,
@@ -82,17 +88,15 @@ internal object LogCut {
         try {
             val t0 = SystemClock.elapsedRealtime()
             val neither = try {
-                if (!needed(webViewVersion())) "not-needed" else {
-                    var answer = cutBoth(c, t0)
-                    var tries = if (AppRestart.count > 0) 20 else 0
-                    while (answer == IN_USE && tries-- > 0) {
-                        Thread.sleep(50)
-                        answer = cutBoth(c, t0)
-                    }
-                    // Uncut, the page must not open the database: it reads the last number and stops there.
-                    if (answer == IN_USE && AppRestart.count > 0) AppRestart.carried = AppRestart.LIMIT
-                    answer
+                var answer = cutBoth(c, t0)
+                var tries = if (AppRestart.count > 0) 20 else 0
+                while (answer == IN_USE && tries-- > 0) {
+                    Thread.sleep(50)
+                    answer = cutBoth(c, t0)
                 }
+                // Unchecked, the page must not open the database: it reads the last number and stops there.
+                if (answer == IN_USE && AppRestart.count > 0) AppRestart.carried = AppRestart.LIMIT
+                answer
             } catch (e: Throwable) {
                 "error ${e.javaClass.simpleName}"
             }
@@ -112,6 +116,7 @@ internal object LogCut {
     private fun cutBoth(c: Context, t0: Long): String? {
         val dir = File(c.dataDir, DIR)
         if (!dir.isDirectory) return "no-folder"
+        val cuts = needed(webViewVersion())
         val lock = File(dir, "LOCK")
         if (!lock.exists()) return "no-lock" // nothing to take, so cut nothing: the safe side
         // WRITE alone neither creates nor empties the file. Closing it lets the lock go.
@@ -119,13 +124,71 @@ internal object LogCut {
         val (t1, manifest) = try {
             val held = try { ch.tryLock() } catch (_: OverlappingFileLockException) { null }
             if (held == null) return IN_USE
+            bad = false
+            // Read before either is cut: when one of them is damaged, the folder goes as it is.
+            val read = cutManifest(dir, write = false)
             // The hook is acceptance 11's forced failure.
-            said(c, "log", t0, guarded { DebugHooks.logCut(c); cutIn(dir) }) to cutManifest(dir)
+            val log = guarded { DebugHooks.logCut(c); cutIn(dir, write = cuts && !bad) }
+            if (bad) {
+                val aside = setAside(c, dir)
+                said(c, "log", t0, ifBad(log, aside)) to ifBad(read, aside)
+            } else {
+                val since = said(c, "log", t0, log)
+                // An error can have ended the first read, and this one finds the damage.
+                val again = cutManifest(dir, write = cuts)
+                since to if (bad) ifBad(again, setAside(c, dir)) else again
+            }
         } finally {
             try { ch.close() } catch (_: Throwable) {}
         }
         said(c, "manifest", t1, manifest)
         return null
+    }
+
+    private fun ifBad(kind: String, aside: String) = if (kind.startsWith(End.BAD.kind)) kind + aside else kind
+
+    /** Whether [cut] found a file [End.BAD]. Only under [once]'s lock. */
+    private var bad = false
+
+    /**
+     * To no_backup, which no backup takes: by name only, so it needs no room, and never as a copy. Each time a new
+     * number. The blobs first: next to a fresh database the engine deletes them, so a kill in between must leave the
+     * damaged one, and the next start then finds it and moves the rest to the same number. LOCK goes along, still held.
+     * A move that fails leaves the start as it was without it: the engine deletes the database.
+     */
+    private fun setAside(c: Context, dir: File): String = try {
+        val blobs = File(dir.path.removeSuffix("leveldb") + "blob")
+        fun place(n: Int, kind: String) = File(c.noBackupFilesDir, "$ASIDE$n.$kind")
+        val n = generateSequence(1) { it + 1 }.first { !place(it, "leveldb").exists() && !(blobs.exists() && place(it, "blob").exists()) }
+        // For the line only: names and lengths, no contents.
+        val size = try {
+            " bytes=" + listOf(dir, blobs).sumOf { d -> d.walk().onFail { _, e -> throw e }.filter { it.isFile }.sumOf { it.length() } }
+        } catch (_: Throwable) { "" }
+        val withBlobs = blobs.exists()
+        if (withBlobs) move(blobs, place(n, "blob"))
+        try {
+            DebugHooks.setAside(c)
+            move(dir, place(n, "leveldb"))
+        } catch (e: Throwable) {
+            if (withBlobs) try { move(place(n, "blob"), blobs) } catch (_: Throwable) {} // else an erase finds them
+            throw e
+        }
+        " aside$size"
+    } catch (e: Throwable) {
+        " aside failed ${e.javaClass.simpleName}"
+    }
+
+    private fun move(from: File, to: File) {
+        java.nio.file.Files.move(from.toPath(), to.toPath(), StandardCopyOption.ATOMIC_MOVE)
+    }
+
+    private const val ASIDE = "wg-aside-"
+
+    /** An erase: everything [setAside] ever moved. False when something is left, or when a folder that is there can't be read. */
+    fun eraseAside(c: Context): Boolean {
+        val place = c.noBackupFilesDir
+        val all = place.listFiles { f -> f.name.startsWith(ASIDE) } ?: return !place.exists()
+        return all.count { !it.deleteRecursively() } == 0
     }
 
     /** One file's line, its time counted from [since]; answers up to when. An error here does not reach the other file. */
@@ -139,7 +202,7 @@ internal object LogCut {
     private fun webViewVersion(): String? =
         try { WebView.getCurrentWebViewPackage()?.versionName } catch (_: Throwable) { null }
 
-    /** A version that can't be read needs it: a wrong skip costs the database. */
+    /** Whether an unfinished end must be cut, and nothing else. A version that can't be read needs it: a wrong skip costs the database. */
     fun needed(version: String?): Boolean {
         val v = Tables.VERSION.find(version ?: "")
             ?.groupValues?.drop(1)?.map { it.toLongOrNull() ?: return true } ?: return true
@@ -149,30 +212,31 @@ internal object LogCut {
     }
 
     /** The log. Answers the kind (never a path or content) for the diagnostics line. */
-    fun cutIn(dir: File): String {
+    fun cutIn(dir: File, write: Boolean = true): String {
         val names = dir.list() ?: return "error list"
         // By number, never by time: a restored backup has any times. Only this one is written on.
         val newest = names.filter { Tables.LOG.matches(it) }
             .mapNotNull { n -> n.removeSuffix(".log").toULongOrNull()?.let { it to n } }
             .maxByOrNull { it.first }?.second
-        return if (newest == null) "no-log" else guarded { cut(File(dir, newest)) }
+        return if (newest == null) "no-log" else guarded { cut(File(dir, newest), write) }
     }
 
     /** The MANIFEST that CURRENT names, and no other. CURRENT is only read. */
-    fun cutManifest(dir: File): String = guarded {
+    fun cutManifest(dir: File, write: Boolean = true): String = guarded {
         val current = File(dir, "CURRENT")
         if (!current.exists()) return@guarded "no-current"
         val name = Tables.CURRENT.matchEntire(current.readText())?.groupValues?.get(1) ?: return@guarded "no-name"
         val file = File(dir, name)
-        if (file.exists()) cut(file) else "no-file"
+        if (file.exists()) cut(file, write) else "no-file"
     }
 
     private fun guarded(f: () -> String) = try { f() } catch (e: Throwable) { "error ${e.javaClass.simpleName}" }
 
     /** One shortening plus a sync, or nothing. Never CREATE: a file that vanished stays away. */
-    private fun cut(file: File): String {
+    private fun cut(file: File, write: Boolean = true): String {
         val s = FileChannel.open(file.toPath(), StandardOpenOption.READ).use { ch -> scan { ch.read(it) } }
-        if (s.end != End.UNFINISHED) return "${s.end.kind} size=${s.size}"
+        if (s.end == End.BAD) bad = true
+        if (s.end != End.UNFINISHED || !write) return "${s.end.kind} size=${s.size}"
         val said = "cut bytes=${s.size - s.good} size=${s.size}"
         FileChannel.open(file.toPath(), StandardOpenOption.WRITE).use { ch ->
             if (ch.size() != s.size) return "changed size=${s.size}"
@@ -185,8 +249,11 @@ internal object LogCut {
 
     enum class End(val kind: String) { CLEAN("clean"), UNFINISHED("unfinished"), BAD("bad") }
 
-    /** [good]: where the last complete record ends. [size]: the bytes read, for [End.BAD] only up to that block. */
-    class Scan(val end: End, val good: Long, val size: Long)
+    /**
+     * [good]: where the last complete record ends. [size]: the bytes read, for [End.BAD] only up to that block.
+     * [at]: where the piece starts that ended the reading, for [End.BAD] the first damaged one.
+     */
+    class Scan(val end: End, val good: Long, val size: Long, val at: Long)
 
     private const val BLOCK = 32768
     private const val HEADER = 7
@@ -203,6 +270,7 @@ internal object LogCut {
         var start = 0L
         var good = 0L
         var inRecord = false
+        var held = false // the open record has content already
         while (true) {
             buf.clear()
             while (buf.hasRemaining()) if (read(buf) < 0) break
@@ -210,25 +278,36 @@ internal object LogCut {
             val size = start + n
             var off = 0
             while (off < n && BLOCK - off >= HEADER) {
-                if (n - off < HEADER) return Scan(End.UNFINISHED, good, size)
+                val at = start + off
+                if (n - off < HEADER) return Scan(End.UNFINISHED, good, size, at)
                 val len = (b[off + 4].toInt() and 255) or ((b[off + 5].toInt() and 255) shl 8)
                 val type = b[off + 6].toInt() and 255
                 if (type == 0 && len == 0) { // a zeroed rest of the block
-                    if (inRecord) return Scan(End.BAD, good, size)
+                    if (inRecord) return Scan(End.BAD, good, size, at)
                     break
                 }
                 val end = off + HEADER + len
-                if (type !in 1..4 || end > BLOCK) return Scan(End.BAD, good, size)
-                if (end > n) return Scan(End.UNFINISHED, good, size)
-                if (mask(crc32c(b, off + 6, end)) != buf.getInt(off)) return Scan(End.BAD, good, size)
-                // A first or full piece inside a record, or a middle or last one outside.
-                if ((type <= 2) == inRecord) return Scan(End.BAD, good, size)
+                // In the last, partly filled block the file ends here for the engine, whatever type and length say.
+                if (end > n && n < BLOCK) return Scan(End.UNFINISHED, good, size, at)
+                if (end > BLOCK) return Scan(End.BAD, good, size, at)
+                if (mask(crc32c(b, off + 6, end)) != buf.getInt(off)) return Scan(End.BAD, good, size, at)
+                // Never written, but the engine's own numbers for "end of file" and, outside a record, "pass over".
+                if (type == 5) {
+                    var all = size // [cut] wants the whole file's
+                    do { buf.clear(); val r = read(buf); all += maxOf(r, 0) } while (r >= 0)
+                    return Scan(End.UNFINISHED, good, all, at)
+                }
+                if (type == 6 && !inRecord) { off = end; continue }
+                if (type !in 1..4) return Scan(End.BAD, good, size, at)
+                // A first or full piece inside a record that has content, or a middle or last one outside.
+                if (if (type <= 2) held else !inRecord) return Scan(End.BAD, good, size, at)
                 inRecord = type == 2 || type == 3
+                held = inRecord && (len > 0 || held)
                 off = end
                 if (!inRecord) good = start + end
             }
             start = size
-            if (n < BLOCK) return Scan(if (inRecord) End.UNFINISHED else End.CLEAN, good, size)
+            if (n < BLOCK) return Scan(if (inRecord) End.UNFINISHED else End.CLEAN, good, size, size)
         }
     }
 
