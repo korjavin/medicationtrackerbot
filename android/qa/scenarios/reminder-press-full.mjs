@@ -11,7 +11,7 @@ import { call, expect } from '../local-state-lib.mjs';
 export const retry = false;
 
 export default async function reminderPressFull(ctx) {
-  const { shell, pkg, sleep, device } = ctx;
+  const { shell, pkg, sleep } = ctx;
   const r = (ctx.results.reminderPressFull = { api: await shell('getprop ro.build.version.sdk') });
   const disk = makeDisk(ctx);
   const FILE = `/data/user_de/0/${pkg}/shared_prefs/reminders.xml`;
@@ -36,19 +36,23 @@ export default async function reminderPressFull(ctx) {
     if (pid) await shell(`kill -9 ${pid}; true`);
     await until(async () => !(await shell(`pidof ${pkg}; true`)), 'the app still runs');
   };
-  /** The button in the open shade: a collapsed card is expanded by its chevron, else by a swipe on its text. */
+  /**
+   * The button's middle in the open shade; a collapsed card is expanded by a swipe on its text, else by its chevron.
+   * From uiautomator's dump, not Playwright's driver: that one finds nothing on a full disk (run 51544082724).
+   */
   const show = async (label, card) => {
     await shell('cmd statusbar expand-notifications');
-    for (let i = 0; i < 4; i++) {
-      if (await device.wait({ text: label }, { timeout: 5000 }).then(() => true, () => false)) return;
-      await shell('uiautomator dump /data/local/tmp/qa-press.xml');
-      const xml = await shell('cat /data/local/tmp/qa-press.xml');
-      const at = (attr) => xml.match(new RegExp(`${attr}[^>]*bounds="\\[(\\d+),(\\d+)\\]\\[(\\d+),(\\d+)\\]"`));
+    for (let i = 0; i < 6; i++) {
+      await sleep(2000);
+      const xml = await shell('rm -f /data/local/tmp/qa-press.xml; uiautomator dump /data/local/tmp/qa-press.xml >/dev/null 2>&1; cat /data/local/tmp/qa-press.xml; true');
+      const at = (attr) => xml.match(new RegExp(`${attr}[^>]*bounds="\\[(\\d+),(\\d+)\\]\\[(\\d+),(\\d+)\\]"`))?.slice(1).map(Number);
+      const middle = ([x1, y1, x2, y2]) => `${(x1 + x2) >> 1} ${(y1 + y2) >> 1}`;
+      const button = at(`text="${label}"`);
+      if (button) return middle(button);
+      const text = at(`text="[^"]*${card}"`);
       const chevron = at('content-desc="Expand[^"]*"');
-      const text = at(`text="${card}"`);
-      if (text) await shell(`input swipe ${+text[1] + 40} ${text[2]} ${+text[1] + 40} ${+text[4] + 500} 300`);
-      else if (chevron) await shell(`input tap ${(+chevron[1] + +chevron[3]) >> 1} ${(+chevron[2] + +chevron[4]) >> 1}`);
-      await sleep(1500);
+      if (text) await shell(`input swipe ${text[0] + 40} ${text[1]} ${text[0] + 40} ${text[3] + 500} 300`);
+      else if (chevron) await shell(`input tap ${middle(chevron)}`);
     }
     await ctx.shot(`no-button-${label.split(' ')[0]}`);
     throw new Error(`no "${label}" in the shade`);
@@ -64,10 +68,10 @@ export default async function reminderPressFull(ctx) {
     await kill(); // the alarm's own process
     try {
       await disk.fill();
-      await show(label, card);
+      const button = await show(label, card);
       await disk.topUp();
       const before = { file: await prefs(), alarms: await alarms() };
-      await device.tap({ text: label });
+      await shell(`input tap ${button}`);
       await until(async () => (await said(action)).length === 1, `${label}: the press did not arrive`);
       await sleep(2000);
       s.full = { said: await said(action), posted: await posted(tag), onDisk: await pressesOnDisk(action) };
@@ -83,9 +87,9 @@ export default async function reminderPressFull(ctx) {
     }
     await sleep(3000);
     expect((await posted(tag)) && (await pressesOnDisk(action)) === 0, `${label}: with room, before the second press`);
-    await show(label, card);
+    const again = await show(label, card);
     const pressed = await now();
-    await device.tap({ text: label });
+    await shell(`input tap ${again}`);
     await until(async () => !(await posted(tag)), `${label}: the reminder stayed with room`);
     s.room = { said: await said(action), onDisk: await pressesOnDisk(action) };
     expect(JSON.stringify(s.room.said) === '["false","true"]' && s.room.onDisk === 1, `${label}: ${JSON.stringify(s.room)}`);
