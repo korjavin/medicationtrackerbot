@@ -53,7 +53,7 @@ import { setTrialTransport, refuseOutdatedLocalYes } from './aiclient.js';
 import { createLocalTrial, createAttestClient, trialKeyGranted } from './local-trial.js';
 import { createVoiceLLMResponder } from './voice-llm-responder.js';
 import { RELOAD_NOTE_KEY, restart, restartNoteFull, restartNoteOwed, restartNoteShown, wasRestarted, restartOver, checkLocalStore, recomputeState, beginErase, holdReads, within, STATE_ANSWER_MS } from './local-state.js';
-import { logIsOld, markLogOld, clearLogOld, logIsBehind, markLogBehind, beginLogAfterReplace, lossChecked, maySetReminders } from './local-log.js';
+import { logIsOld, markLogOld, clearLogOld, logIsBehind, markLogBehind, beginLogAfterReplace, lossChecked, maySetReminders, sendWaiting } from './local-log.js';
 import { lostLog, readLostLog, resetArgs, eraseLog, answered } from './local-rebuild.js';
 // Lifecycle lines for the shell's log (bd med-vjxz.1), started by local-boot.js.
 export { startLifecycleDiag } from './passkey-diag.js';
@@ -1079,6 +1079,7 @@ export const LOCAL_VAULT = {
         installRecord = await eraseInstallRecord(win);
         if (installRecord === 'failed') {
           keepEverything();
+          sendWaiting();
           const anyway = typeof win.safeConfirm === 'function' && await win.safeConfirm(ERASE_RECORD_FAILED_COPY, null, {
             title: 'Erase anyway?', icon: 'trash', confirmLabel: 'Erase anyway', destructive: true,
           });
@@ -1108,12 +1109,13 @@ export const LOCAL_VAULT = {
             // records are here without their reminders and their state.
             const again = () => { recomputeState(); rearmReminders(); };
             e?.late?.then(again, again);
-            throw new Error('nothing was erased, because the phone did not confirm it.');
+            throw Object.assign(new Error(ERASE_NOT_CONFIRMED_COPY, { cause: e }), { whole: true });
           }
         }
         await clearLocalVault(); // holds the dose writers off itself
       } catch (e) {
         keepEverything();
+        sendWaiting(); // to a log that went already: refused, and the next start fills a new one
         resumeHealthImport();
         if (reset) rearmReminders(); // the records stay, so they ring on
         throw e;
@@ -1250,7 +1252,9 @@ export async function startNewAfterLoss({ win = globalThis.window } = {}) {
   win.location.replace('/');
 }
 
-// `whole` on its error: settings.js shows it as it is.
+// `whole` on their errors: settings.js shows them as they are. A phone that
+// refuses the first step, before anything is deleted: beginErase's own text.
+const ERASE_NOT_CONFIRMED_COPY = "The erase did not finish. Your records are still on this phone, but some of the app's other data may already be gone. Try again.";
 const ERASE_NOT_FINISHED_COPY = 'The erase did not finish: some of your data may still be on this phone. If the phone is full, free up some space. Try again.';
 export const ERASE_RECORD_FAILED_COPY = 'The anonymous install record on the server could not be deleted (offline, or the app needs an update). Erase this device anyway?';
 

@@ -655,6 +655,24 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
             window.document.getElementById('importexport-local-erase-btn').click();
         };
 
+        it.each([
+            ['is locked', () => { throw new Error('locked'); }],
+            ['does not answer', () => new Promise(() => {})],
+        ])('a phone that %s in the middle: Settings says that it did not finish, the records stay, and a second tap erases', async (_, answer) => {
+            await withRecords();
+            const before = await rawRows();
+            shell.on['local.reset'] = answer;
+            await eraseFromSettings();
+            const error = env.document.getElementById('importexport-local-erase-error');
+            await vi.waitFor(() => expect(error.hidden).toBe(false), { timeout: 20000 });
+            expect(error.textContent).toBe("The erase did not finish. Your records are still on this phone, but some of the app's other data may already be gone. Try again.");
+            expect(await rawRows()).toEqual(before);
+            delete shell.on['local.reset'];
+            env.document.getElementById('importexport-local-erase-btn').click();
+            await vi.waitFor(async () => expect(await rawRows()).toEqual([]), { timeout: 5000 });
+            expect(error.hidden).toBe(true);
+        }, 40000);
+
         it('a shell that fails its part: Settings says it did not finish, and nothing writes until a later try ends it', async () => {
             await withRecords();
             shell.on['local.reset'] = () => { throw new Error('write failed'); };

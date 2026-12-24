@@ -369,6 +369,11 @@ export function startLog({ win }) {
     locked = false;
     pump();
   });
+  sendWaiting = pump;
   onLogWaiting(pump);
   pump();
 }
+
+// Sends what waits. For an erase that failed: a save made while it ran was held
+// back (mayLog), and until it is sent the log is complete without it (rule E4).
+export let sendWaiting = () => {};

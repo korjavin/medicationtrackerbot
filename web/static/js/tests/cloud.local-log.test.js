@@ -2066,6 +2066,7 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
         });
 
         describe('an erase', () => {
+            const NOT_CONFIRMED = "The erase did not finish. Your records are still on this phone, but some of the app's other data may already be gone. Try again.";
             const erase = () => env.window.CloudVault.eraseDevice({ win: lostWin() });
 
             it.each([
@@ -2074,13 +2075,63 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             ])('%s: nothing on the phone is erased, and a second try goes through', async (_, fail) => {
                 const before = await withLog();
                 fail();
-                await expect(erase()).rejects.toThrow('nothing was erased');
+                await expect(erase()).rejects.toThrow(NOT_CONFIRMED);
                 expect(await stored()).toEqual(before);
                 expect(shell.calls.map((c) => c.op)).not.toContain('local.reset');
                 await vi.waitFor(() => expect(shell.state).toBe('has-data'));
                 shell.on = {};
                 expect((await erase()).erased).toBe(true);
                 expect(shell.log.active).toBeNull();
+                await logged();
+                expect(verdict).toBe('start');
+                expect(bodyOf('w-80')).toBeUndefined();
+            });
+
+            // Rule E4: a log is never complete without a record of the store.
+            it('fails before the log went: a save made meanwhile is sent, without another save or start', async () => {
+                await withLog();
+                shell.on['log.erase'] = async () => {
+                    await put(90);
+                    throw new Error('erase failed');
+                };
+                await expect(erase()).rejects.toThrow(NOT_CONFIRMED);
+                await settled();
+                expect(bodyOf('w-90')).toMatchObject({ weight: 90 });
+                await expectLogEqualsStore();
+            });
+
+            it.each([
+                ['locked', () => { throw new Error('locked'); }],
+                ['no answer', never],
+            ])('fails once the log went (%s): nothing more is sent, and the next start fills a new log with all records', async (_, answer) => {
+                await withLog();
+                shortLimit();
+                shell.on['local.reset'] = answer;
+                await expect(erase()).rejects.toThrow(NOT_CONFIRMED);
+                await put(90);
+                await wait(100);
+                expect(shell.log.active).toBeNull();
+                await vi.waitFor(() => expect(shell.state).toBe('has-data'));
+                shell.on = {};
+                await logged();
+                expect(verdict).toBe('start');
+                expect(bodyOf('w-80')).toMatchObject({ weight: 80 });
+                expect(bodyOf('w-90')).toMatchObject({ weight: 90 });
+                await expectLogEqualsStore();
+            });
+
+            it.each(['log.erase', 'local.reset'])('the app lock closes at %s: the records stay; after the unlock the reminders are set again and a second try goes through', async (op) => {
+                const before = await withLog();
+                shell.on[op] = () => { shell.locked = true; };
+                await expect(erase()).rejects.toThrow(NOT_CONFIRMED);
+                expect(await stored()).toEqual(before);
+                shell.on = {};
+                shell.locked = false;
+                const schedule = vi.spyOn(env.window.LocalNotifications, 'schedule');
+                env.window.document.dispatchEvent(new env.window.Event('visibilitychange'));
+                await vi.waitFor(() => expect(schedule).toHaveBeenCalled());
+                expect((await erase()).erased).toBe(true);
+                expect(await stored()).toEqual([]);
                 await logged();
                 expect(verdict).toBe('start');
                 expect(bodyOf('w-80')).toBeUndefined();
@@ -2111,7 +2162,7 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
                 const win = lostWin();
                 env.window.localStorage.setItem('kept', '1');
                 const erased = env.window.CloudVault.eraseDevice({ win });
-                await expect(erased).rejects.toThrow('nothing was erased');
+                await expect(erased).rejects.toThrow(NOT_CONFIRMED);
                 expect(win.location.replace).not.toHaveBeenCalled();
                 expect(await stored()).toEqual(before);
                 expect(env.window.localStorage.getItem('kept')).toBe('1');
@@ -2124,13 +2175,13 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
                 expect(bodyOf('w-80')).toBeUndefined();
             }, 30000);
 
-            it('local.reset is answered after the limit: the records stay, and so do their reminders', async () => {
-                await withLog();
+            it('local.reset is answered after the limit: the records stay, and so do their reminders; the next start fills a new log with all of them', async () => {
+                const before = await withLog();
                 shortLimit();
                 let answer;
                 shell.after['local.reset'] = () => new Promise((resolve) => { answer = resolve; });
                 const schedule = vi.spyOn(env.window.LocalNotifications, 'schedule');
-                await expect(erase()).rejects.toThrow('nothing was erased');
+                await expect(erase()).rejects.toThrow(NOT_CONFIRMED);
                 await vi.waitFor(() => expect(schedule).toHaveBeenCalled());
                 await wait();
                 schedule.mockClear(); // the shell has dropped those by now
@@ -2138,6 +2189,28 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
                 answer();
                 await vi.waitFor(() => expect(schedule).toHaveBeenCalled());
                 await vi.waitFor(() => expect(shell.state).toBe('has-data'));
+                expect(await stored()).toEqual(before); // and they stay
+                await put(90);
+                shell.after = {};
+                await logged();
+                expect(verdict).toBe('start');
+                expect(await stored()).toEqual(expect.arrayContaining(before));
+                expect(bodyOf('w-90')).toMatchObject({ weight: 90 });
+                await expectLogEqualsStore();
+            });
+
+            it('the second try goes through although the phone has nothing left to erase', async () => {
+                await withLog();
+                shortLimit();
+                shell.after['local.reset'] = never; // done, but not answered
+                await expect(erase()).rejects.toThrow(NOT_CONFIRMED);
+                expect(shell.log.active).toBeNull();
+                shell.after = {};
+                expect((await erase()).erased).toBe(true);
+                expect(await stored()).toEqual([]);
+                await logged();
+                expect(verdict).toBe('start');
+                expect(bodyOf('w-80')).toBeUndefined();
             });
 
             it('killed right after the reset: the records are still there, in a new log, with their reminders', async () => {
@@ -2182,12 +2255,20 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
 
             // "write failed" comes last, when all the rest is cleared (MainActivity.kt):
             // a full phone, or a damaged database set aside that it could not delete.
-            it('the reset ends with "write failed": the records go, but it says "did not finish"; the next try ends it, nothing comes back', async () => {
+            it.each([
+                ['the next try', false],
+                ['a try after a restart', true],
+            ])('the reset ends with "write failed": the records go, but it says "did not finish"; %s ends it, nothing comes back', async (_, restarts) => {
                 await withLog();
                 shell.on['local.reset'] = () => { throw new Error('write failed'); };
-                await expect(erase()).rejects.toThrow('The erase did not finish');
-                expect(await stored()).toEqual([]);
+                await expect(erase()).rejects.toThrow('The erase did not finish: some of your data may still be on this phone.');
+                expect((await indexedDB.databases()).map((d) => d.name)).not.toContain('medtracker-cloud');
                 expect(shell.log.active).toBeNull();
+                if (restarts) {
+                    await logged();
+                    expect(verdict).toBe('start');
+                    expect((await stored()).filter((r) => r.recordType === 'weight')).toEqual([]);
+                }
                 shell.on = {};
                 expect((await erase()).erased).toBe(true);
                 await logged();

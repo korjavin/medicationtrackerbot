@@ -4772,7 +4772,7 @@ describe('local-only mode feedback (med-ta2n.20)', () => {
                 return {};
             };
             const win = eraseWin(true);
-            await expect(env.window.CloudVault.eraseDevice({ win })).rejects.toThrow('nothing was erased');
+            await expect(env.window.CloudVault.eraseDevice({ win })).rejects.toThrow('Your records are still on this phone');
             expect(env.window.localStorage.getItem('wg.marker')).toBe('1');
             expect(resets()).toEqual([]);
             expect(replace).not.toHaveBeenCalled();
