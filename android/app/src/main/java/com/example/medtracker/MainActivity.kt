@@ -1063,11 +1063,16 @@ class MainActivity : Activity() {
             "local.reset" -> {
                 // Start new on the loss screen keeps the log (bd med-4kmt.14.2). Never a page that wrongly believes so.
                 val keep = LocalLog.keepLog(msg.optJSONObject("args")) ?: return answer(null, "unsupported: keepLog")
-                // The log before anything else (bd med-4kmt.14.1, S9): left over an emptied store it would
+                // There "none" goes first: when it can't be stored nothing has changed, and a stop before the log is set
+                // aside leaves an active log over a store without one, which the page finds and reports as a loss again.
+                val was = LocalState.get(this)
+                if (keep && !LocalState.set(this, LocalState.NONE)) return answer(null, "write failed")
+                // An erase: the log before anything else (bd med-4kmt.14.1, S9): left over an emptied store it would
                 // count as a loss and bring the erased records back. Not deleted: nothing is reset.
                 LocalLog.erase(this, LocalOrigin.HOST, keep) { gone ->
                     if (!gone) {
                         diag("shell local reset log erase failed")
+                        if (keep) LocalState.set(this, was) // not stored: as after the stop above
                         runCatching { answer(null, "erase failed") }
                         return@erase
                     }

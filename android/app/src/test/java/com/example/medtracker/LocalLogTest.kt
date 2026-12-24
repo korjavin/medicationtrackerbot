@@ -530,6 +530,73 @@ class LocalLogTest {
         assertFalse(dir.exists() || aside.exists())
     }
 
+    private val startNew = JSONObject().put("keep", true).put("keepLog", true)
+
+    /** Start new stores "none" before it touches the log: a step that fails leaves log, state and reminders, and the next try does all. */
+    @Test
+    fun aStartNewThatFailsChangesNothing() {
+        val prefs = File(c.dataDir, "shared_prefs")
+        val reminders = c.createDeviceProtectedStorageContext().getSharedPreferences("reminders", Context.MODE_PRIVATE)
+        val active = File(dir, "active")
+        shadowOf(c.getSystemService(NotificationManager::class.java)).setNotificationsEnabled(true)
+        ShadowAlarmManager.setCanScheduleExactAlarms(true)
+        val faults = mapOf<String, Pair<() -> Unit, () -> Unit>>(
+            // A file where the prefs directory should be: every write fails.
+            "write failed" to Pair({ prefs.deleteRecursively(); assertTrue(prefs.createNewFile()) }, { prefs.delete() }),
+            "erase failed" to Pair({ LocalLog.sync = { throw IOException("EIO") } }, { LocalLog.sync = LogFile.SYNC }),
+        )
+        for ((what, fault) in faults) {
+            start()
+            LocalState.set(c, LocalState.LOST)
+            Notifications.schedule(c, LocalOrigin.HOST, JSONArray().put(JSONObject().put("fireAtUnix", System.currentTimeMillis() / 1000 + 3600).put("body", "b")))
+            val rows = reminders.getString("rows", null)
+            assertTrue(rows!!.contains("fireAt"))
+            val log = active.readBytes().toList()
+            val a = activity()
+            fault.first()
+            try {
+                repeat(2) {
+                    assertEquals(what, error("local.reset", startNew, a))
+                    assertEquals(what, LocalState.LOST, LocalState.get(c))
+                    assertEquals(what, log, active.readBytes().toList())
+                    assertEquals(what, 0, dir.list()!!.count { it.startsWith("keep-") })
+                    assertEquals(what, rows, reminders.getString("rows", null))
+                }
+            } finally {
+                fault.second()
+            }
+            assertEquals(what, listOf("body of a"), bodies())
+            assertEquals(what, true, ask("local.reset", startNew).get("result"))
+            assertEquals(what, LocalState.NONE, LocalState.get(c))
+            assertEquals(what, log, dir.listFiles()!!.single { it.name.startsWith("keep-") }.readBytes().toList())
+            assertFalse(what, reminders.getString("rows", null).orEmpty().contains("fireAt"))
+            assertEquals(what, true, ask("local.reset").get("result"))
+        }
+    }
+
+    /** A stop after "none" and before the log is set aside: the next start still has the whole log to offer, and the reminders. */
+    @Test
+    fun aStartNewStoppedBeforeTheLogMovesLeavesItActive() {
+        start()
+        LocalState.set(c, LocalState.LOST)
+        val go = CountDownLatch(1)
+        LocalLog.worker.execute { go.await() }
+        val out = mutableListOf<JSONObject>()
+        send(activity(), "local.reset", startNew, out)
+        try {
+            assertEquals("not answered yet", emptyList<JSONObject>(), out)
+            assertEquals(LocalState.NONE, LocalState.get(c))
+            // The next process, over the files as they are now.
+            val next = LogFile(dir)
+            assertTrue(next.info().run { gen == GEN && complete && !damaged && entries == 1 })
+            assertEquals(GEN to listOf("body of a"), next.read())
+        } finally {
+            go.countDown()
+        }
+        drain()
+        assertEquals(true, out.single().get("result"))
+    }
+
     /** Start new on the loss screen always sends keepLog (Archie 110144): over no log, one never complete, a damaged one. */
     @Test
     fun aResetThatKeepsTakesAnyLog() {
