@@ -718,29 +718,39 @@ function reportAnswer(about, lines) {
 // ended at `endedAt`? A busy page delivers a tap made in the pause only after
 // it, and a finger can go down in it and up after it, so the finger-down time
 // decides (event.timeStamp, on performance.now()'s clock). It must never lock a
-// dose: without a usable time the press counts as made now, and a clock that
-// runs apart (the phone slept) can only matter this shortly after the pause.
-const TAP_PAUSE_LATE_MS = 1500;
-// down: when each pointer type (touch, mouse, pen) went down; clickDownAt: that time for the click being handled.
+// dose: an event that seems to have come later than this has no usable time (a
+// clock that runs apart, the phone slept), and without one the press counts as
+// made now.
+const TAP_LATE_MS = 3000;
+const _madeAt = (e) => (performance.now() - e.timeStamp < TAP_LATE_MS ? e.timeStamp : 0);
+// down: per pointer type (touch, mouse, pen) when it went down and was lifted;
+// clickDownAt: the down time of the click being handled.
 const _tap = { down: {}, lifted: '', clickDownAt: 0 };
 if (typeof document !== 'undefined') {
     // Only a type's primary pointer makes clicks: a second finger must not change its time.
     const onPrimary = (type, fn) => document.addEventListener(type, (e) => { if (e.isPrimary !== false) fn(e); }, true);
-    onPrimary('pointerdown', (e) => { _tap.down[e.pointerType] = e.timeStamp; });
-    onPrimary('pointerup', (e) => { _tap.lifted = e.pointerType; });
+    onPrimary('pointerdown', (e) => { _tap.down[e.pointerType] = { at: _madeAt(e) }; });
+    onPrimary('pointerup', (e) => {
+        _tap.lifted = e.pointerType;
+        if (_tap.down[e.pointerType]) _tap.down[e.pointerType].liftedAt = performance.now();
+    });
     onPrimary('pointercancel', (e) => { delete _tap.down[e.pointerType]; });
     document.addEventListener('click', (e) => {
+        _tap.clickDownAt = 0;
         // detail 0: a click no pointer made (keyboard, screen reader, el.click()).
+        if (!(e.detail > 0)) return;
         // An older WebView's click has no pointerType: it follows its pointer's lift.
         const type = e.pointerType ?? _tap.lifted;
-        _tap.clickDownAt = e.detail > 0 ? _tap.down[type] : 0;
-        if (e.detail > 0) delete _tap.down[type];
+        const down = _tap.down[type];
+        // A click comes right after the lift; later it is not this pointer's.
+        if (down && !(performance.now() - down.liftedAt > 1000)) _tap.clickDownAt = down.at;
+        delete _tap.down[type];
         _tap.lifted = '';
     }, true);
 }
 function pressedInPause(e, endedAt) {
-    const at = (e.type === 'click' && _tap.clickDownAt) || e.timeStamp;
-    return at > 0 && at < endedAt && performance.now() - endedAt < TAP_PAUSE_LATE_MS;
+    const at = (e.type === 'click' && _tap.clickDownAt) || _madeAt(e);
+    return at > 0 && at < endedAt;
 }
 
 if (typeof window !== 'undefined') {
