@@ -1,5 +1,5 @@
 // med-lc8d, throwaway: drives notifications.schedule through the bridge for
-// ios/UITests/FlowQALatencyTests.swift. ?qa=lat-seed | lat-bench | lat-fill.
+// ios/UITests/FlowQALatencyTests.swift. ?qa=lat-seed | lat-bench | lat-fill | lat-due.
 // Results and phases go to the shell's timing file (notifications.qaNote).
 (function () {
     const scene = new URLSearchParams(window.location.search).get('qa') || '';
@@ -129,6 +129,43 @@
         await note('fill-done', { delivered: await fill() });
     }
 
-    const run = { 'lat-seed': seed, 'lat-bench': bench, 'lat-fill': fillOnly }[scene];
+    // Run 51643895884: a re-added dose due 250 ms after the call rang 2 of 8
+    // times. When does a dose in the new list ring? By `offset` (call → due),
+    // list length, and whether the previous list held it too (else fresh).
+    async function due() {
+        await started();
+        const seen = hold();
+        await sleep(4000);
+        document.dispatchEvent(new Event('visibilitychange'));
+        for (let i = 0; i < 100 && !seen.items; i += 1) await sleep(100);
+        if (!(seen.items?.length >= 60)) throw new Error(`the app's list: ${seen.items?.length} rows`);
+        const full = seen.items.map((r) => ({ ...r, fireAtUnix: r.fireAtUnix + 7200 }));
+        const open = seen.openTags;
+        const arms = [
+            ['full', 250], ['full', 700], ['full', 1500], ['full', 2500], ['full', 5000],
+            ['short', 250], ['short', 700], ['fresh', 250], ['fresh', 1500],
+        ];
+        for (let i = 0; i < 12; i += 1) {
+            for (const [list, offset] of arms) {
+                const name = `${list}-${offset}`, tag = `qa:${name}-${i}`;
+                const rest = list === 'short' ? full.slice(1, 3) : full.slice(1);
+                const at = Date.now() / 1000 + (4000 + offset) / 1000;
+                const items = [{ ...full[0], tag, fireAtUnix: at, body: `QA ${name} ${i}` }, ...rest];
+                await schedule('due-setup', list === 'fresh' ? rest : items, open);
+                const slack = at * 1000 - offset - Date.now();
+                await sleep(Math.max(0, slack));
+                await schedule(`due-${name}`, items, open);
+                await sleep(Math.max(0, at * 1000 + 5000 - Date.now()));
+                const read = async (op) => (await raw(op)).filter((d) => d.tag === tag);
+                const rang = await read('qaDelivered'), pending = (await read('qaPending')).length;
+                let later = -1;
+                if (!rang.length) { await sleep(8000); later = (await read('qaDelivered')).length; }
+                await note('due', { arm: name, i, due: at, slack, rang: rang.length, pending, later, tag, lateMs: rang.length ? (rang[0].at - at) * 1000 : -1 });
+            }
+        }
+        await note('due-done');
+    }
+
+    const run = { 'lat-seed': seed, 'lat-bench': bench, 'lat-fill': fillOnly, 'lat-due': due }[scene];
     (run ? run() : Promise.reject(new Error('no such probe'))).catch((e) => note('error', { error: String(e?.message ?? e) }));
 }());

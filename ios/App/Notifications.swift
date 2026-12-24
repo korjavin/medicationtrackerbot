@@ -337,7 +337,9 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
         let show: UNNotificationPresentationOptions = [.banner, .list, .sound]
         let kind = notification.request.trigger is UNPushNotificationTrigger
             ? notification.request.content.userInfo["kind"] as? String : nil
+        let tag = notification.request.content.userInfo["tag"] as? String ?? "", at = Date().timeIntervalSince1970 // med-lc8d
         Task { @MainActor in
+            Self.record(["note": "present", "tag": tag, "at": at])
             guard let kind, let shell = Shell.current else { return completionHandler(show) }
             shell.pushEvent(kind) { took in completionHandler(took ? [] : show) }
         }

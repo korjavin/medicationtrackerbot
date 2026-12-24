@@ -85,7 +85,8 @@ env:
      "health-denied": ["FlowQAHealthDeniedTests"],
      "held": ["FlowQAHeldRefreshTests"],
      "reminders": ["FlowQARemindersTests"],
-     "latency": ["FlowQALatencyTests"],
+     "latency": ["FlowQALatencyTests/testScheduleGap"],
+     "latency-due": ["FlowQALatencyTests/testDueDuringReplace"],
      "reminders-denied": ["FlowQARemindersDeniedTests"],
      "ios-settings": ["FlowQAIOSSettingsTests"],
      "pull-delete": ["FlowQAPullDeleteTests"],
@@ -798,6 +799,10 @@ jobs:
           out="$GITHUB_WORKSPACE/shots"
           raw="$RUNNER_TEMP/raw"
           mkdir -p "$out"
+          if [ "$PART" = latency-due ]; then
+            xcrun simctl spawn "$(cut -d= -f2 "$RUNNER_TEMP/devices" | head -n 1)" log show --last 12m --info --style compact \
+              --predicate 'process == "usernotificationsd" OR subsystem == "com.apple.UserNotifications"' 2>/dev/null | gzip > "$out/usernotifications.log.gz" || true
+          fi
           echo "## iOS flow QA: part $PART" >> "$GITHUB_STEP_SUMMARY"
           # Keep the fake server's perspective even when the test or boot failed.
           cp "$RUNNER_TEMP/tlsfront.log" "$out/tlsfront-$PART.log" || true

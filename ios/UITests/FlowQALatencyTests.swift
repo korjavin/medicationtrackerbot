@@ -52,6 +52,19 @@ final class FlowQALatencyTests: XCTestCase {
         }
     }
 
+    func testDueDuringReplace() throws {
+        defer { save("due") }
+        launch("settings-backup")
+        XCTAssertTrue(QA.readyNode(app).waitForExistence(timeout: 180), "the demo vault was not imported")
+        Thread.sleep(forTimeInterval: 3)
+        launch("lat-seed")
+        let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow"]
+        if allow.waitForExistence(timeout: 60) { allow.tap() }
+        try wait("seed", 180) { $0["note"] as? String == "seed-done" }
+        launch("lat-due")
+        try wait("due", 2100) { $0["note"] as? String == "due-done" }
+    }
+
     private func launch(_ scene: String?) {
         app.launchArguments = ["-wgLocalMode", "1", "-wgLocalLockOn", "0", "-wgLocalLock", "0"] + (scene.map { ["-wgQAScene", $0] } ?? [])
         app.launch()
