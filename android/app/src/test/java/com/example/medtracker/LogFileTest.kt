@@ -160,17 +160,47 @@ class LogFileTest {
         log().complete(GEN)
         val whole = file.readBytes()
         for (n in from until whole.size) stopped("$n", whole.copyOf().also { it[n] = (it[n] + 1).toByte() })
-        // What a stop in the middle of "complete" leaves was never answered: cut, not complete.
-        for (left in (from until whole.size).map(whole::copyOf) + whole.copyOf(from).copyOf(whole.size)) {
+        // However much of it is lost: cut short, gone, zeros, all bytes wrong, and a torn append behind it.
+        val lost = (from until whole.size).map(whole::copyOf) + whole.copyOf(from).copyOf(whole.size) +
+            whole.copyOf().also { for (n in from until it.size) it[n] = (it[n] + 1).toByte() }
+        for ((i, left) in lost.withIndex()) {
+            stopped("lost $i", left)
+            stopped("lost $i, torn append", left + whole.copyOf(20))
+        }
+        // The same ends without an answered "complete" are a stop's: cut, not complete.
+        for ((i, left) in lost.withIndex()) {
+            assertTrue(File(dir, "complete-$GEN").delete())
             file.writeBytes(left)
-            assertFalse("${left.size}", log().info().complete)
+            assertFalse("$i", log().info().complete)
             log().complete(GEN)
-            assertArrayEquals("${left.size}", whole, file.readBytes())
+            assertArrayEquals("$i", whole, file.readBytes())
         }
     }
 
+    /** A new log is not complete because an earlier one was, also of the same generation. */
+    @Test
+    fun aNewLogIsNotComplete() {
+        started(entry("a", 1, "old"))
+        for (gen in listOf(GEN, "generation-2", GEN)) {
+            log().begin(gen)
+            assertFalse(gen, log().info().complete)
+            assertEquals(gen, listOf("active"), dir.list()!!.toList())
+            log().append(gen, listOf(entry("b", 1, "x")))
+            log().complete(gen)
+            assertEquals(gen, gen to listOf("x"), log().read())
+        }
+        // Not marked: not answered; the next try does it.
+        val marker = File(dir, "complete-$GEN")
+        marker.delete()
+        assertThrows(IOException::class.java) { LogFile(dir, sync = { throw IOException("EIO") }).complete(GEN) }
+        log().complete(GEN)
+        assertTrue(marker.exists())
+    }
+
+    private fun names() = dir.list()!!.sorted()
     private fun stopped(what: String, broken: ByteArray) {
         file.writeBytes(broken)
+        val names = names()
         val l = log()
         repeat(2) {
             damaged { l.info() }
@@ -182,7 +212,7 @@ class LogFileTest {
             }
         }
         assertArrayEquals(what, broken, file.readBytes())
-        assertEquals(what, listOf("active"), dir.list()!!.toList())
+        assertEquals(what, names, names())
     }
 
     /** No room halfway: the write puts down part of the bytes and fails; taking them back may fail too. */
@@ -237,7 +267,7 @@ class LogFileTest {
             val l = failingSync()
             assertThrows(IOException::class.java) { l.begin("generation-2") }
             assertArrayEquals("$failing", whole, file.readBytes())
-            assertEquals("$failing", listOf("active"), dir.list()!!.toList())
+            assertEquals("$failing", listOf("active", "complete-$GEN"), names())
             assertEquals("$failing", 1, l.append(GEN, listOf(entry("b", 1, "next"))))
             assertEquals("$failing", GEN to listOf("kept", "next"), log().read())
             assertTrue(log().erase())
@@ -265,7 +295,7 @@ class LogFileTest {
             }
             assertTrue(dir.setWritable(true))
             assertEquals("$restart", GEN to listOf("kept"), at.read())
-            assertEquals("$restart", listOf("active"), dir.list()!!.toList())
+            assertEquals("$restart", listOf("active", "complete-$GEN"), names())
         }
     }
 

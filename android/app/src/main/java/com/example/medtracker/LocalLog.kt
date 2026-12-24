@@ -173,6 +173,8 @@ class LogFile(
     private val file = File(dir, "active")
     /** The log a [begin] replaces, until the new one is on the disk: as long as it is there, it is the log. */
     private val replaced = File(dir, "active.replaced")
+    /** An empty file, there since [complete] answered: the "complete" line alone could be lost with the file's end. */
+    private fun completed(gen: String) = File(dir, "complete-$gen")
     /** What the file held when it was last looked at; [State.entries] is -1 after an append. */
     private var known: State? = null
     /** Whether the disk is known to have the names in [dir] as they are; asked before the first "done". */
@@ -212,25 +214,28 @@ class LogFile(
      */
     fun begin(gen: Any?) {
         if (gen !is String || !GEN_FORM.matches(gen)) throw Refused("invalid gen")
-        val old = whole().gen != null
+        val old = whole().gen
+        // The new log is not complete. If this begin fails, the old one still has its line.
+        completed(gen).let { if (it.exists() && !it.delete()) throw IOException() }
         dir.mkdirs()
         known = null
         named = false
         val tmp = File(dir, "active.tmp")
         try {
             FileOutputStream(tmp).use { it.write(records(listOf(GEN to mark(gen)))); it.fd.sync() }
-            if (old && !file.renameTo(replaced)) throw IOException()
+            if (old != null && !file.renameTo(replaced)) throw IOException()
             if (!tmp.renameTo(file)) throw IOException()
             // The names are on the disk too: active, <address>, log.
             generateSequence(dir) { it.parentFile }.take(3).forEach(sync)
             // From here on the new one is the log. A power loss may still undo this; [add] syncs it first.
-            if (old && !replaced.delete()) throw IOException()
+            if (old != null && !replaced.delete()) throw IOException()
         } catch (e: Throwable) {
             tmp.delete()
-            if (!old) file.delete()
+            if (old == null) file.delete()
             runCatching { takeBack() } // if it fails, the next op tries again
             throw e
         }
+        if (old != null) completed(old).delete() // left behind it says nothing about another generation
     }
 
     /** All [rows] or none; null = a row was not valid. */
@@ -252,6 +257,8 @@ class LogFile(
     fun complete(gen: Any?) {
         val s = of(gen)
         if (!s.complete) add(s, records(listOf(COMPLETE to mark(s.gen!!)))) { it.copy(complete = true) }
+        completed(s.gen!!).createNewFile()
+        sync(dir)
     }
 
     /** The generation and one body per type and id. */
@@ -353,19 +360,12 @@ class LogFile(
                 }
                 append.clear()
             }
-            // A broken end is a stop's and is cut (S2), with two exceptions no stop leaves. The first line is
-            // there from the start (begin renames a synced file). And a "complete" line of the full length
-            // with a wrong byte was whole once: cut, a good log would pass for one that never got complete.
-            val g = gen
-            if (g == null) damaged = true
-            else if (!complete) {
-                val line = records(listOf(COMPLETE to mark(g)))
-                if (size - end == line.size.toLong()) {
-                    val there = ByteArray(line.size).also { from(end).readFully(it) }
-                    if (line.indices.count { line[it] == there[it] } > line.size / 2) damaged = true
-                }
-            }
         }
+        // A broken end is a stop's and is cut (S2), but not these two lines: the first is there from the start
+        // (begin renames a synced file), and [completed] tells of a "complete" line that can't be read any more.
+        // Cut, a good log would pass for none, or for one that never got complete.
+        val g = gen
+        if (g == null || (!complete && completed(g).exists())) damaged = true
         return State(gen, complete, damaged, end, rows.size, rows.values.sumOf { it.chars.toLong() }) to rows.values
     }
 

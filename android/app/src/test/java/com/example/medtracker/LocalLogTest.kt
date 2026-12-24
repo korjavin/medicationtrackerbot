@@ -164,7 +164,7 @@ class LocalLogTest {
         ok("log.append", rows(row("b")).put("address", ACCOUNT).put("path", "../x"))
         assertEquals(listOf("body of a", "body of b"), bodies())
         assertEquals(listOf(LocalOrigin.HOST), root.list()!!.toList())
-        assertEquals(listOf("active"), dir.list()!!.toList())
+        assertEquals(listOf("active", "complete-$GEN"), dir.list()!!.sorted())
     }
 
     @Test
@@ -377,7 +377,7 @@ class LocalLogTest {
         }
         assertEquals("nothing was reset", LocalState.HAS_DATA, LocalState.get(c))
         assertEquals(before, File(dir, "active").readBytes().toList())
-        assertEquals(listOf("active"), dir.list()!!.toList())
+        assertEquals(listOf("active", "complete-$GEN"), dir.list()!!.sorted())
 
         assertEquals(1, ok("log.read", JSONObject().put("damaged", false)).getJSONArray("rows").length())
         ok("log.begin", begin("drop"))
