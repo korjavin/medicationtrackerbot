@@ -175,7 +175,7 @@ export default async function badLog(ctx) {
         }
         t.line = await line(file);
         // The process that wrote it may be gone, and on a disk without room it was never stored.
-        if (roomKb || !t.restarts) expect(/ cut bad size=\d+ aside ms=\d+$/.test(t.line), t.line);
+        if (roomKb || !t.restarts) expect(/ cut bad size=\d+ aside bytes=\d+ ms=\d+$/.test(t.line), t.line);
         if (!phone.isLost(t.first)) {
           expect(!roomKb && /can.t be opened/.test(t.first), `"${t.first}" instead of the loss screen`);
           await disk.room();

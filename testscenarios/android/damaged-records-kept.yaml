@@ -14,7 +14,7 @@ invariants:
   - The damaged files are complete in the app's no_backup folder, also after "Start new" and after a restore from a backup file
   - A second damaged database does not replace the first
   - After the erase none of them is left; if one can't be deleted, the app says that the erase did not finish, and Settings → Erase works again after the app was closed, also without any records
-  - Copy diagnostics has a "shell log cut bad" or "shell manifest cut bad" line that ends in "aside", without any record in it
+  - Copy diagnostics has a "shell log cut bad" or "shell manifest cut bad" line that says "aside" and how many bytes, without any record in it
   - A log that only ends in the middle of an entry still opens with every record
 covered_by:
   android: manual  # partial: android/qa/scenarios/bad-log.mjs (emulator, WebView 113 and 124) covers all but two: a second damaged database is in android/app/src/test/java/com/example/medtracker/LogCutTest.kt only; by hand: a restore from a backup file on the loss screen keeps the files

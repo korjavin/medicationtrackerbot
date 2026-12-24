@@ -156,6 +156,10 @@ internal object LogCut {
         val blobs = File(dir.path.removeSuffix("leveldb") + "blob")
         fun place(n: Int, kind: String) = File(c.noBackupFilesDir, "$ASIDE$n.$kind")
         val n = generateSequence(1) { it + 1 }.first { !place(it, "leveldb").exists() && !(blobs.exists() && place(it, "blob").exists()) }
+        // For the line only: names and lengths, no contents.
+        val size = try {
+            " bytes=" + listOf(dir, blobs).sumOf { d -> d.walk().onFail { _, e -> throw e }.filter { it.isFile }.sumOf { it.length() } }
+        } catch (_: Throwable) { "" }
         val withBlobs = blobs.exists()
         if (withBlobs) move(blobs, place(n, "blob"))
         try {
@@ -165,7 +169,7 @@ internal object LogCut {
             if (withBlobs) try { move(place(n, "blob"), blobs) } catch (_: Throwable) {} // else an erase finds them
             throw e
         }
-        " aside"
+        " aside$size"
     } catch (e: Throwable) {
         " aside failed ${e.javaClass.simpleName}"
     }
