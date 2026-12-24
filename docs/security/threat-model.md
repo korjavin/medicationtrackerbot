@@ -25,8 +25,8 @@ retention, deletion, subprocessors, incident response), and
 ## 1. The claim being defended
 
 > Your vault — every health record you store and sync — is end-to-end
-> encrypted. The keys never leave your devices, and the server holds only
-> ciphertext it cannot open. Optional integrations you turn on reach outside
+> encrypted. The keys never leave your devices, and the server holds it
+> as ciphertext it cannot open. Optional integrations you turn on reach outside
 > that vault and have separately disclosed boundaries.
 
 This threat model exists to say precisely **what that does and does not

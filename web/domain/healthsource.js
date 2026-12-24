@@ -82,7 +82,7 @@ function canonical(v) {
   }
   return JSON.stringify(v);
 }
-const bodyKey = (r) => canonical(Object.fromEntries(Object.entries(r).filter(([k]) => !ENVELOPE_KEYS.has(k))));
+export const bodyKey = (r) => canonical(Object.fromEntries(Object.entries(r).filter(([k]) => !ENVELOPE_KEYS.has(k))));
 export function sameBody(a, b) {
   return bodyKey(a) === bodyKey(b);
 }

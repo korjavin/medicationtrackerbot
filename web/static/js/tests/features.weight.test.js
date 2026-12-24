@@ -4,7 +4,7 @@
 // payload BEFORE the network round-trip resolves, then roll back on failure.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { loadFrontendEnv } from './helpers/frontend-harness.js';
+import { holdTapPause, loadFrontendEnv } from './helpers/frontend-harness.js';
 
 function installApiCache(window, seed = {}) {
     const map = new Map(Object.entries(seed));
@@ -320,9 +320,17 @@ describe('features/weight.js — row delete undoes from the toast (med-xso6.5)',
         window.apiCall = vi.fn(async (_url, method) => (method === 'DELETE' ? { ok: true } : null));
         window.loadWeightLogs = vi.fn();
 
+        const tapPause = holdTapPause(window);
         const ctl = window.deleteWeightLog('1');
         await vi.waitFor(() => expect(cache.get('weight').logsRes.map((l) => l.id)).toEqual([2]));
         expect(document.querySelector('.wg-toasts .wg-toast__text').textContent).toBe('Weight deleted');
+        document.querySelector('.wg-toasts .wg-toast__undo').click();
+        // The second tap of a double tap on Delete: Undo is dead for its first 1.5 s (med-rnn7).
+        expect(document.querySelector('.wg-toasts .wg-toast__undo').getAttribute('aria-disabled')).toBe('true');
+        expect(cache.get('weight').logsRes.map((l) => l.id)).toEqual([2]);
+        // The delete waits that long more, so Undo still has its 5 s.
+        expect(JSON.parse(window.localStorage.getItem('wg-pending-deletes'))[0].ttl).toBe(6500);
+        tapPause.end();
         document.querySelector('.wg-toasts .wg-toast__undo').click();
 
         expect(await ctl.done).toBe('undone');

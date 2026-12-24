@@ -29,7 +29,7 @@ import { USER_CONTENT_TYPES, userContentCount } from '../../domain/vault.js';
 import { createGamificationNarrator } from './gamification-narrator.js';
 import {
   recordsPort, getRecordsChangeCount, ORIGIN_UI, ORIGIN_EXTERNAL, deviceValues, hasCaughtUp, notifyRecordsChanged,
-  pulledThisSession,
+  pulledThisSession, saveFailure,
 } from './sync.js';
 import * as cloudReminders from './reminders.js';
 import { createRxnormPort } from './rxnorm.js';
@@ -386,6 +386,13 @@ export function createApiRouter(ctx, {
   // reconcileMedChains below, over this router's domains (reassigned by
   // buildDomains, so read at call time) and relay effects.
   const openSlots = async (slotList) => reminderEffects.openMedSlots(ctx, slotList, { records, timeZone });
+  // The look-up around a log (bd med-qwkt) is a courtesy: one that fails, or has
+  // no answer after 2 s, counts as "none near" and never holds up the log.
+  const openPlannedNear = (medId, atMs) => {
+    let timer;
+    const limit = new Promise((resolve) => { timer = setTimeout(resolve, 2000, null); });
+    return Promise.race([intake.openPlannedNear(medId, atMs).catch(() => null), limit]).finally(() => clearTimeout(timer));
+  };
   const reconcileChains = (slotList, opts) => reconcileMedChains({ intake, reminders, medications, cancelMedRefire, rearmMedRefire, openSlots }, slotList, opts);
   let timeZone = deviceTimeZone;
   let bp; let weight; let notes; let settings; let vitals; let reminders;
@@ -1031,6 +1038,7 @@ export function createApiRouter(ctx, {
           if (err && err.code === 'bad_request') err.status = 400;
           throw err;
         });
+        reminderEffects.noteRepeatPref(pref);
         scheduleReminderRecompute(ctx, { records, timeZone }, 0);
         return pref;
       }
@@ -1126,12 +1134,42 @@ export function createApiRouter(ctx, {
         states: states.length ? states : null,
       });
     }
+    // Log a dose asks before it saves (bd med-qwkt): the open planned dose near
+    // ?at for medicine ?med, or null. For the page only, not an MCP op.
+    if (path === '/api/doses/open-near' && method === 'GET') {
+      return openPlannedNear(params.get('med'), Date.parse(params.get('at') || ''));
+    }
     // Explicit dose actions on explicit occIds (bd med-wi09.2): take / skip /
     // undo / edit_time / snooze. Per-day bulk is the same route with many ids.
     // One dose-action path for /api/doses/act and the legacy snooze route.
     const doseAct = async (args) => {
       const res = await intake.act(args).catch((err) => {
         if (err && err.code === 'bad_request') err.status = 400;
+        // The doses before the one the store failed are saved: they must not ring again.
+        if (saveFailure(err)?.saveUnsure) {
+          scheduleReminderRecompute(ctx, { records, timeZone }, args.action === 'snooze' ? 0 : undefined);
+          // Telegram's chain too (an account only). Only for slots with a dose the
+          // store shows as acted on, so an empty store ends no chain; a dose still
+          // due there keeps ringing. Not awaited: the message comes first.
+          const confirmed = (r) => ['TAKEN', 'SKIPPED'].includes(r.status);
+          const stored = {
+            take: confirmed,
+            skip: confirmed,
+            undo: (r) => r.status === 'UNTAKEN',
+            snooze: (r) => Date.parse(r.snoozed_until) > now(),
+          }[args.action];
+          if (!portFactory && stored) {
+            const ids = new Set(args.occIds.map(String));
+            // act() also takes a row with an older id: same med, same planned time.
+            const named = (r) => ids.has(String(r.recordId))
+              || ids.has(`intake-${r.medication_id}-${Math.floor(Date.parse(r.scheduled_at) / 1000)}`);
+            records.listRaw('intake')
+              .then((rows) => reconcileChains(rows
+                .filter((r) => !r.deleted && named(r) && stored(r))
+                .map((r) => Date.parse(r.scheduled_at)), { ensure: args.action === 'undo' }))
+              .catch((e) => console.error('[cloud shim] chain reconcile after a failed save', e));
+          }
+        }
         throw err;
       });
       // A snooze uploads its snooze-end reminder at once, alongside the chain
@@ -1183,7 +1221,16 @@ export function createApiRouter(ctx, {
       // {id} regexes below so an action name is never mistaken for an id.
       const intakeActions = {
         '/api/medications/trigger-next-intake': () => intake.triggerNextIntake(),
-        '/api/medications/log-past': () => intake.logPast(body && body.medication_id, Date.parse(body && body.taken_at)),
+        '/api/medications/log-past': async () => {
+          const medId = body && body.medication_id;
+          const takenMs = Date.parse(body && body.taken_at);
+          const res = await intake.logPast(medId, takenMs);
+          // An assistant is told that a planned dose near this log is still open
+          // and asks the person (bd med-qwkt). The dose is saved: a look-up that
+          // fails or hangs only leaves the field out, or a retry logs it twice.
+          const near = await openPlannedNear(medId, takenMs);
+          return near ? { ...res, open_planned_dose: { occ_id: near.occId, planned_at: near.plannedAt } } : res;
+        },
         '/api/medications/cancel-intake': () => intake.cancelIntakes((body && body.intake_ids) || []),
         '/api/medications/delete-intake': () => intake.deleteFutureIntakes((body && body.intake_ids) || []),
         '/api/medications/skip': () => intake.skip(body && body.intake_id),
@@ -1957,13 +2004,20 @@ export function createApiRouter(ctx, {
   // Needs a real zone change concurrent with a read, and the next request is
   // consistent; add a rebuild latch if that ever shows up in practice.
   async function shimCall(endpoint, method = 'GET', body = null, opts = {}) {
-    await ensureTimeZone();
-    const result = await route(endpoint, method, body, opts);
-    if (method !== 'GET' && TZ_WRITING_PATH.test(endpoint)) {
-      tzReady = null;
+    try {
       await ensureTimeZone();
+      const result = await route(endpoint, method, body, opts);
+      if (method !== 'GET' && TZ_WRITING_PATH.test(endpoint)) {
+        tzReady = null;
+        await ensureTimeZone();
+      }
+      return result;
+    } catch (err) {
+      if (method === 'GET') throw err;
+      // opts.deleting: the person pressed Delete. Not the method: saving a plan
+      // or un-ticking a tracker sends a DELETE too.
+      throw saveFailure(err, { deleting: opts.deleting }); // the whole tap, all its reads and saves
     }
-    return result;
   }
 
   // A getter, not a snapshot: buildDomains() replaces the instances, so a
@@ -2054,8 +2108,16 @@ export function installApiShim(ctx, {
   // to the AI + search endpoints) call these directly, entirely outside the
   // router's route table: the AI provider call and the food-DB search both go
   // straight from the browser, never through any /api surface.
-  targetWindow.CloudFoodAI = foodAI;
-  targetWindow.CloudWorkoutSheetAI = workoutSheetAI;
+  // Their saves don't pass shimCall either, and they count a failed item instead
+  // of throwing: one that the store failed gets its text here (bd med-e20g).
+  const unsure = (res) => [res, ...(res?.errors || [])].map((e) => saveFailure(e)).find((e) => e?.saveUnsure);
+  const directSave = (save) => async (...args) => {
+    const res = await save(...args).catch((err) => { throw unsure(err) || err; });
+    if (unsure(res)) throw unsure(res);
+    return res;
+  };
+  targetWindow.CloudFoodAI = { ...foodAI, logParsedItems: directSave(foodAI.logParsedItems) };
+  targetWindow.CloudWorkoutSheetAI = { ...workoutSheetAI, logSheetAsSession: directSave(workoutSheetAI.logSheetAsSession) };
   // The operator's and the trial AI provider's public names for the classic
   // scripts' copy (bd med-w6gx.43).
   targetWindow.operatorName = () => operatorName(targetWindow.document);

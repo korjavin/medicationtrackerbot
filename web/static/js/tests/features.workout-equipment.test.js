@@ -7,6 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadFrontendEnv } from './helpers/frontend-harness.js';
+import { slowWrites } from './helpers/slow-writes.js';
 
 const __dirname_ = path.dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = path.resolve(__dirname_, '../../../..');
@@ -195,6 +196,56 @@ describe('features/workout/equipment.js — inventory list + editor (med-niix.3)
                 .toEqual(['step 2 kg · max 16 kg']);
         });
         expect(window.WorkoutEdit.editingEquipmentId).toBeNull();
+    });
+
+    describe('Save pressed again during a slow save (bd med-xngb)', () => {
+        let store;
+        let save;
+        const field = (id) => env.document.getElementById(`workout-equipment-${id}`);
+        const names = () => store.stored.map((e) => e.name);
+        const add = (name) => {
+            env.document.getElementById('add-workout-equipment-btn').click();
+            field('name').value = name;
+            field('loads').value = '10, 12';
+        };
+
+        beforeEach(() => {
+            seedOnlineList(env.window, []);
+            store = slowWrites(env.window, '/api/workout/equipment');
+            save = field('save-btn');
+        });
+
+        it('stores the item once; after a failed save the button works again and what was typed is still there', async () => {
+            env.window.safeAlert = vi.fn();
+            add('Hex DBs');
+            save.click();
+            save.click();
+            await store.settle();
+            expect(save.disabled).toBe(true);
+            await store.answer(false);
+            expect(field('modal').classList.contains('hidden')).toBe(false);
+            expect(field('name').value).toBe('Hex DBs');
+            expect(save.disabled).toBe(false);
+            save.click();
+            save.click();
+            await store.answer();
+            expect(names()).toEqual(['Hex DBs']);
+            expect(field('modal').classList.contains('hidden')).toBe(true);
+        });
+
+        it('closed by Back during the save and opened again: the new sheet stays open and its item is stored', async () => {
+            add('Hex DBs');
+            save.click();
+            await store.settle();
+            env.window.WorkoutEquipment.close();
+            add('Kettlebells');
+            await store.answer();
+            expect(field('modal').classList.contains('hidden')).toBe(false);
+            expect(field('name').value).toBe('Kettlebells');
+            save.click();
+            await store.answer();
+            expect(names()).toEqual(['Hex DBs', 'Kettlebells']);
+        });
     });
 
     it('creates a plated barbell from the UI with the Type select and plate rows', async () => {

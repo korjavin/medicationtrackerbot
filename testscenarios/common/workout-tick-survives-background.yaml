@@ -10,7 +10,7 @@ steps:
 invariants:
   - The ticked set is done, with its weight and reps
   - Coming straight back shows no error; both sets are done and stay done
-  - A note counts as entered once its field is left; a number typed in the weight or reps dialog counts once Set is tapped
+  - A number typed in the weight or reps dialog counts once Set is tapped (for a note see workout-typed-note-kept)
   - Known limit - an app that crashes, or is killed while it is still on screen, within a second of the tick can lose that tick
 covered_by:
   web: 'web/static/js/tests/cloud.shim-contract.workout-sessions.test.js#a workout keeps its planned sets (med-puzn)'

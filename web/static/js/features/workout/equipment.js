@@ -584,12 +584,21 @@ function fillEquipmentLoadsFromGenerator() {
     document.getElementById('workout-equipment-loads').value = loads.join(', ');
 }
 
+// Counts the sheet's openings: a save belongs to the one it was pressed in.
+const _equipmentSheet = { opening: 0 };
+
+function _openEquipmentSheet() {
+    _equipmentSheet.opening += 1;
+    window.ModalManager.workoutEquipment.open();
+    document.getElementById('workout-equipment-save-btn').disabled = false; // an earlier opening's save may still run
+}
+
 // `locationId` (med-i7kw): preselect this gym instead of the active one
 // (the session picker adds for the session's gym; null = Portable).
 function showAddWorkoutEquipmentModal(locationId) {
     window.WorkoutEdit.editingEquipmentId = null;
     document.getElementById('workout-equipment-modal-title').textContent = 'Add Equipment';
-    window.ModalManager.workoutEquipment.open();
+    _openEquipmentSheet();
 
     document.getElementById('workout-equipment-name').value = '';
     _setEquipmentKind('fixed');
@@ -673,7 +682,7 @@ async function showEditWorkoutEquipmentModal(id) {
 
     window.WorkoutEdit.editingEquipmentId = id;
     document.getElementById('workout-equipment-modal-title').textContent = 'Edit Equipment';
-    window.ModalManager.workoutEquipment.open();
+    _openEquipmentSheet();
 
     document.getElementById('workout-equipment-name').value = item.name || '';
     // The modal is a singleton: reset both halves first so the previous item's
@@ -771,8 +780,14 @@ function _buildEquipmentShapePayload() {
 // must never project the API's computed step/max itself (PUT returns true,
 // not the record, so the read is the only source).
 async function saveWorkoutEquipmentItem() {
+    // A second press during a slow save must not store the item twice (bd med-xngb).
+    await withSubmit(document.getElementById('workout-equipment-save-btn'), () => _saveEquipmentSheet());
+}
+
+async function _saveEquipmentSheet() {
     const payload = _buildEquipmentPayload();
     if (!payload) return;
+    const opening = _equipmentSheet.opening;
 
     const isCreate = !window.WorkoutEdit.editingEquipmentId;
     const editingId = window.WorkoutEdit.editingEquipmentId;
@@ -802,13 +817,13 @@ async function saveWorkoutEquipmentItem() {
     let result = null;
     try {
         if (isCreate) {
-            result = await apiCall(WORKOUT_EQUIPMENT_URL, 'POST', payload, { suppressWriteAlert: true });
+            result = await apiCall(WORKOUT_EQUIPMENT_URL, 'POST', payload, { suppressWriteAlert: true, throwUnsure: true });
         } else {
-            result = await apiCall(`${WORKOUT_EQUIPMENT_URL}/${editingId}`, 'PUT', payload, { suppressWriteAlert: true });
+            result = await apiCall(`${WORKOUT_EQUIPMENT_URL}/${editingId}`, 'PUT', payload, { suppressWriteAlert: true, throwUnsure: true });
         }
     } catch (e) {
         if (handle) { try { await handle.rollback(); } catch (_) { /* best-effort */ } }
-        safeAlert('Error: ' + (e && e.message ? e.message : e));
+        tellWriteFailed(e, () => safeAlert('Error: ' + (e && e.message ? e.message : e)));
         return;
     }
     if (result || result === true) {
@@ -820,7 +835,8 @@ async function saveWorkoutEquipmentItem() {
             try { await handle.commit(Array.isArray(fresh) ? fresh : null); }
             catch (_) { /* the reload covers it */ }
         }
-        closeWorkoutEquipmentModal();
+        // Closed meanwhile (Back) and opened for another item: that one stays.
+        if (opening === _equipmentSheet.opening) closeWorkoutEquipmentModal();
         _refreshOpenSessionGear();
         await loadWorkoutEquipment();
     } else {
@@ -847,10 +863,10 @@ async function _deleteWorkoutEquipmentApi(id) {
         : null;
     let result = null;
     try {
-        result = await apiCall(`${WORKOUT_EQUIPMENT_URL}/${id}`, 'DELETE', null, { suppressWriteAlert: true });
+        result = await apiCall(`${WORKOUT_EQUIPMENT_URL}/${id}`, 'DELETE', null, { suppressWriteAlert: true, throwUnsure: true, deleting: true });
     } catch (e) {
         if (handle) { try { await handle.rollback(); } catch (_) { /* best-effort */ } }
-        safeAlert('Error: ' + (e && e.message ? e.message : e));
+        tellWriteFailed(e, () => safeAlert('Error: ' + (e && e.message ? e.message : e)));
         return;
     }
     if (result || result === true) {
@@ -877,10 +893,10 @@ async function _writeWorkoutLocations(mutator, method, url, body, failMessage) {
         : null;
     let result = null;
     try {
-        result = await apiCall(url, method, body, { suppressWriteAlert: true });
+        result = await apiCall(url, method, body, { suppressWriteAlert: true, throwUnsure: true, deleting: method === 'DELETE' });
     } catch (e) {
         if (handle) { try { await handle.rollback(); } catch (_) { /* best-effort */ } }
-        safeAlert('Error: ' + (e && e.message ? e.message : e));
+        tellWriteFailed(e, () => safeAlert('Error: ' + (e && e.message ? e.message : e)));
         await loadWorkoutEquipment();
         return false;
     }

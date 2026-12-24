@@ -1111,6 +1111,9 @@ describe('Workout session takeover (med-xso6.21)', () => {
             Object.defineProperty(window.HTMLElement.prototype, 'clientWidth', { configurable: true, get() {
                 return this.classList.contains('wg-session-strip') && shown(this) ? W : 0;
             } });
+            Object.defineProperty(window.HTMLElement.prototype, 'offsetWidth', { configurable: true, get() {
+                return this.classList.contains('wg-session-strip__box') && shown(this) ? W : 0;
+            } });
         }
 
         beforeEach(() => fakeLayout(env.window));
@@ -1134,6 +1137,12 @@ describe('Workout session takeover (med-xso6.21)', () => {
         const dragTo = (pos) => {
             strip().scrollLeft = pos * W;
             scrolled();
+        };
+        // Touch Events: `touches` holds the fingers still on the screen, `changedTouches`
+        // the one that came down or went up, known by its identifier.
+        const touch = (type, id, down, target = strip()) => {
+            const fingers = (ids) => ids.map((identifier) => ({ identifier, clientX: 0, clientY: 0 }));
+            target.dispatchEvent(Object.assign(new env.window.Event(type, { bubbles: true }), { touches: fingers(down), changedTouches: fingers([id]) }));
         };
         const swipeTo = (k) => {
             dragTo((strip().scrollLeft / W + k) / 2);
@@ -1340,10 +1349,12 @@ describe('Workout session takeover (med-xso6.21)', () => {
             const { window } = env;
             await openSession(window, three());
             vi.useFakeTimers();
+            touch('touchstart', 0, [0]);
             dragTo(0.5);
             await vi.advanceTimersByTimeAsync(5000); // a finger holding still
             expect(window.WorkoutSessionsState.ui.current).toBe(0);
             expect(names()).toEqual(['Bench', 'Overhead', null, null]);
+            touch('touchend', 0, []);
             dragTo(0.9);
             dragTo(1);
             expect(window.WorkoutSessionsState.ui.current).toBe(0);
@@ -1361,17 +1372,16 @@ describe('Workout session takeover (med-xso6.21)', () => {
             vi.useFakeTimers();
             delete window.onscrollend; // jsdom has it, 113 doesn't
             expect('onscrollend' in window).toBe(false);
-            const fingers = (type, n) => strip().dispatchEvent(Object.assign(new window.Event(type, { bubbles: true }), { touches: Array(n).fill({}) }));
             const step = vi.spyOn(window, '_goToSessionBox');
             const rest = async (pos) => {
-                fingers('touchstart', 1);
+                touch('touchstart', 0, [0]);
                 dragTo(pos);
                 await vi.advanceTimersByTimeAsync(5000);
-                fingers('touchstart', 2);
-                fingers('touchend', 1); // one finger is still down
+                touch('touchstart', 1, [0, 1]);
+                touch('touchend', 1, [0]); // one finger is still down
                 await vi.advanceTimersByTimeAsync(5000);
                 expect(strip().scrollLeft).toBe(pos * W);
-                fingers('touchend', 0);
+                touch('touchend', 0, []);
                 dragTo(pos + 0.01); // still moving
                 await vi.advanceTimersByTimeAsync(90);
                 expect(strip().scrollLeft).toBe((pos + 0.01) * W);
@@ -1384,12 +1394,232 @@ describe('Workout session takeover (med-xso6.21)', () => {
             expect(view()).toEqual({ at: 1, names: [null, 'Overhead', null, null], live: [1] });
             expect(step).toHaveBeenCalledTimes(1);
 
-            window.onscrollend = null; // an engine with scrollend finishes its own snap
-            fingers('touchstart', 1);
+            window.onscrollend = null; // an engine with scrollend finishes its own snap: it gets the time
+            touch('touchstart', 0, [0]);
             dragTo(1.6);
-            fingers('touchend', 0);
-            await vi.advanceTimersByTimeAsync(5000);
+            touch('touchend', 0, []);
+            await vi.advanceTimersByTimeAsync(500);
             expect(strip().scrollLeft).toBe(1.6 * W);
+            await vi.advanceTimersByTimeAsync(5000);
+            expect([view().at, live()]).toEqual([2, [2]]);
+        });
+
+        // Chromium 113 and 141 with a second finger on the header or the footer during
+        // a swipe: the engine's own snap never comes, and the page stood between two
+        // exercises until the next swipe (bd med-5ot3).
+        it.each([['with', null], ['without', undefined]])('a second finger elsewhere on the page never leaves it between two exercises (%s scrollend)', async (_, scrollend) => {
+            const { window, document } = env;
+            await openSession(window, three());
+            vi.useFakeTimers();
+            if (scrollend === undefined) delete window.onscrollend;
+            const header = document.getElementById('workout-session-prog');
+            touch('touchstart', 0, [0]);
+            dragTo(0.3);
+            touch('touchstart', 1, [0, 1], header);
+            dragTo(0.6);
+            touch('touchend', 0, [1]); // the other one stays on the header
+            await vi.advanceTimersByTimeAsync(3000);
+            expect(view()).toEqual({ at: 1, names: [null, 'Overhead', null, null], live: [1] });
+            touch('touchend', 1, [], header);
+
+            // Both on the page: it stays under the one that is still down.
+            touch('touchstart', 0, [0]);
+            touch('touchstart', 1, [0, 1]);
+            dragTo(1.4);
+            touch('touchend', 0, [1]);
+            await vi.advanceTimersByTimeAsync(3000);
+            expect(view().at).toBe(1.4);
+            touch('touchend', 1, []);
+            await vi.advanceTimersByTimeAsync(3000);
+            expect(view()).toEqual({ at: 1, names: [null, 'Overhead', null, null], live: [1] });
+        });
+
+        // What is entered next belongs to the exercise on the screen (bd med-5ot3).
+        it('after a second finger, a Close during the slide and a Next while held, a weight and a tick are stored for the exercise shown', async () => {
+            const { window, document } = env;
+            const ids = { Bench: 1, Overhead: 2, Row: 3 };
+            const saves = [];
+            const open = () => openSession(window, three().map((l) => ({ ...l, sets_completed: 1, sets: [{ set_index: 0, weight_kg: 60, reps: 8, set_type: 'normal' }] })), {
+                variant_id: 5, exercise_snapshot: three().map((l) => ({ exercise_id: l.exercise_id, exercise_name: l.exercise_name, target_sets: 2, target_reps_min: 8, target_weight_kg: 60 })),
+            }, (endpoint, _, body) => {
+                if (!endpoint.includes('/logs/update')) return undefined;
+                saves.push(body);
+                return { ok: true };
+            });
+            const faults = {
+                'second finger': () => {
+                    touch('touchstart', 0, [0]);
+                    dragTo(0.6);
+                    touch('touchstart', 1, [0, 1], document.getElementById('workout-session-prog'));
+                    touch('touchend', 0, [1]);
+                },
+                'closed during the slide': async () => {
+                    touch('touchstart', 0, [0]);
+                    dragTo(0.6);
+                    touch('touchend', 0, []);
+                    window.closeWorkoutSessionModal();
+                    await vi.advanceTimersByTimeAsync(700);
+                    await open();
+                },
+                'Next while held': () => {
+                    touch('touchstart', 0, [0]);
+                    dragTo(0.7);
+                    foot('next').click();
+                    touch('touchend', 0, []);
+                    dragTo(1);
+                },
+            };
+            vi.useFakeTimers();
+            const shown = [];
+            for (const [name, fault] of Object.entries(faults)) {
+                await open();
+                while (window._sessionBox() > 0) foot('prev').click();
+                await fault();
+                await vi.advanceTimersByTimeAsync(3000);
+                saves.length = 0;
+                const card = boxes()[strip().scrollLeft / W];
+                const title = card.querySelector('.wg-ex__name').textContent;
+                shown.push([name, title]);
+                const next = card.querySelector('.wg-set:not(.wg-set--done)');
+                Array.from(next.querySelectorAll('button')).find((b) => b.textContent.trim() === '+2.5').click();
+                Array.from(card.querySelectorAll('.wg-set'))[1].querySelector('.wg-set__done').click();
+                expect(await window.flushPendingAutosave(), name).toBe(true);
+                expect(saves.filter((s) => (s.sets || []).length === 2).map((s) => [s.id ?? s.log_id, s.sets[1].weight_kg]), name).toEqual([[ids[title], 62.5]]);
+                window.closeWorkoutSessionModal();
+                await vi.advanceTimersByTimeAsync(700);
+            }
+            expect(shown).toEqual([['second finger', 'Overhead'], ['closed during the slide', 'Bench'], ['Next while held', 'Row']]);
+        });
+
+        it('Next and Prev go from the exercise in view, also while the page is between two', async () => {
+            const { window } = env;
+            await openSession(window, three());
+            const after = async (current, pos, dir) => {
+                while (window._sessionBox() < current) foot('next').click();
+                while (window._sessionBox() > current) foot('prev').click();
+                dragTo(pos);
+                foot(dir).click();
+                return [window._sessionBox(), view().at, live()];
+            };
+            expect(await after(1, 0.4, 'next')).toEqual([1, 1, [1]]); // was: the third, skipping one
+            expect(await after(1, 0.6, 'next')).toEqual([2, 2, [2]]);
+            expect(await after(0, 0.6, 'next')).toEqual([2, 2, [2]]);
+            expect(await after(1, 1.6, 'prev')).toEqual([1, 1, [1]]);
+            expect(await after(1, 1.4, 'prev')).toEqual([0, 0, [0]]);
+            // The ends: a button is off only when nothing is on that side of the one in view.
+            const off = () => [foot('prev').disabled, foot('next').disabled];
+            expect(off()).toEqual([true, false]);
+            expect(await after(0, 0.6, 'prev')).toEqual([0, 0, [0]]);
+            dragTo(0.6);
+            expect(off()).toEqual([false, false]);
+            dragTo(0.4);
+            expect(off()).toEqual([true, false]);
+            swipeTo(3);
+            expect(off()).toEqual([false, true]);
+            expect(await after(3, 2.4, 'next')).toEqual([3, 3, [3]]);
+            dragTo(2.4);
+            expect(off()).toEqual([false, false]);
+            swipeTo(3);
+            expect(off()).toEqual([false, true]);
+        });
+
+        // The engine still snaps for the finger that held the page, back to where it was
+        // (Chromium 124 and 141).
+        it('Next pressed while a finger holds the page counts, also when the engine snaps back at the lift', async () => {
+            const { window } = env;
+            await openSession(window, three());
+            vi.useFakeTimers();
+            const later = (ms) => vi.advanceTimersByTimeAsync(ms);
+            swipeTo(1);
+            touch('touchstart', 0, [0]);
+            dragTo(0.3);
+            foot('next').click();
+            await later(400);
+            touch('touchend', 0, []);
+            dragTo(0); // the engine's own snap
+            strip().dispatchEvent(new window.Event('scrollend'));
+            await later(400);
+            expect([window._sessionBox(), view().at, live()]).toEqual([1, 1, [1]]);
+
+            // A slow phone: the press's own scrollend comes after the lift, the snap back later still.
+            touch('touchstart', 0, [0]);
+            dragTo(1.7);
+            foot('prev').click();
+            touch('touchend', 0, []);
+            strip().dispatchEvent(new window.Event('scrollend'));
+            await later(200);
+            dragTo(2);
+            strip().dispatchEvent(new window.Event('scrollend'));
+            await later(400);
+            expect([window._sessionBox(), view().at, live()]).toEqual([1, 1, [1]]);
+
+            // Next pressed again right after that lift counts on from there.
+            touch('touchstart', 0, [0]);
+            dragTo(0.3);
+            foot('next').click();
+            touch('touchend', 0, []);
+            await later(50);
+            foot('next').click();
+            await later(900);
+            expect([window._sessionBox(), view().at, live()]).toEqual([2, 2, [2]]);
+            foot('prev').click();
+
+            // A new finger ends that: its swipe goes where it goes.
+            touch('touchstart', 0, [0]);
+            dragTo(1.3);
+            foot('prev').click();
+            touch('touchend', 0, []);
+            touch('touchstart', 1, [1]);
+            dragTo(2);
+            touch('touchend', 1, []);
+            strip().dispatchEvent(new window.Event('scrollend'));
+            await later(400);
+            expect([window._sessionBox(), view().at, live()]).toEqual([2, 2, [2]]);
+        });
+
+        // Chromium 141 keeps a snap that is cut short when the strip leaves the screen,
+        // and the next touch goes there (bd med-5ot3). Only its own end clears it, which
+        // a real engine shows (android/qa workout-swipe).
+        it('closed, or left for the overview, during the slide: the page waits for its end, a little; at rest it goes at once', async () => {
+            const { window, document } = env;
+            await openSession(window, three());
+            vi.useFakeTimers();
+            const modal = document.getElementById('workout-session-modal');
+            const closed = () => modal.classList.contains('hidden');
+            const later = (ms) => vi.advanceTimersByTimeAsync(ms);
+            const end = () => { dragTo(2); strip().dispatchEvent(new window.Event('scrollend')); };
+            const slide = () => { touch('touchstart', 0, [0]); dragTo(1.4); touch('touchend', 0, []); };
+            const reopen = async () => { await window.showWorkoutSessionModal(77); return [view().at, live()]; };
+            swipeTo(1);
+            slide();
+            window.closeWorkoutSessionModal();
+            await later(50);
+            expect(closed()).toBe(false);
+            end();
+            await later(0);
+            expect(closed()).toBe(true);
+            expect(await reopen()).toEqual([1, [1]]); // a session being closed keeps its exercise
+
+            slide();
+            window.closeWorkoutSessionModal();
+            await later(610); // the end never comes
+            expect(closed()).toBe(true);
+            expect(await reopen()).toEqual([1, [1]]);
+
+            window.closeWorkoutSessionModal();
+            await later(0);
+            expect(closed()).toBe(true);
+            expect(await reopen()).toEqual([1, [1]]);
+
+            slide();
+            window.toggleWorkoutSessionOverview();
+            await later(50);
+            expect(strip()).not.toBeNull();
+            end();
+            await later(0);
+            expect(strip()).toBeNull();
+            window.toggleWorkoutSessionOverview();
+            expect(view().at).toBe(2); // the exercise swiped to
         });
 
         // A tick at the end of a long card takes the ± away: spare room below keeps
@@ -1472,8 +1702,8 @@ describe('Workout session takeover (med-xso6.21)', () => {
         // compositor moves the strip on, the page hears of it only with its next
         // frame, and a position the page sets before that is added to the movement.
         describe('on a busy page without scrollend', () => {
-            const lift = () => strip().dispatchEvent(Object.assign(new env.window.Event('touchend', { bubbles: true }), { touches: [] }));
-            const press = () => strip().dispatchEvent(Object.assign(new env.window.Event('touchstart', { bubbles: true }), { touches: [{}] }));
+            const lift = () => touch('touchend', 0, []);
+            const press = () => touch('touchstart', 0, [0]);
             beforeEach(async () => {
                 await openSession(env.window, three());
                 vi.useFakeTimers();
@@ -1519,18 +1749,18 @@ describe('Workout session takeover (med-xso6.21)', () => {
             it('a touch that ends in touchcancel, or on a card rebuilt under it, counts as lifted', async () => {
                 for (const type of ['touchcancel', 'touchend']) {
                     const cell = strip().querySelector('.wg-session-strip__box:not([inert]) .wg-set__cell');
-                    const ends = (touches) => cell.dispatchEvent(Object.assign(new env.window.Event(type, { bubbles: true }), { touches }));
-                    cell.dispatchEvent(Object.assign(new env.window.Event('touchstart', { bubbles: true }), { touches: [{}] }));
+                    touch('touchstart', 0, [0], cell);
+                    touch('touchstart', 1, [0, 1], cell);
                     if (type === 'touchend') {
                         env.window._rerenderSessionLogs();
                         expect(cell.isConnected).toBe(false);
                     }
                     const from = strip().scrollLeft / W;
                     dragTo(from + 0.6);
-                    ends([{}]); // another finger is still down
+                    touch(type, 0, [1], cell); // another finger is still down
                     await vi.advanceTimersByTimeAsync(5000);
                     expect(strip().scrollLeft).toBe((from + 0.6) * W);
-                    ends([]);
+                    touch(type, 1, [], cell);
                     await vi.advanceTimersByTimeAsync(5000);
                     expect([view().at, live()]).toEqual([from + 1, [from + 1]]);
                 }
@@ -1557,9 +1787,10 @@ describe('Workout session takeover (med-xso6.21)', () => {
                 const modal = document.getElementById('workout-session-modal');
                 await stuck(() => modal.classList.add('hidden'));
                 modal.classList.remove('hidden');
+                expect(strip().scrollLeft).toBe(0.6 * W); // hidden it was left alone
                 strip().dispatchEvent(new window.Event('scroll'));
                 await vi.advanceTimersByTimeAsync(5000);
-                expect(strip().scrollLeft).toBe(0.6 * W);
+                expect([view().at, live()]).toEqual([1, [1]]); // shown again it never stays there
             });
         });
 

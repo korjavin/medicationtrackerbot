@@ -125,15 +125,12 @@ describe('native/attest.js on android', () => {
 
     it('carries the Android consent copy: Play Integrity, never Apple or the iPhone', () => {
         const { w } = loadAndroid({});
-        expect(w.Attest.copy.trialTransit).toHaveLength(2);
-        const transit = w.Attest.copy.trialTransit.join(' ');
-        expect(w.Attest.copy.deviceCheck).toMatch(/Google Play Integrity/);
-        expect(w.Attest.copy.deviceCheck).not.toMatch(/iPhone|Apple/);
-        expect(transit).toMatch(/Google Play Integrity/);
-        expect(transit).toMatch(/Android Keystore/);
-        expect(transit).toMatch(/Google Play may keep a mark that this phone had its trial/);
-        expect(transit).toMatch(/comes back after the call ends/);
-        expect(transit).not.toMatch(/iPhone|Apple|App Attest|DeviceCheck|keychain/i);
-        expect(transit).not.toMatch(/\d+ (free )?minutes/);
+        const { copy } = w.Attest;
+        expect(Object.keys(copy).sort()).toEqual(['deviceCheck', 'health', 'trialCount']);
+        expect(copy.health).toBe('Health Connect');
+        expect(copy.deviceCheck).toMatch(/Google Play Integrity/);
+        expect(copy.trialCount).toMatch(/Google Play Integrity/);
+        expect(copy.trialCount).toMatch(/Google Play may keep a mark that this phone had its trial/);
+        expect(Object.values(copy).join(' ')).not.toMatch(/iPhone|Apple|App Attest|DeviceCheck|keychain/i);
     });
 });

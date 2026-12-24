@@ -16,6 +16,7 @@ import android.content.pm.PackageManager
 import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import android.os.UserManager
 import android.provider.Settings
 import android.util.Log
@@ -223,7 +224,7 @@ class Notifications(private val activity: Activity, private val diag: (String) -
     /**
      * A Take / Snooze 30 min / Skip press (med-inf4.6, med-inf4.19). Not exported: only our own immutable
      * PendingIntents reach it. The press is complete here — queued for the page, the tag's notification
-     * gone, the rows edited and re-armed; never the vault, the WebView, an activity (Android 12+ forbids
+     * gone, the rows edited and re-armed, or, when it cannot be stored, nothing changed ([press]); never the vault, the WebView, an activity (Android 12+ forbids
      * trampolines) or the network. Direct-boot aware: Snooze and Skip work before the first unlock;
      * Take asks for the unlock first (setAuthenticationRequired).
      */
@@ -257,6 +258,15 @@ class Notifications(private val activity: Activity, private val diag: (String) -
         private const val SLACK = 5L
         /** Rows missed by more than this (the phone was off) are dropped, not posted late. */
         private const val STALE = 3600L
+        /**
+         * How far back [schedule] trusts [POSTED] when it says a due row has not rung: a full phone may have
+         * refused the mark, and the row then rings again at each start within this time. Slow starts fit in.
+         */
+        private const val CARRY = 300L
+        /** [armAfterRestart]'s look back. */
+        private const val LOST = 60L
+        /** Until then after a boot nothing may have armed the rows that came due meanwhile. */
+        private const val BOOT = 120L
 
         private const val PREFS = "reminders"
         /**
@@ -349,14 +359,29 @@ class Notifications(private val activity: Activity, private val diag: (String) -
                 if (keep.length() >= CAP) break
                 row(items.optJSONObject(i) ?: continue, now)?.let { keep.put(it) }
             }
+            val s = store(c)
+            // Android fires an alarm set again some 5 s later at the earliest: a list that comes in between must
+            // not drop a dose that is due, has not rung and is still open (bd med-9chj). The page may have built
+            // it before the dose was due: its tag is then among the items, not in openTags.
+            // Beyond [CAP] these are at most the rows of the last [CARRY] seconds: storage only, there is one alarm.
+            val carried = if (openTags == null || s.getString(HOST, null) != host) emptyList() else {
+                val live = tags(openTags) + objects(items).mapNotNull { tag(it.opt("tag")) }
+                val from = maxOf(s.getLong(POSTED, 0) + 1, now - CARRY)
+                objects(rows(c)).filter { it.optLong("fireAtUnix") in from..now && it.optString("tag") in live }
+            }
+            carried.forEach { keep.put(it) }
+            // Counts only: tells a page's list from the other callers of [arm].
+            Log.i("Notifications", "schedule items=${items.length()} openTags=${openTags?.length() ?: "none"} carried=${carried.size}")
             // Every press the page has not acked yet edits the new list too, or a schedule built before
             // the press would bring the taken / snoozed rows back. A snooze adds its row only for a
             // tag the page still has (read before the edits): a dose logged since must not ring again.
             val open = openTags?.let { tags(it) + rowTags(keep) }
-            val rows = queued(store(c), host).fold(keep) { list, a -> edit(list, a, open) }
-            store(c).edit().putString(HOST, host).putString(ROWS, rows.toString()).commit()
+            val rows = queued(s, host).fold(keep) { list, a -> edit(list, a, open) }
+            s.edit().putString(HOST, host).putString(ROWS, rows.toString()).commit()
             if (openTags != null) {
-                val live = tags(openTags) + rowTags(rows)
+                // A list built before a dose's time that arrives after its ring names it only as a past item (bd med-yrpo).
+                val past = objects(items).filter { it.optLong("fireAtUnix") <= now }.mapNotNull { tag(it.opt("tag")) }
+                val live = tags(openTags) + rowTags(rows) + past
                 val nm = manager(c)
                 stale(nm.activeNotifications.map { it.tag }, live).forEach { nm.cancel(it, 0) }
             }
@@ -484,7 +509,9 @@ class Notifications(private val activity: Activity, private val diag: (String) -
         /**
          * A button press ([Act]): queue it for the vault the row came from, take the tag's notification
          * out of the shade, edit the rows and re-arm. False (nothing done) for another vault's row
-         * (switched since it posted) or an action the row has no button for. medIds is [] on a measure row.
+         * (switched since it posted), an action the row has no button for, or a press that did not reach the
+         * disk (a full phone, bd med-5zu8): the reminder and the alarm then stay as they were, so the person
+         * can press again. medIds is [] on a measure row.
          */
         internal fun press(c: Context, host: String, action: String, row: JSONObject, now: Long): Boolean {
             val s = store(c)
@@ -494,8 +521,15 @@ class Notifications(private val activity: Activity, private val diag: (String) -
                 .put("slotUnix", row.getLong("slotUnix")).put("medIds", JSONArray(strings(row.optJSONArray("medIds"))))
                 .put("atUnix", now)
             if (action == "snooze") a.put("row", row)
-            s.edit().putString(QUEUE + host, JSONArray(enqueue(queued(s, host), a)).toString())
-                .putString(ROWS, edit(rows(c), a).toString()).commit()
+            val oldQueue = s.getString(QUEUE + host, null)
+            val oldRows = s.getString(ROWS, null)
+            if (!s.edit().putString(QUEUE + host, JSONArray(enqueue(queued(s, host), a)).toString())
+                    .putString(ROWS, edit(rows(c), a).toString()).commit()) {
+                // A failed commit still changed the in-memory copy (as [LocalState]); null removes the key.
+                s.edit().putString(QUEUE + host, oldQueue).putString(ROWS, oldRows).apply()
+                Log.w("Notifications", "button $action not stored; the reminder stays")
+                return false
+            }
             manager(c).cancel(tag, 0)
             arm(c)
             return true
@@ -512,6 +546,41 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             val e = s.edit().remove(HOST).remove(ROWS).remove(POSTED)
             s.all.keys.filter { it.startsWith(QUEUE) }.forEach { e.remove(it) }
             e.commit()
+            arm(c)
+        }
+
+        /** The last row this process knows as posted; a full phone may have refused to store it. */
+        internal fun posted(c: Context) = store(c).getLong(POSTED, 0)
+
+        /**
+         * Before [AppRestart] ends the process: an empty commit() writes the list and mark a full phone refused
+         * earlier. [last]: nothing starts again, so an alarm lost to a busy main thread is set here.
+         */
+        internal fun beforeEnd(c: Context, last: Boolean) {
+            store(c).edit().commit()
+            if (last) arm(c)
+        }
+
+        /**
+         * [arm] in a process that follows a restart (bd med-4kmt.19), [rang] being the old one's [posted], null
+         * if no restart started this one. On a
+         * full phone neither that nor the page's newer rows may have reached the disk, so a past row there may
+         * have rung and been taken already: it must not ring again. Two kinds still have to ring: a row of the
+         * last [LOST] seconds, whose alarm may have gone off while the old process ended, and one that was due
+         * while the phone was off, which the boot receiver may not have reached yet ([BOOT]). The rest leaves
+         * the list, in memory too, for every later arm and [Fire]. Without exact alarms a past row may still be
+         * waiting for its late alarm: then [rang] alone tells. Never beyond now: another app can forge it.
+         */
+        internal fun armAfterRestart(c: Context, rang: Long?) {
+            val s = store(c)
+            val now = System.currentTimeMillis() / 1000
+            val boot = now - SystemClock.elapsedRealtime() / 1000
+            val all = objects(rows(c))
+            val kept = if (rang != null && !alarms(c).canScheduleExactAlarms()) all else all.filterNot { it.optLong("fireAtUnix") in boot + BOOT..now - LOST }
+            val e = s.edit()
+            if (kept.size < all.size) e.putString(ROWS, JSONArray(kept).toString())
+            if (rang != null && rang > posted(c)) e.putLong(POSTED, minOf(rang, now))
+            e.apply()
             arm(c)
         }
 

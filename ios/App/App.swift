@@ -56,10 +56,12 @@ struct RootView: View {
             // Before the app-switcher snapshot (taken after inactive): no data
             // in it, the teal and the mark (N3). Not under the lock's own
             // prompt: the lock screen shows there, dimmed. A quiet load retry
-            // (bd med-si05) keeps the mark up, with its own late lines.
+            // (bd med-si05) keeps the mark up, with its own late lines. The
+            // setting: switched on in iPhone Settings, not applied until active.
             if let since = shell.retryingSince {
                 RetryCover(shell: shell, since: since)
-            } else if launchMark || (phase != .active && shell.local && shell.lock.on && shell.lock.state != .unlocking) {
+            } else if launchMark || (phase != .active && shell.local && shell.lock.state != .unlocking
+                && (shell.lock.on || UserDefaults.standard.bool(forKey: LocalLock.settingKey))) {
                 LaunchCover()
             }
         }

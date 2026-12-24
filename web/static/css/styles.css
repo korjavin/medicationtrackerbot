@@ -2372,6 +2372,17 @@ input.wg-stepper__val::-webkit-inner-spin-button {
    the dialog and swallow every tap as a dismiss. */
 .wg-trial-consent-modal {
     z-index: var(--z-confirm);
+    /* The operator's name may be 100 characters without a space. */
+    overflow-wrap: anywhere;
+}
+
+/* It holds the focus only so that no button does. */
+.wg-trial-consent-modal:focus {
+    outline: 0;
+}
+
+.wg-trial-consent-modal .wg-sheethead__title {
+    white-space: normal;
 }
 
 /* Backup & import sheets (kit S7, bd med-ckm5.7) open over the pushed page,
@@ -6827,6 +6838,20 @@ body:has(.wg-callbar--dock) .wg-toasts {
     display: flex;
     flex-direction: column;
     gap: var(--space-md);
+}
+
+/* A sheet that names a day (kit FD2, FD5) never cuts it off: beside Back on a
+   narrow phone, or with large text, the time and close buttons wrap below. */
+.wg-food-add--day .wg-sheethead {
+    flex-wrap: wrap;
+}
+
+.wg-food-add--day .wg-sheethead__titles {
+    flex: 1 0 auto;
+}
+
+.wg-food-add--day .wg-sheethead__acts {
+    margin-left: auto;
 }
 
 /* Search field pinned between the sheet header and the scrolling body

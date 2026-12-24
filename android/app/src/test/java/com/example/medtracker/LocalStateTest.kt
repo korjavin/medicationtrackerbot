@@ -3,8 +3,11 @@ package com.example.medtracker
 import android.app.AlarmManager
 import android.app.NotificationManager
 import android.content.Context
+import android.content.ContextWrapper
 import android.net.Uri
 import android.os.Looper
+import android.webkit.WebChromeClient
+import android.webkit.WebView
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -18,8 +21,12 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
+import org.robolectric.annotation.Implementation
+import org.robolectric.annotation.Implements
 import org.robolectric.shadows.ShadowAlarmManager
+import org.robolectric.shadows.ShadowWebView
 import java.io.File
+import java.io.FileFilter
 
 /** bd med-4kmt.5: the local.state op, its storage and the reminder alarm behind a lost answer. */
 @RunWith(RobolectricTestRunner::class)
@@ -107,6 +114,107 @@ class LocalStateTest {
         } finally {
             LocalWipe.gate.end()
             dir.delete()
+        }
+    }
+
+    @Implements(WebView::class)
+    class WipeView : ShadowWebView() {
+        @Implementation
+        public override fun setWebChromeClient(client: WebChromeClient?) { chrome = client; super.setWebChromeClient(client) }
+        @Implementation
+        public override fun loadUrl(url: String) { loaded = true; super.loadUrl(url) }
+        companion object {
+            private var chrome: WebChromeClient? = null
+            var loaded = false
+            /** The page's answer. */
+            fun wiped(c: Context, title: String = "wg-wiped") {
+                chrome!!.onReceivedTitle(WebView(c), title)
+                shadowOf(Looper.getMainLooper()).idle()
+            }
+        }
+    }
+
+    private fun wipe(context: Context): Boolean? {
+        var done: Boolean? = null
+        LocalWipe.run(context) { done = it }
+        afterTheLog()
+        WipeView.wiped(c)
+        assertFalse(LocalWipe.gate.busy)
+        return done
+    }
+
+    /** bd med-4kmt.22: Join and erase also deletes a damaged database that was set aside; if it can't, it says so. */
+    @Test
+    @Config(shadows = [WipeView::class])
+    fun aWipeDeletesADatabaseSetAsideOrFails() {
+        val f = File(c.noBackupFilesDir, "wg-aside-1.leveldb").apply { mkdirs(); File(this, "000007.log").writeText("x") }
+        assertEquals(true, wipe(c))
+        assertFalse(f.exists())
+        val stays = object : File(c.noBackupFilesDir, "wg-aside-1.leveldb") { override fun delete() = false }
+        stays.mkdirs()
+        val folder = object : File(c.noBackupFilesDir.path) { override fun listFiles(f: FileFilter?): Array<File> = arrayOf(stays) }
+        assertEquals(false, wipe(object : ContextWrapper(c) { override fun getNoBackupFilesDir(): File = folder }))
+        assertEquals("the next try", true, wipe(c))
+        assertFalse(f.exists())
+    }
+
+    /** RJOIN J1/J2 (bd med-4kmt.14.2): the log, the state, what was set aside, the wipe page; done only if all four worked. */
+    @Test
+    @Config(shadows = [WipeView::class])
+    fun joinAndEraseDeletesTheLogThenSetsNoneThenDeletesWhatIsSetAsideThenWipes() {
+        val aside = File(c.noBackupFilesDir, "wg-aside-1.leveldb")
+        val log = File(c.noBackupFilesDir, "log/${LocalOrigin.HOST}/active")
+        val stuck = File(log.parentFile, "stuck/x")
+        fun found() = listOf(log.exists(), LocalState.get(c), aside.exists(), WipeView.loaded)
+        val asideAt = mutableListOf<List<Any>>()
+        val folder = object : File(c.noBackupFilesDir.path) {
+            override fun listFiles(f: FileFilter?): Array<File>? { asideAt += found(); return super.listFiles(f) }
+        }
+        val context = object : ContextWrapper(c) { override fun getNoBackupFilesDir(): File = folder }
+        var done: Boolean? = null
+        fun run() {
+            log.parentFile!!.mkdirs()
+            log.writeText("x")
+            aside.mkdirs()
+            LocalState.set(c, LocalState.HAS_DATA)
+            WipeView.loaded = false
+            asideAt.clear()
+            done = null
+            LocalWipe.run(context) { done = it }
+        }
+
+        stuck.mkdirs()
+        run()
+        afterTheLog()
+        assertEquals("a log that stays: nothing else changes", listOf(true, "has-data", true, false), found())
+        assertEquals(false, done)
+        assertFalse(LocalWipe.gate.busy)
+        stuck.parentFile!!.deleteRecursively()
+
+        run()
+        dir.deleteRecursively()
+        assertTrue(dir.createNewFile()) // every preferences write fails, as above
+        try {
+            afterTheLog()
+            assertEquals("no none on the disk: nothing is wiped", listOf(false, "has-data", true, false), found())
+            assertEquals(false, done)
+            assertFalse(LocalWipe.gate.busy)
+        } finally {
+            dir.delete()
+        }
+
+        for ((title, ok) in listOf("wg-wipe-failed" to false, "wg-wiped" to true)) {
+            run()
+            LocalLog.worker.submit(Runnable {}).get()
+            assertEquals("the log first", listOf(false, "has-data", true, false), found())
+            shadowOf(Looper.getMainLooper()).idle()
+            assertEquals("none before what is set aside, both before the page", listOf(listOf<Any>(false, "none", true, false)), asideAt)
+            assertEquals(listOf(false, "none", false, true), found())
+            assertNull("not before the page has answered", done)
+            assertTrue(LocalWipe.gate.busy)
+            WipeView.wiped(c, title)
+            assertEquals(title, ok, done)
+            assertFalse(LocalWipe.gate.busy)
         }
     }
 

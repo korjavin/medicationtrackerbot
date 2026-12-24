@@ -25,9 +25,50 @@ function applyUpgrade(req) {
   if (!records.indexNames.contains('recordType')) records.createIndex('recordType', 'recordType');
 }
 
+// While the shell is about to end the app (local-state.js restart), no database
+// of the origin may be opened, listed or deleted (each opens the engine's
+// files) and none may be written to, whoever asks: on a
+// full phone that is what deletes the records (bd med-4kmt.20). On the browser's
+// own objects, because Dexie's MedTrackerDB (web/static/js/db.js) is in the same
+// file of the engine. Every caller gets a throw, as from blocked storage.
+// Not IDBDatabase.transaction: Dexie binds it when it opens.
+const OPENERS = ['open', 'databases', 'deleteDatabase'];
+const WRITES = ['put', 'add', 'delete', 'clear'];
+let blocked = null; // the browser's own of WRITES
+export function blockStores() {
+  if (blocked) return;
+  const refuse = () => { throw new DOMException('The app is restarting', 'InvalidStateError'); };
+  for (const name of OPENERS) indexedDB[name] = refuse;
+  const store = IDBObjectStore.prototype;
+  blocked = WRITES.map((name) => store[name]);
+  for (const name of WRITES) store[name] = refuse;
+}
+export function allowStores() {
+  if (!blocked) return;
+  for (const name of OPENERS) delete indexedDB[name]; // the browser's own are on the prototype
+  WRITES.forEach((name, i) => { IDBObjectStore.prototype[name] = blocked[i]; });
+  blocked = null;
+}
+
+// Where the shell can restart the app (local-state.js), a page asks for the
+// records' database once, whoever asks: the engine's close can come right after
+// a second request, and that opening is then still carried out after it, which
+// can lose the records on a full phone (bd med-4kmt.20 W15).
+let onlyOne = false;
+let asked = false;
+export function oneOpening(on) {
+  onlyOne = on;
+  if (!on) asked = false;
+}
+function requestOpen() {
+  if (onlyOne && asked) throw new DOMException('The database was opened already', 'InvalidStateError');
+  asked = true;
+  return indexedDB.open(DB_NAME, DB_VERSION);
+}
+
 export function openDb() {
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, DB_VERSION);
+    const req = requestOpen();
     req.onupgradeneeded = () => applyUpgrade(req);
     req.onsuccess = () => {
       // Auto-close on versionchange so a live handle never blocks
@@ -83,7 +124,7 @@ export function cachedDb() {
     // document unloading) — that path never reaches onerror. The executor turns
     // the throw into a rejection; the p.catch below is what keeps it from being
     // cached forever.
-    const req = indexedDB.open(DB_NAME, DB_VERSION);
+    const req = requestOpen();
     req.onupgradeneeded = () => applyUpgrade(req);
     req.onsuccess = () => {
       const db = req.result;
@@ -104,6 +145,40 @@ export function cachedDb() {
   // drop+reopen interleave.
   p.catch(() => { if (dbPromise === p) dbPromise = null; });
   return p;
+}
+
+// What a failed transaction rejects with. tx.error is null in tx.onerror (it is
+// set after that event) and may be null in onabort, when the browser closed the
+// connection (bd med-9h3o), so never reject with it directly. `cause` is the
+// browser's own error, the failed request's if the transaction has none.
+export class TxError extends Error {
+  constructor(tx, event) {
+    const cause = tx.error || event?.target?.error || null;
+    super(cause?.message || 'The connection to the app\'s storage was closed.', { cause });
+    this.name = tx.error?.name || 'UnknownError';
+  }
+}
+
+// What a failed transaction rejects with, for every onerror and onabort of ours.
+// A write that failed for lack of room, or with no error object at all, comes
+// right before the engine closes the store, and what it left behind must not be
+// written over: `onWriteRefused` hears of it at once (sync.js, bd med-4kmt.20),
+// and whether it was for lack of room.
+// abortFor: a transaction the caller ends itself, because a request threw, has
+// no error object either.
+let writeRefused = null;
+export function onWriteRefused(fn) { writeRefused = fn; }
+const isFull = (err) => err?.name === 'QuotaExceededError';
+const ownAborts = new WeakMap();
+export function abortFor(tx, err) {
+  ownAborts.set(tx, err);
+  tx.abort();
+}
+export function txFailed(tx, event) {
+  const err = new TxError(tx, event);
+  const why = err.cause ?? ownAborts.get(tx);
+  if (tx.mode === 'readwrite' && (!why || isFull(why))) writeRefused?.(isFull(why));
+  return err;
 }
 
 // Force the next cachedDb() to reopen (sync.js's InvalidStateError reopen guard).

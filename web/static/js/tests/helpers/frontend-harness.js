@@ -15,6 +15,7 @@ const MESSENGER_ADAPTER_JS = path.join(REPO_ROOT, 'web/static/js/core/messenger-
 const MT_ELEMENTS_JS = path.join(REPO_ROOT, 'web/static/js/components/mt-elements.js');
 const EMPTY_STATE_JS = path.join(REPO_ROOT, 'web/static/js/components/empty-state.js');
 const WG_ROW_ACTIONS_JS = path.join(REPO_ROOT, 'web/static/js/components/wg-row-actions.js');
+const WG_SNAP_STRIP_JS = path.join(REPO_ROOT, 'web/static/js/components/wg-snap-strip.js');
 const WG_ICONS_JS = path.join(REPO_ROOT, 'web/static/js/components/wg-icons.js');
 const WG_PAGE_JS = path.join(REPO_ROOT, 'web/static/js/components/wg-page.js');
 const WG_SHEET_JS = path.join(REPO_ROOT, 'web/static/js/components/wg-sheet.js');
@@ -191,6 +192,49 @@ export function pullToRefresh(window, dy = 100, { release = true, target = windo
   return target;
 }
 
+// The tap pause after a dose write (features/meds.js _startDosePause) on the
+// test's own clock: end() lets its 1.5 s pass, starts() counts how often it
+// began. Every other timer stays real.
+export function holdTapPause(window) {
+  const { setTimeout: realSet, clearTimeout: realClear } = window;
+  const held = new Map();
+  let starts = 0;
+  window.setTimeout = (fn, ms, ...args) => {
+    if (ms !== 1500) return realSet.call(window, fn, ms, ...args);
+    starts += 1;
+    const id = `tap-pause-${starts}`;
+    held.set(id, fn);
+    return id;
+  };
+  window.clearTimeout = (id) => { if (!held.delete(id)) realClear.call(window, id); };
+  return {
+    starts: () => starts,
+    running: () => held.size > 0,
+    end() {
+      const due = [...held.values()];
+      held.clear();
+      due.forEach((fn) => fn());
+    },
+  };
+}
+
+// The page's clock stands at `at` (a local time); call again to move it.
+// `skippedHour`: a clock change removes that hour of every day, so a time in
+// it lands an hour later, as the engine does.
+export function setPageClock(window, at, { skippedHour } = {}) {
+  const Real = window.__realDate || (window.__realDate = window.Date);
+  const now = new Date(at).getTime();
+  window.Date = class extends Real {
+    constructor(...args) {
+      if (args.length > 3 && args[3] === skippedHour) args[3] += 1;
+      if (args.length) super(...args);
+      else super(now);
+    }
+
+    static now() { return now; }
+  };
+}
+
 // withSync loads sync.js, i.e. the real SyncManager toast surface (safeToast
 // actions, deleteWithUndo's Undo toast, the food AI summary toast). Without it
 // safeToast falls back to safeAlert, which most suites rely on.
@@ -240,6 +284,7 @@ export function loadFrontendEnv({ withWorkout = false, withSync = false, url = '
   evalFileCached(window, MT_ELEMENTS_JS);
   evalFileCached(window, EMPTY_STATE_JS);
   evalFileCached(window, WG_ROW_ACTIONS_JS);
+  evalFileCached(window, WG_SNAP_STRIP_JS);
   evalFileCached(window, WG_ICONS_JS);
   evalFileCached(window, WG_PAGE_JS);
   evalFileCached(window, WG_SHEET_JS);
@@ -256,6 +301,17 @@ export function loadFrontendEnv({ withWorkout = false, withSync = false, url = '
   evalFileCached(window, WG_MACRO_BAR_JS);
   evalFileCached(window, MODAL_MANAGER_JS);
   evalFileCached(window, CORE_API_JS);
+  // A closed page's code never goes on: an answer that comes after cleanup()
+  // must not wake code that draws on the page that is gone (bd med-k6sm).
+  let closed = false;
+  const { apiCall } = window;
+  window.apiCall = async (...args) => {
+    try {
+      return await apiCall(...args);
+    } finally {
+      if (closed) await new Promise(() => {});
+    }
+  };
   // Real gzip/sniff helpers for the vault import/export screen; the age crypto
   // inside is lazily imported and never touched unless a passphrase is used.
   evalFileCached(window, BACKUP_CRYPTO_JS);
@@ -474,6 +530,9 @@ export function loadFrontendEnv({ withWorkout = false, withSync = false, url = '
   return {
     window,
     document: window.document,
-    cleanup: () => dom.window.close()
+    cleanup: () => {
+      closed = true;
+      dom.window.close();
+    }
   };
 }

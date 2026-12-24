@@ -674,7 +674,9 @@
     const CONSENT_MOUNTS = [
         ['medtracker-trial-ai', 'integrations-openai-trial-hint', [
             ['ai', 'Trial AI — meal descriptions & photos'],
-            ['tg', 'Trial AI — Telegram assistant & narrator (reads vault data to answer)']
+            // The narrator shares this scope; name it here again with its
+            // hidden screen (gamification-narrator.js, bd med-w6gx.43).
+            ['tg', 'Trial AI — Telegram assistant (reads vault data to answer)']
         ]],
         ['medtracker-trial-voice', 'integrations-elevenlabs-trial-hint', [
             ['voice', 'Trial voice — {operator}’s ElevenLabs agent']
@@ -771,17 +773,18 @@
         renderTrialConsentRows();
 
         let fresh = null;
+        let failure = null;
         try {
             fresh = (typeof apiCall === 'function')
-                ? await apiCall('/api/settings/trial-consent', 'PATCH', { [scope]: allowed })
+                ? await apiCall('/api/settings/trial-consent', 'PATCH', { [scope]: allowed }, { throwUnsure: true })
                 : null;
-        } catch (_) { fresh = null; }
+        } catch (e) { failure = e; }
 
         if (!fresh) {
             if (handle) { try { await handle.rollback(); } catch (_) { /* best-effort */ } }
             _trialConsent = prev;
             renderTrialConsentRows();
-            if (typeof safeToast === 'function') safeToast('Failed to update trial consent', 'error');
+            tellWriteFailed(failure, () => safeToast('Failed to update trial consent', 'error'));
             return false;
         }
         if (handle) { try { await handle.commit(fresh); } catch (_) { /* best-effort */ } }
@@ -1168,7 +1171,7 @@
         ['message', 'Text the bot to log.', ' "/bp 120 80", "two eggs and toast", a photo of your plate - it lands in your log.'],
         ['bell', 'Reminders in the chat.', ' A dose reminder arrives in Telegram; one tap confirms it.'],
         ['clock', 'Recorded when the app opens.', ' The bot answers "Queued" at once; your app records the message the next time it opens on any of your devices.'],
-        ['lock', 'Your records stay yours.', ' The server stores your log but can\'t read it. Telegram itself is not end-to-end encrypted: what you type to the bot passes through Telegram and our relay as plain text and is sealed the moment it reaches us. Reminders carry only the detail you choose.'],
+        ['lock', 'Your records stay yours.', ' The server stores your log but can\'t read it. Telegram itself is not end-to-end encrypted: what you type to the bot passes through Telegram and our relay as plain text and is sealed the moment it reaches us. Reminders carry only the detail you choose. The text of a coming Telegram reminder is stored on our server in a form we can read until it is sent or you unlink Telegram; with detailed reminders it includes medication names.'],
     ];
 
     // Turn on sync: the shell slot's invite → P3 "Turn on sync?", else the W5

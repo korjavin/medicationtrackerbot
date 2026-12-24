@@ -118,6 +118,7 @@ function showWeightModal() {
     const openGen = ++weightModalOpenGen;
     window.ModalManager.weight.open();
     setWeightModalEyebrow('New entry');
+    document.getElementById('weight-modal-save-btn').disabled = false; // an earlier opening's save may still run
 
     document.getElementById('weight-datetime').value = formatDateTimeLocalForInput();
     document.getElementById('weight-notes').value = '';
@@ -288,7 +289,12 @@ function readWeightModalKg() {
 
 async function handleWeightSubmit(event) {
     event.preventDefault();
+    // A second press during a slow save must not store the entry twice (bd med-xngb).
+    await withSubmit(document.getElementById('weight-modal-save-btn'), () => _saveWeightModal(weightModalOpenGen));
+}
 
+// openGen: the opening of the sheet this save belongs to.
+async function _saveWeightModal(openGen) {
     const datetime = document.getElementById('weight-datetime').value;
     const weight = readWeightModalKg();
     const notes = document.getElementById('weight-notes').value;
@@ -321,6 +327,7 @@ async function handleWeightSubmit(event) {
     // new trend is smoothed against a disappearing value and drifts on every
     // latest-entry edit — a drift that leaks into CSV export and MCP output.
     const editing = editingWeightLog;
+    const submittedUnit = weightModalUnit;
     let postUrl = '/api/weight';
     if (editing && editing.id != null && !(typeof editing.id === 'string' && editing.id.startsWith('local_'))) {
         postUrl = `/api/weight?replaces=${encodeURIComponent(editing.id)}`;
@@ -377,7 +384,6 @@ async function handleWeightSubmit(event) {
         if (!(typeof editing.id === 'string' && editing.id.startsWith('local_'))) {
             await apiCall(`/api/weight/${editing.id}`, 'DELETE');
         }
-        editingWeightLog = null;
     }
 
     // Smart unit-preference inference: if the user submitted in a different
@@ -394,7 +400,6 @@ async function handleWeightSubmit(event) {
     // / weightUnitLastCommitted from a stale loadSettings() hydration landing in
     // the await window. We pass reload:false because the modal already calls
     // loadWeightLogs() (and conditionally loadToday()) after closing.
-    const submittedUnit = weightModalUnit;
     if ((submittedUnit === 'kg' || submittedUnit === 'lb')
         && submittedUnit !== getPreferredWeightUnit()) {
         if (typeof window.setWeightUnitPreference === 'function') {
@@ -411,7 +416,8 @@ async function handleWeightSubmit(event) {
     // CacheKeys.registerAll wires the 'weight' key→tag mapping at boot, so
     // this covers the eviction. No direct clearCached: it would also wipe a
     // pending delete's optimistic payload (bd med-va47).
-    closeWeightModal();
+    // Closed meanwhile (Back) and opened for another entry: that one stays.
+    if (openGen === weightModalOpenGen) closeWeightModal();
     loadWeightLogs();
     // Today shortcut path: the visible tab is 'today' while the weight modal
     // is open, and loadWeightLogs() only updates the hidden weight screen.
@@ -1260,7 +1266,7 @@ function deleteWeightLog(id) {
     });
 }
 
-async function _deleteWeightApi(id) {
+async function _deleteWeightApi(id, opts) {
     // Local-only ids (DataStore optimistic rows) never reach the server —
     // just re-render from the cache.
     if (typeof id === 'string' && id.startsWith('local_')) {
@@ -1279,7 +1285,7 @@ async function _deleteWeightApi(id) {
 
     let res;
     try {
-        res = await apiCall(`/api/weight/${id}`, 'DELETE');
+        res = await apiCall(`/api/weight/${id}`, 'DELETE', null, { ...opts, deleting: true });
     } catch (e) {
         if (handle) { try { await handle.rollback(); } catch (_) { /* best-effort */ } }
         throw e;

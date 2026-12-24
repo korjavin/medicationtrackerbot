@@ -1,0 +1,34 @@
+id: local-records-come-back
+title: The phone lost the app's records without an account; the app brings them back by itself
+platforms: [android]
+preconditions:
+  - The app without an account, with medicines, ticked doses, weights and a deleted entry in it, opened once more after the last entry
+  - The app is closed and its database on the phone was deleted (WebView does that to a damaged one)
+steps:
+  - Open the app and wait
+  - Close and open it again, add an entry, then lose the database once more
+  - Kill the app while it brings the records back, then open it
+  - Do the same with the app lock on, and on a phone without free space
+invariants:
+  - Every entry is back with its time and value; a deleted one stays deleted
+  - A dose ticked before the loss is not asked for again, and the reminders ring as before
+  - An entry added over the empty app before the loss was noticed is still there
+  - Killed halfway, the next start brings everything back; nothing is there twice
+  - While it works the screen says "Bringing your records back" and never that the records are gone
+  - Today then shows "Your records are back" above Next up, also after a restart, until it is closed
+  - On a phone without space nothing is written and the screen says "Your records aren't back yet", with Try again, Restore from a backup file and Start new; Try again works once there is space
+  - When a full phone refused a save, the app restarted and the database was gone after it, that screen comes too, and Try again brings the entries back; only ones saved while the phone was already full can be missing, and Today says "Your records are back, but some may be missing or old", also when none is
+  - When the kept records are damaged nothing comes back before "Bring back what's left" is tapped; then Today says that entries can be missing or old
+  - Start new from these screens says that the kept records stay on the phone and that Erase data deletes them
+  - It says that reminders stop now only when some may still ring
+  - With damaged kept records and large text, or on a small screen, the whole screen scrolls and the buttons come after the last line
+  - Behind the app lock nothing is read; after the unlock the records come back
+  - After Start new, or a restore from a file, the old records do not come back by themselves
+  - Records from before a restore in Settings never come back, also when the phone had no space for the new log; the screen then says "Your records on this phone are gone"
+  - After a restore in Settings that went through, a later loss brings the restored records back; after one that failed, the records from before it
+  - Reminders already set go on ringing while the app finds out what it kept, and on a phone without space until a medicine is added
+  - An app nobody entered anything into shows neither the loss screen nor the note
+  - Connected Health data is not imported twice
+covered_by:
+  android: manual  # partial: web/static/js/tests/cloud.local-log.test.js#the records come back from the log, and cloud.local-database-lost.test.js#the app kept the records, over a fake of the shell's log; by hand: the real log file, a full phone, the app lock
+source: [med-4kmt.14.5, med-4kmt.14.6]
