@@ -652,7 +652,10 @@ describe('features/workout/sessions.js — split-file integration', () => {
         const answer = endpoint.startsWith('/api/workout/sessions/details')
           ? { session: { id: 77, variant_id: 3, status: 'in_progress' }, group_name: 'Plan 3', variant_name: 'Day A', logs: logs.map((l) => ({ ...l })) }
           : endpoint === '/api/workout/exercise-library' ? [{ id: 12, name: 'Face pull', default_reps_min: 12 }] : [];
-        if (hold && !release && endpoint.startsWith(held)) {
+        // The reads wanted here come after the create; the equipment line asks
+        // for the same plan before it.
+        const due = hold && (held.endsWith('/create') || logs.length > 0);
+        if (due && !release && endpoint.startsWith(held)) {
           await new Promise((resolve) => { release = resolve; });
           if (fails) throw new Error('offline');
         }
