@@ -53,7 +53,7 @@ once, in one transaction, and wipes this device's copy.
 
 ## Without an account
 
-Your records are stored in the app's storage on the phone. We never receive them.
+Your records are stored in the app's storage on the phone. We don't receive them, except what you send with the free trial or feedback.
 
 1. Go to **Settings → Sync & backup**.
 2. Tap **Erase data on this iPhone** (on Android: **Erase data on this phone**).

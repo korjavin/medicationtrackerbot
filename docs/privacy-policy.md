@@ -36,8 +36,8 @@ creates a new category of data leaving your device.
   mode nothing is synced and we receive nothing, unless you add your own
   provider key, switch on the free trial, or send us feedback or an invite
   request.
-- **Deleting is immediate** in our live database; backups, where
-  they run, expire within 30 days; a copy of your records exported to your
+- **Deleting takes effect at once** in our live database, but a copy can remain
+  there for a time (section 8); backups, where they run, expire within 30 days; a copy of your records exported to your
   device, or sent to a third party by a feature you used, is yours or theirs,
   not ours.
 
@@ -52,8 +52,8 @@ runs in the European Union (Finland). Questions and requests about your data:
 
 | | With an account | Only on this device |
 |---|---|---|
-| Where your records live | Encrypted on each of your devices, synced through our server as ciphertext | In the app's storage on this phone only |
-| What we receive | Ciphertext plus the operational metadata in section 2 | Nothing, unless you use your own provider key, the free trial, feedback or an invite request (section 4) |
+| Where your records live | On each of your devices, synced through our server as ciphertext | In the app's storage on this phone only |
+| What we receive | Ciphertext plus the operational metadata in section 2, and what the optional features send through our server (section 3) | Nothing, unless you use your own provider key, the free trial, feedback or an invite request (section 4) |
 | Sync between devices, reminders delivered while the app is closed, Telegram, AI-assistant connectors, sharing | Yes | No |
 | AI with your own key, free trial AI, on-device reminders, export and import | Yes | Yes |
 
@@ -247,7 +247,8 @@ copied to the developer's Telegram the same way.
 
 If you choose **Only on this device**, there is no account and nothing syncs.
 Your records are stored in the app's storage on the phone, protected by the
-phone's lock. We never receive them and cannot recover them: deleting the app
+phone's lock. We don't receive them, except what you send with the features
+below, and we cannot recover them: deleting the app
 or losing the phone deletes them, so export a copy regularly. The phone's own
 backup (iCloud or a computer on iPhone; Google's encrypted backup and
 device-to-device transfer on Android) may include them under Apple's or
@@ -260,7 +261,9 @@ In this mode three things can leave the phone, each your choice:
 - **The free trial**, which gives the AI, food and voice features of section 3
   without an account. It is anonymous: our server keeps an **install record**,
   not a person — a device-generated key, usage counters, the platform and a
-  hash of the trial pass — and keeps no prompts, photos or health data. To tell
+  hash of the trial pass — and keeps no prompts, photos or health data. After a
+  voice call, our ElevenLabs account keeps the transcript for about 1 day
+  (section 3b). To tell
   installs apart the app uses Apple App Attest and DeviceCheck on iPhone and
   one Google Play Integrity token on Android; no health data and no account
   are involved. The install record has no automatic expiry today; erasing the
@@ -321,8 +324,8 @@ already there. To delete
 them, remove Med Tracker's data in the Health app or in Health Connect. That
 does not necessarily delete copies that other apps or backups already hold.
 
-Health data is never used for advertising or sold, and leaves your vault only
-through the optional features in section 3 and this switch, when you use them.
+Health data is never used for advertising or sold, and leaves your vault
+through the features in section 3 and this switch.
 Imported measurements are part of your records, so the AI provider, ElevenLabs,
 Telegram and an AI assistant you connect can receive them when you use those
 features.
@@ -357,8 +360,8 @@ categories of service providers that handle data on our behalf are:
 | Telegram | Reminder and message text; invite requests and bot feedback shown in the developer's chat | Sections 3c, 3h |
 | Food database, RxNav | Search terms, drug names | Section 3e |
 
-No provider in this table can read your vault, because none of them has the
-key.
+No provider in this table has the key to your vault. What a feature sends them,
+they can read, as listed above.
 
 The Android app shows its pages with Android System WebView, a part of the
 phone made by Google. The app switches WebView's usage statistics off; if you
@@ -411,7 +414,7 @@ generated at random on your device and wrapped with a key derived from your
 passkey; the server holds only encrypted envelopes it cannot open. Transport is TLS. If an incident ever
 exposes our database or a provider's slice, we will notify affected account
 holders and say plainly what class of data was involved — ciphertext,
-metadata, or a specific provider's slice — and what it can and cannot reveal.
+metadata, the few items we can read (section 2), or a specific provider's slice — and what it can and cannot reveal.
 
 ## 10. Children
 
@@ -427,7 +430,7 @@ create accounts for them.
 - 2026-12-22: section 3e: accounts that finish first run having never held a medication, or take their records from the app used without an account, now start on checking medicine names on the phone (EU register) and send none to RxNav unless US register is picked or a backup that means US register is restored; the switch between the registers, when a check runs and what is kept from it are described. Section 2: feedback wording.
 - 2026-12-22: section 8: what happens when someone asks us to delete an account they can't sign in to; section 2: the date of such a request.
 - 2026-12-22: the names of Settings pages and buttons corrected to match the app, with and without an account; section 2 says what "Attach the app log" sends.
-- 2026-12-24: sections 3, 5 and 7 say more exactly what AI, voice, Telegram and connected assistants receive: food, exercise and plan names, workout-sheet photos, every record the assistant looks up, and imported Apple Health or Health Connect data; who the free trial's AI provider is; what our ElevenLabs account keeps of a trial call. Sections 2, 3c, 7 and 8: which few items our server can read, how long the text of a coming Telegram reminder is stored, and what can remain of deleted data.
+- 2026-12-24: sections 3, 5 and 7 say more exactly what AI, voice, Telegram and connected assistants receive: food, exercise and plan names, workout-sheet photos, every record the assistant looks up, and imported Apple Health or Health Connect data; who the free trial's AI provider is; what our ElevenLabs account keeps of a trial call. Sections 2, 3c, 7 and 8: which few items our server can read, how long the text of a coming Telegram reminder is stored, and what can remain of deleted data. The short version and sections 4, 5, 7 and 9 say where the optional features are an exception.
 
 Changes to this policy are published at this address: we update the
 effective date at the top and summarise material changes here. A feature that

@@ -98,7 +98,7 @@ export const PRIVACY_MANIFEST = [
     userCopy: {
       category: 'protected',
       title: 'Your health data',
-      detail: 'Stored and synced only as ciphertext. The operator cannot read a single reading, dose, note, or value.',
+      detail: 'Your vault is stored and synced as ciphertext, and the operator cannot read it. Optional features send parts of it outside that encryption; they are listed below.',
     },
   },
   {
@@ -801,7 +801,7 @@ export const PRIVACY_MANIFEST = [
     userCopy: {
       category: 'visible',
       title: 'A Mi Band backup you send, while it is being read',
-      detail: 'Sending a Mi Band .nxk backup to the Telegram bot is the one place the server opens health data itself: the file is written to a temporary file, parsed, and the results sealed to your account for an unlocked device to pick up. For the length of that request the operator can see the whole backup — heart rate, sleep, steps, workouts. The temporary file is deleted when the request finishes, nothing is sent to a third party, and the upload is refused outright if no device of yours has published a key to seal to. It only ever happens when you send a backup.',
+      detail: 'Sending a Mi Band .nxk backup to the Telegram bot is one of the places where the server opens health data itself: the file is written to a temporary file, parsed, and the results sealed to your account for an unlocked device to pick up. For the length of that request the operator can see the whole backup — heart rate, sleep, steps, workouts. The temporary file is deleted when the request finishes, nothing is sent to a third party, and the upload is refused outright if no device of yours has published a key to seal to. It only ever happens when you send a backup.',
     },
   },
   {
