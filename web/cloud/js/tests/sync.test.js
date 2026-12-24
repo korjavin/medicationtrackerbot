@@ -1,11 +1,11 @@
 import 'fake-indexeddb/auto';
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { deriveDataKeys, encryptRecord, decryptRecord, encryptSnapshot, decryptSnapshot, generateDEK, toBase64, fromBase64 } from '../crypto.js';
-import { listRecords, listRecordsInRange, readAllLiveRecords, readAllRawRecords, pullOnOpen, writeRecord, flushConfirmed, describeSyncStatus, getSyncStatus, recordsPort, resetLocalSync, forceSnapshot, markForceSnapshotPending, replaceAllRecords, reauthenticate, startReconnectAutoDrain, requestDrain, requestFreshDrain, getRecordsChangeCount, hasCaughtUp, ORIGIN_UI, ORIGIN_EXTERNAL, onLocalWrite, localRecordsPort } from '../sync.js';
+import { listRecords, listRecordsInRange, readAllLiveRecords, readAllRawRecords, pullOnOpen, writeRecord, flushConfirmed, describeSyncStatus, getSyncStatus, recordsPort, resetLocalSync, forceSnapshot, replaceAllRecords, reauthenticate, startReconnectAutoDrain, requestDrain, requestFreshDrain, getRecordsChangeCount, hasCaughtUp, ORIGIN_UI, ORIGIN_EXTERNAL, onLocalWrite, localRecordsPort } from '../sync.js';
 import { recomputeAndPush, scheduleReminderRecompute } from '../reminders.js';
 import { openDb, cachedDb, dropCachedDb, onCachedDbDropped } from '../localdb.js';
 import { mergeSleep } from '../../../domain/healthsource.js';
-import { device, failRecordPut, failRecordPutOnce, fixtureAccount, syncServer } from './helpers/two-devices.js';
+import { device, failRecordPut, failRecordPutOnce, fixtureAccount, syncServer, uploadStore } from './helpers/two-devices.js';
 
 // reauthenticate() dynamic-imports unlock.js for the passkey ceremony; the real
 // module drives navigator.credentials, which doesn't exist in jsdom.
@@ -2418,7 +2418,7 @@ describe('a 426 from the writer gate asks for a reload, never wedges (med-wi09.5
     }));
     await flushConfirmed(ctx); // the ordinary op push learns the gate
     expect(posts).toBe(1);
-    expect(await forceSnapshot(ctx)).toBe('retrying');
+    expect(await uploadStore({ replaceAllRecords, forceSnapshot }, ctx)).toBe('retrying');
     await pullOnOpen(ctx); // a reconnect drain must not re-post the bump either
     expect(posts).toBe(1);
     const status = await getSyncStatus(ctx);
@@ -2494,10 +2494,10 @@ describe('full-vault import snapshots in a constant 3 requests, not per-record o
     const records = Array.from({ length: 1500 }, (_, i) => ({
       recordId: `hrsample-${i}`, recordType: 'hrsample', clientTs: i + 1, deleted: false, v: i,
     }));
-    await replaceAllRecords(records);
     // A wedged device (repeated permanent write errors) that recovers via import:
     // forceSnapshot must clear the wedge, or later writeRecords stay blocked (med-0ol.7).
     await seedMeta({ localLastSeq: 10, syncWedged: true, writeErrorStreak: 3 }); // bootstrapped device (import runs post-unlock)
+    await replaceAllRecords(records, { armImport: true });
 
     let opsGets = 0;
     let opsPosts = 0;
@@ -2530,8 +2530,8 @@ describe('full-vault import snapshots in a constant 3 requests, not per-record o
   // bd med-o7zq.6: importAll reports whether the import reached the account,
   // and if not whether it retries by itself — every failure here resolves.
   it('says why the import is not on the server: offline retries, 401 waits for re-auth, a 413 never lands', async () => {
-    await replaceAllRecords([{ recordId: 'bp-1', recordType: 'bp', clientTs: 1, deleted: false, systolic: 118 }]);
     await seedMeta({ localLastSeq: 10 });
+    await replaceAllRecords([{ recordId: 'bp-1', recordType: 'bp', clientTs: 1, deleted: false, systolic: 118 }], { armImport: true });
     vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('Failed to fetch'); }));
     expect(await forceSnapshot(ctx)).toBe('retrying');
     vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 503 })));
@@ -5165,7 +5165,7 @@ describe('a bootstrap begun before a reset or DB drop lands nothing (med-7jgk)',
 
     it('forceSnapshot: the bump answered after the wipe writes no cursor; the next read bootstraps', async () => {
       await listRecords(ctx, 'bp');
-      const forced = forceSnapshot(ctx);
+      const forced = uploadStore({ replaceAllRecords, forceSnapshot }, ctx);
       await resetThenRelease();
       await forced;
       expect(await cursor()).toBe(null);
@@ -5376,7 +5376,7 @@ describe('another tab\'s reset or same-millisecond edit (med-0vdh)', () => {
       return new Response('{}', { status: 200 });
     }));
     await listRecords(tab, 'bp');
-    await forceSnapshot(tab);
+    await uploadStore({ replaceAllRecords, forceSnapshot }, tab);
     await reset;
     expect(reset).not.toBe(null);
     expect(snapshotPosts).toBe(0);
@@ -5395,7 +5395,7 @@ describe('another tab\'s reset or same-millisecond edit (med-0vdh)', () => {
       return new Response('{}', { status: 200 });
     }));
     await listRecords(ctx, 'bp');
-    const forced = forceSnapshot(ctx);
+    const forced = uploadStore({ replaceAllRecords, forceSnapshot }, ctx);
     await post.reached;
     // Another tab imports (its replace writes a new importGen) and that import is rejected.
     const tx = other.transaction('sync_meta', 'readwrite');
@@ -5411,7 +5411,7 @@ describe('another tab\'s reset or same-millisecond edit (med-0vdh)', () => {
   });
 
   // bd med-yrq1 — tab B is a second module instance running the real import
-  // calls (cloud-boot importAll: mark, then replace).
+  // call (cloud-boot importAll: the replace).
   describe('a forced snapshot read before another tab\'s import keeps that import pending (med-yrq1)', () => {
     const marker = async () => {
       const tx = other.transaction('sync_meta', 'readonly');
@@ -5440,10 +5440,9 @@ describe('another tab\'s reset or same-millisecond edit (med-0vdh)', () => {
       tabB = await import('../sync.js');
     });
 
-    it('A\'s held flight landing after B\'s mark and replace leaves B\'s marker set', async () => {
-      const forced = forceSnapshot(ctx);
+    it('A\'s held flight landing after B\'s replace leaves B\'s marker set', async () => {
+      const forced = uploadStore({ replaceAllRecords, forceSnapshot }, ctx);
       await post.reached;
-      await tabB.markForceSnapshotPending();
       await tabB.replaceAllRecords(imported, { armImport: true });
       post.release();
       await forced;
@@ -5456,20 +5455,7 @@ describe('another tab\'s reset or same-millisecond edit (med-0vdh)', () => {
       expect((await listRecords(ctx, 'bp')).map((r) => r.recordId)).toEqual(['bp-imported']);
     });
 
-    it('A\'s flight clearing between B\'s mark and replace is re-armed by the replace', async () => {
-      await tabB.markForceSnapshotPending();
-      const forced = forceSnapshot(ctx); // reads the store B has marked but not yet replaced
-      await post.reached;
-      post.release();
-      expect(await forced).toBe('synced');
-      expect(await marker()).toBe(false);
-      await tabB.replaceAllRecords(imported, { armImport: true });
-      expect(await marker()).toBe(true);
-    });
-
     it('two overlapping imports: A\'s landed upload does not leave B\'s later replace unmarked', async () => {
-      await markForceSnapshotPending();
-      await tabB.markForceSnapshotPending();
       await replaceAllRecords([{ ...imported[0], recordId: 'bp-a' }], { armImport: true });
       const forced = forceSnapshot(ctx);
       await post.reached;
@@ -5650,7 +5636,7 @@ describe('ordinary compaction claims only what this device holds', () => {
     await b.sync.pullOnOpen(ctx);
     await b.sync.writeRecord(ctx, 'bp', bp('bp-1'));
     expect(await b.sync.flushConfirmed(ctx)).toBe(true);
-    expect(await b.sync.forceSnapshot(ctx)).toBe('synced');
+    expect(await uploadStore(b.sync, ctx)).toBe('synced');
     return {
       server,
       ctx,

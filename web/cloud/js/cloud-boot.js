@@ -555,8 +555,8 @@ window.MedTrackerCloudReady = (async function boot() {
         // setBodySettings may not write before the pickup settles (canFloor) and
         // the import ends in a reload. A merge writes nothing: the account keeps
         // its own choice, absent included. A file restore keeps what the file says.
-        async importAll(json, { mode, source } = {}) {
-            const [{ replaceAllRecords, forceSnapshot, markForceSnapshotPending, readAllRawRecords, requestFreshDrain, isBootstrapped, dropPendingForTypes, evictTags, allRecordTags, getSyncStatus, healMarkedStore }, { vaultToRecords, managedTypesForImport, mergeRecords }, { withMaterializationStopped }] = await Promise.all([
+        async importAll(json, { mode, source, begun } = {}) {
+            const [{ replaceAllRecords, forceSnapshot, readAllRawRecords, requestFreshDrain, isBootstrapped, evictTags, allRecordTags, getSyncStatus, healMarkedStore }, { vaultToRecords, managedTypesForImport, mergeRecords }, { withMaterializationStopped }] = await Promise.all([
                 import('/js/sync.js'),
                 import('/domain/vault.js'),
                 import('/js/apishim.js'),
@@ -567,9 +567,10 @@ window.MedTrackerCloudReady = (async function boot() {
             // The import's own stamp comes BEFORE the pull below, on the
             // server's clock (bd med-y5xo): what another device saves from here
             // on is newer and stands.
-            const stamp = Date.now() - ((await getSyncStatus(ctx)).clockSkewMs || 0);
+            // `begun`: this import starting over (`again` below), with its first stamp.
+            const stamp = begun?.stamp ?? Date.now() - ((await getSyncStatus(ctx)).clockSkewMs || 0);
             const records = vaultToRecords(vault, { now: stamp, guessed });
-            const stampedAhead = new Set((await readAllRawRecords(ctx)).filter((r) => r.clientTs > stamp).map((r) => `${r.recordId} ${r.clientTs}`));
+            const stampedAhead = begun?.stampedAhead ?? new Set((await readAllRawRecords(ctx)).filter((r) => r.clientTs > stamp).map((r) => `${r.recordId} ${r.clientTs}`));
             const pulled = await requestFreshDrain(ctx).catch(() => false);
             // Managed set is narrowed per-file: a secrets-free vault must not
             // wipe the destination's integrations keys / api tokens.
@@ -617,16 +618,10 @@ window.MedTrackerCloudReady = (async function boot() {
             if (merge && !pulled) {
                 throw new Error('Nothing was merged. The latest records from your account couldn\'t be loaded. Check your internet connection.');
             }
-            // Mark before the wipe: a crash between replaceAllRecords and the
-            // marker would let the next open re-bootstrap the stale server
-            // snapshot over the import (and the old data is already gone).
-            // The replace re-arms it (armImport): another tab's flight may
-            // clear it in between (bd med-yrq1).
-            // Marked incomplete, and not by what the heal above has tried: another
-            // tab got there since. Start over and load the account first.
-            const again = () => window.CloudVault.importAll(json, { mode, source });
-            const at = await markForceSnapshotPending();
-            if (at !== null && (merge || at !== incompleteAt)) return again();
+            // The replace below is where the import starts, in one transaction
+            // (armImport). It replaces nothing and returns false when another
+            // tab moved this store on since the reads above: start over.
+            const again = () => window.CloudVault.importAll(json, { mode, source, begun: { stamp, stampedAhead } });
             // No due-dose sweep in flight or started from here on: one that read
             // the old medications would write their doses over the import
             // (bd med-o7zq.41). Writers resume, on the new store, once it ends.
@@ -651,22 +646,23 @@ window.MedTrackerCloudReady = (async function boot() {
                     const rewritten = new Set(here.map((r) => r.recordId));
                     for (const r of merged) if (mine.has(r)) rewritten.delete(r.recordId);
                     return { records: merged, dropPendingIds: rewritten };
-                }, { armImport: true });
+                }, { armImport: true, keepNotice: true });
             } else {
-                // Replace: discard any not-yet-flushed managed writes first, or
-                // replaceAllRecords' pending overlay resurrects them over the backup
-                // (and they later flush over it). Non-managed pending (nk, and
-                // the delivery pref when the file carries none) stays queued —
-                // those records are in `survive`.
-                await dropPendingForTypes(VAULT_MANAGED_TYPES);
                 if (source === 'move') {
                     // vaultToRecords always yields this row and drops an invalid register.
                     const general = records.find((r) => r.recordType === 'settings');
                     if (general.med_register === undefined) general.med_register = 'eu';
                 }
                 // Read under the replace's records lock; a surviving row comes
-                // after the file's row of the same id, so it stands.
-                return replaceAllRecords((here) => ({ records: [...records, ...missing, ...here.filter(survives)] }), { armImport: true, incompleteAt });
+                // after the file's row of the same id, so it stands. Managed
+                // writes not flushed yet leave the queue in the same transaction,
+                // or the pending overlay would lay them over the backup (and they
+                // would later flush over it). Non-managed ones (nk, and the
+                // delivery pref when the file carries none) stay queued.
+                return replaceAllRecords((here) => ({
+                    records: [...records, ...missing, ...here.filter(survives)],
+                    dropPendingIds: new Set(here.filter((r) => VAULT_MANAGED_TYPES.has(r.recordType)).map((r) => r.recordId)),
+                }), { armImport: true, incompleteAt });
             } });
             if (landed === false) return again();
             // Every cached read predates the replace, and the caller reloads

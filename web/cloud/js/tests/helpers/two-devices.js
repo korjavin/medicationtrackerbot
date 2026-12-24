@@ -101,3 +101,9 @@ export function failRecordPut(id, times = Infinity) {
     return req;
   });
 }
+
+// Uploads this device's store as the account: an import that adds nothing.
+export async function uploadStore(sync, ctx) {
+  await sync.replaceAllRecords((here) => ({ records: here }), { armImport: true });
+  return sync.forceSnapshot(ctx);
+}

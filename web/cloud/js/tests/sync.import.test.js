@@ -5,7 +5,7 @@
 // testscenarios/common/restore-beside-another-device.yaml.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { openDb } from '../localdb.js';
-import { device, fixtureAccount, syncServer } from './helpers/two-devices.js';
+import { device, fixtureAccount, syncServer, uploadStore } from './helpers/two-devices.js';
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.resetModules(); });
 
@@ -23,7 +23,6 @@ async function save(d, ctx, id) {
 // "Keep both" as importAll does it: every row here plus the file's.
 async function restore(d, ctx, id) {
   d.use();
-  await d.sync.markForceSnapshotPending();
   await d.sync.replaceAllRecords((here) => ({ records: [...here, { ...bp(id), recordType: 'bp' }] }), { armImport: true });
   return d.sync.forceSnapshot(ctx);
 }
@@ -32,6 +31,19 @@ async function open(d, ctx) {
   d.use();
   await d.sync.pullOnOpen(ctx);
   return d.ids(BP);
+}
+
+// Ordinary compaction, which needs 500 changes; those go out first.
+async function compact(d, ctx) {
+  d.use();
+  for (let i = 0; i < 510; i += 1) {
+    await d.sync.writeRecord(ctx, 'weight', { recordId: `w-${i}`, clientTs: 1751000000000 + i, deleted: false, weight: 70 }, undefined, { flush: false });
+  }
+  await meta(d, { lastSnapshotAt: 0 });
+  const { lastSnapshotSeq } = await meta(d);
+  await open(d, ctx);
+  await open(d, ctx);
+  expect((await meta(d)).lastSnapshotSeq).toBeGreaterThan(lastSnapshotSeq);
 }
 
 async function meta(d, patch = {}) {
@@ -59,7 +71,7 @@ async function setup() {
   const b = await device(server, ctx);
   await b.sync.pullOnOpen(ctx);
   await save(b, ctx, 'bp-1');
-  expect(await b.sync.forceSnapshot(ctx)).toBe('synced');
+  expect(await uploadStore(b.sync, ctx)).toBe('synced');
   const a = await device(server, ctx);
   expect(await open(a, ctx)).toEqual(['bp-1']);
   server.requests.length = 0;
@@ -201,6 +213,15 @@ describe('an import that another device\'s import overtook', () => {
       expect(await restore(a, ctx, 'bp-file')).toBe('overtaken');
       Date.now.mockRestore();
     }]),
+    // A sync of its own (a wake, the same tab) runs between the replace and the
+    // upload, and finds B's import there: that is the outcome, not a new start.
+    ['a sync just before the upload', async ({ ctx, a, b }) => {
+      a.use();
+      await a.sync.replaceAllRecords((here) => ({ records: [...here, { ...bp('bp-file'), recordType: 'bp' }] }), { armImport: true });
+      expect(await restore(b, ctx, 'bp-b')).toBe('synced');
+      await open(a, ctx);
+      expect(await a.sync.forceSnapshot(ctx)).toBe('overtaken');
+    }],
   ])('loads the account and remembers to say so (%s)', async (_how, overtake) => {
     const all = await setup();
     const { server, ctx, a, fresh } = all;
@@ -239,14 +260,7 @@ describe('an import whose upload answer was lost', () => {
     ['another device compacted on top of it', async (server, ctx, b) => {
       await open(b, ctx);
       await b.sync.writeRecord(ctx, 'bp', bp('bp-b'), undefined, { flush: false });
-      for (let i = 0; i < 510; i += 1) {
-        await b.sync.writeRecord(ctx, 'weight', { recordId: `w-${i}`, clientTs: 1751000000000 + i, deleted: false, weight: 70 }, undefined, { flush: false });
-      }
-      await meta(b, { lastSnapshotAt: 0 });
-      const had = server.snapshots.length;
-      await open(b, ctx);
-      await open(b, ctx);
-      expect(server.snapshots.length).toBe(had + 1);
+      await compact(b, ctx);
     }, ['bp-1', 'bp-b', 'bp-file']],
   ])('did land: no notice, nothing lost (%s)', async (_what, meanwhile, want) => {
     const { server, ctx, a, b, fresh } = await setup();
@@ -258,8 +272,25 @@ describe('an import whose upload answer was lost', () => {
     expect(await open(await device(server, ctx, a.idb), ctx)).toEqual(want);
     expect(await fresh()).toEqual(want);
     expect(server.bumps).toBe(0);
-    expect((await meta(a)).importOvertaken).toBe(false);
+    expect(await a.sync.importWasOvertaken()).toBe(false);
   });
+});
+
+// B pulled A's bump, whose snapshot never came, and compacts in the end: its
+// saved state holds the bump, not the import.
+it('says so when another device compacted on top of the bump alone', async () => {
+  const { server, ctx, a, b, fresh } = await setup();
+  server.snapshotStatus = 503;
+  expect(await restore(a, ctx, 'bp-file')).toBe('retrying');
+  server.snapshotStatus = 0;
+  await open(b, ctx);
+  expect(server.bumps).toBe(1);
+  await b.sync.writeRecord(ctx, 'bp', bp('bp-b'), undefined, { flush: false });
+  await meta(b, { importBumpSeq: null }); // it has waited SNAPSHOT_FORCE_OPS for the import
+  await compact(b, ctx);
+  expect(await open(a, ctx)).toEqual(['bp-1', 'bp-b']);
+  expect(await a.sync.importWasOvertaken()).toBe(true);
+  expect(await fresh()).toEqual(['bp-1', 'bp-b']);
 });
 
 // The build before this one set the cursor to its bump's seq whatever lay in
@@ -294,6 +325,51 @@ describe('an import left waiting by the build before this one', () => {
     await open(a, ctx);
     expect(Math.min(...seqs)).toBeGreaterThan(jumped); // not from the saved state again
     expect(await fresh()).toEqual(['bp-1', 'bp-2', 'bp-file']);
+  });
+
+  // "Keep both" kept the bump row of the account's earlier import, and its own
+  // never got out (offline, or a 426): that row says nothing about this import.
+  it.each([
+    ['nothing else happened', async () => {}, ['bp-1', 'bp-file'], false],
+    ['another device saved', ({ b, ctx }) => save(b, ctx, 'bp-2'), ['bp-1', 'bp-2', 'bp-file'], false],
+    ['another device uploaded a newer saved state', async ({ b, ctx }) => {
+      await save(b, ctx, 'bp-2');
+      await compact(b, ctx); // the earlier bump is still in it
+    }, ['bp-1', 'bp-2'], true],
+  ])('a merge over an earlier import\'s bump is uploaded, or the notice says so (%s)', async (_what, meanwhile, want, told) => {
+    const all = await setup();
+    const { ctx, a, fresh } = all;
+    expect((await a.sync.readAllRawRecords(ctx)).some((r) => r.recordId === BUMP_ID)).toBe(true);
+    await a.sync.replaceAllRecords((here) => ({ records: [...here, { ...bp('bp-file'), recordType: 'bp' }] }));
+    const { localLastSeq, lastSnapshotSeq } = await meta(a, { forceSnapshotPending: true });
+    expect(localLastSeq).toBe(lastSnapshotSeq);
+    await meanwhile(all);
+    const reloaded = await device(all.server, ctx, a.idb);
+    expect(await open(reloaded, ctx)).toEqual(want);
+    expect(await reloaded.sync.importWasOvertaken()).toBe(told);
+    expect((await meta(a)).forceSnapshotPending).toBe(false);
+    expect(await fresh()).toEqual(want);
+  });
+
+  // In doubt it is uploaded: once, whatever the answer.
+  it.each([
+    ['refused for good', (server) => { server.snapshotStatus = 413; }, ['bp-1'], true],
+    ['lost', (server) => { server.loseSnapshotAnswer = true; }, ['bp-1', 'bp-file'], false],
+  ])('its upload\'s answer is %s: no loop, no second upload, no notice', async (_what, answer, onServer, rejected) => {
+    const { server, ctx, a, fresh } = await setup();
+    await a.sync.replaceAllRecords((here) => ({ records: [...here, { ...bp('bp-file'), recordType: 'bp' }] }));
+    await meta(a, { forceSnapshotPending: true });
+    answer(server);
+    for (let i = 0; i < 3; i += 1) {
+      const page = await device(server, ctx, a.idb);
+      expect(await open(page, ctx)).toEqual(['bp-1', 'bp-file']);
+      expect(await page.sync.importWasOvertaken()).toBe(false);
+      expect((await page.sync.getSyncStatus(ctx)).importRejected).toBe(rejected);
+    }
+    expect(server.bumps).toBe(1);
+    expect(count(server, 'POST snapshot')).toBe(1);
+    expect((await meta(a)).forceSnapshotPending).toBe(false);
+    expect(await fresh()).toEqual(onServer);
   });
 
   it('on a store marked incomplete, loads the account in its place', async () => {
@@ -347,31 +423,4 @@ it('a 426 is asked once per page load and loses nothing; the reloaded page uploa
   const reloaded = await device(server, ctx, a.idb);
   expect(await open(reloaded, ctx)).toEqual(['bp-1', 'bp-file', 'bp-mine']);
   expect(await fresh()).toEqual(['bp-1', 'bp-file', 'bp-mine']);
-});
-
-// A restore marks the store, then replaces it. When the page dies in between,
-// the marker must not upload a store another tab could not load the account into.
-it.each(['before', 'after'])('another tab that marks the store incomplete just %s the restore marks it: nobody loses anything', async (when) => {
-  const { server, ctx, a, b, fresh } = await setup();
-  await save(b, ctx, 'bp-2');
-  expect(await b.sync.forceSnapshot(ctx)).toBe('synced'); // above A's cursor
-  server.snapshotGarbled = true;
-  const tab2 = await device(server, ctx, a.idb);
-  let reached;
-  let release;
-  const asked = new Promise((resolve) => { reached = resolve; });
-  const held = new Promise((resolve) => { release = resolve; });
-  vi.stubGlobal('fetch', async (url, init) => {
-    if (String(url) === '/api/sync/snapshot' && init?.method !== 'POST') { reached(); await held; }
-    return server.fetch(url, init);
-  });
-  const load = tab2.sync.pullOnOpen(ctx);
-  await asked;
-  if (when === 'before') { release(); await load; }
-  expect(await a.sync.markForceSnapshotPending()).toBe(when === 'after' ? null : server.snapshots.at(-1));
-  if (when === 'after') { release(); await load; }
-  expect((await meta(a)).integrityErrors ?? 0).toBe(when === 'before' ? 1 : 0);
-  server.snapshotGarbled = false;
-  expect(await open(await device(server, ctx, a.idb), ctx)).toEqual(['bp-1', 'bp-2']);
-  expect(await fresh()).toEqual(['bp-1', 'bp-2']);
 });

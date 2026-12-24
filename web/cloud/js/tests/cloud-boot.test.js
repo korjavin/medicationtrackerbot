@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync, readdirSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
 import { fileURLToPath } from 'node:url';
-import { device, failRecordPut, fixtureAccount, syncServer } from './helpers/two-devices.js';
+import { device, failRecordPut, fixtureAccount, syncServer, uploadStore } from './helpers/two-devices.js';
 import * as realVault from '../../../domain/vault.js';
 import { loadFrontendEnv } from '../../../static/js/tests/helpers/frontend-harness.js';
 import { allowConsoleNoise } from '../../../static/js/tests/helpers/setup.js';
@@ -1542,7 +1542,7 @@ describe('CloudVault.importAll on a store that lacks another device\'s changes',
     await b.sync.pullOnOpen(ctx);
     await b.sync.writeRecord(ctx, 'bp', bp('bp-1', '2026-07-01', 121));
     expect(await b.sync.flushConfirmed(ctx)).toBe(true);
-    expect(await b.sync.forceSnapshot(ctx)).toBe('synced');
+    expect(await uploadStore(b.sync, ctx)).toBe('synced');
     const saveOnB = async () => {
       b.use();
       await b.sync.writeRecord(ctx, 'bp', bp('bp-2', '2026-07-02', 122));
@@ -1646,6 +1646,70 @@ describe('CloudVault.importAll on a store that lacks another device\'s changes',
     expect(rows.filter((r) => r.recordId === 'bp-1').map((r) => r.systolic)).toEqual([199]);
   });
 
+  // The page syncs while importAll waits between its replace and the upload (a
+  // wake) and finds another device's restore there.
+  it.each([['a restore', {}], ['a move', { source: 'move' }], ['a merge', { mode: 'merge' }]])('%s that a sync right after the replace finds overtaken says so', async (_what, opts) => {
+    const { server, ctx, b, fresh } = await setup();
+    const a = await device(server, ctx);
+    let first = true;
+    const window = await boot({ sync: { ...a.sync, evictTags: async () => {
+      if (!first) return;
+      first = false;
+      b.use();
+      expect(await uploadStore(b.sync, ctx)).toBe('synced');
+      a.use();
+      await a.sync.pullOnOpen(ctx);
+    } } }, ctx);
+    expect(await window.CloudVault.importAll(FILE, opts)).toEqual({ upload: 'overtaken' });
+    expect(await a.sync.importWasOvertaken()).toBe(true);
+    expect(await a.ids(IDS)).toEqual(await (await fresh()).ids(IDS));
+  });
+
+  // An older version's restore waits, and B compacted before it: this version
+  // can't tell what A missed and loads the account. A new one starts clean.
+  it.each([['restore', {}, ['bp-0', 'inboxkey'], false], ['merge', { mode: 'merge' }, ['bp-0', 'bp-1', 'bp-2', 'inboxkey'], true]])('a new %s over an older version\'s overtaken one uploads', async (_what, opts, left, told) => {
+    const { server, ctx, b, saveOnB, fresh } = await setup();
+    const a = await device(server, ctx);
+    await a.sync.pullOnOpen(ctx);
+    await saveOnB();
+    expect(await uploadStore(b.sync, ctx)).toBe('synced');
+    a.use();
+    await a.sync.replaceAllRecords((here) => ({ records: [...here, { ...bp('bp-old', '2026-05-01', 119), recordType: 'bp' }] }));
+    const db = await new Promise((resolve) => { const r = indexedDB.open('medtracker-cloud'); r.onsuccess = () => resolve(r.result); });
+    const tx = db.transaction('sync_meta', 'readwrite');
+    tx.objectStore('sync_meta').put(true, 'forceSnapshotPending');
+    await new Promise((resolve) => { tx.oncomplete = resolve; });
+    db.close();
+    const window = await boot({ sync: { ...a.sync, startReconnectAutoDrain: () => () => {}, pullOnOpen: async () => {} } }, ctx);
+    expect(await window.CloudVault.importAll(FILE, opts)).toEqual({ upload: 'synced' });
+    expect((await (await fresh()).ids(IDS)).map((id) => (/^bp-\d{6,}$/.test(id) ? 'bp-0' : id)).sort()).toEqual(left); // the file's row gets an id of its own
+    a.use();
+    expect(await a.sync.importWasOvertaken()).toBe(told); // bp-old is in neither
+  });
+
+  // Another tab of this device pulls B's entry between importAll's last look at
+  // the store and its replace: it was saved after the restore began and stands.
+  it.each([['a restore', {}, ['bp-0', 'bp-2', 'inboxkey']], ['a merge', { mode: 'merge' }, ['bp-0', 'bp-1', 'bp-2', 'inboxkey']]])('%s starts over when another tab pulled just before the replace', async (_what, opts, left) => {
+    const { server, ctx, b, fresh } = await setup();
+    const a = await device(server, ctx);
+    let calls = 0;
+    const window = await boot({ sync: { ...a.sync, replaceAllRecords: async (input, options) => a.sync.replaceAllRecords(async (here) => {
+      const out = await input(here);
+      if (++calls === 1) {
+        b.use();
+        await b.sync.writeRecord(ctx, 'bp', { ...bp('bp-2', '2026-07-02', 122), clientTs: Date.now() + 1000 });
+        await b.sync.writeRecord(ctx, 'inboxkey', { recordId: 'inboxkey', clientTs: 2, deleted: false, privateKey: 'AA==' });
+        expect(await b.sync.flushConfirmed(ctx)).toBe(true);
+        await (await device(server, ctx, a.idb)).sync.pullOnOpen(ctx);
+        a.use();
+      }
+      return out;
+    }, options) } }, ctx);
+    expect(await window.CloudVault.importAll(FILE, opts)).toEqual({ upload: 'synced' });
+    expect(calls).toBe(2);
+    expect((await (await fresh()).ids(IDS)).map((id) => (/^bp-\d{6,}$/.test(id) ? 'bp-0' : id)).sort()).toEqual(left); // the file's row gets an id of its own
+  });
+
   // Another device's restore landed first: the next open loads the account and
   // says so, until OK is tapped.
   it('says that the restored records were not uploaded, again at every open until OK', async () => {
@@ -1657,7 +1721,7 @@ describe('CloudVault.importAll on a store that lacks another device\'s changes',
     server.snapshotStatus = 0;
     b.use();
     await b.sync.pullOnOpen(ctx);
-    expect(await b.sync.forceSnapshot(ctx)).toBe('synced');
+    expect(await uploadStore(b.sync, ctx)).toBe('synced');
 
     // The account can't load: no notice yet.
     let safeAlert = vi.fn(() => new Promise(() => {})); // open, never tapped
@@ -1700,7 +1764,7 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
   // server snapshot over the import. importAll must refuse to wipe until the
   // account cursor exists — throwing so importexport.js skips the reload.
   function syncModule(overrides) {
-    const calls = { replaceAllRecords: 0, forceSnapshot: 0, markForceSnapshotPending: 0, dropPendingForTypes: [], order: [] };
+    const calls = { replaceAllRecords: 0, forceSnapshot: 0, order: [] };
     const mod = {
         pullOnOpen: async () => {},
         startReconnectAutoDrain: () => () => {},
@@ -1724,8 +1788,6 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
           calls.order.push('replace');
         },
         forceSnapshot: async () => { calls.forceSnapshot += 1; calls.order.push('snapshot'); },
-        markForceSnapshotPending: async () => { calls.markForceSnapshotPending += 1; calls.order.push('mark'); return null; },
-        dropPendingForTypes: async (types) => { calls.dropPendingForTypes.push(types); calls.order.push('drop'); },
         allRecordTags,
         // The real sync.js evictTags (window.DataStore.invalidateTags, never
         // rejects), with its place in the order recorded.
@@ -1758,8 +1820,6 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
     await expect(window.CloudVault.importAll(VAULT_JSON)).rejects.toThrow(/Sync not ready/);
     expect(sync.calls.replaceAllRecords).toBe(0);
     expect(sync.calls.forceSnapshot).toBe(0);
-    expect(sync.calls.markForceSnapshotPending).toBe(0);
-    expect(sync.calls.dropPendingForTypes).toHaveLength(0);
   });
 
   // bd med-w614: a store marked incomplete. Against the real sync.js:
@@ -1778,7 +1838,7 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
     const window = await bootWithSync(sync);
     const run = window.CloudVault.importAll(VAULT_JSON, { mode });
     if (refused) await expect(run).rejects.toThrow(refused); else await run;
-    expect(sync.calls.order).toEqual(refused ? [] : ['mark', 'drop', 'replace', 'evict', 'snapshot', 'evict']);
+    expect(sync.calls.order).toEqual(refused ? [] : ['replace', 'evict', 'snapshot', 'evict']);
   });
 
   // The same with the real sync.js: B's saved state holds the mailbox key, which
@@ -1794,7 +1854,7 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
       await b.sync.writeRecord(ctx, 'inboxkey', { recordId: 'inboxkey', clientTs: 1, deleted: false, key: 'k' });
       await b.sync.writeRecord(ctx, 'bp', { recordId: 'bp-1', clientTs: 1, deleted: false, systolic: 120, diastolic: 80 });
       expect(await b.sync.flushConfirmed(ctx)).toBe(true);
-      expect(await b.sync.forceSnapshot(ctx)).toBe('synced');
+      expect(await uploadStore(b.sync, ctx)).toBe('synced');
       server.snapshotGarbled = true;
       const a = await device(server, ctx);
       if (!opened) vi.stubGlobal('fetch', async () => { throw new TypeError('offline'); }); // the app starts offline
@@ -1934,11 +1994,10 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
       const KEYS = ['inboxkey', 'inboxkey-2'];
       it.each([
         ['replace', 'healMarkedStore', false, 'synced', KEYS],
-        ['replace', 'markForceSnapshotPending', false, 'synced', KEYS],
-        ['replace', 'replaceAllRecords', false, 'overtaken', ['bp-1', ...KEYS]], // the marker stood: the other device was first
+        ['replace', 'replaceAllRecords', false, 'synced', KEYS],
         ['replace', 'replaceAllRecords', false, 'synced', KEYS, true],
-        ['merge', 'markForceSnapshotPending', false, 'synced', ['bp-1', ...KEYS]],
-        ['merge', 'markForceSnapshotPending', true, /so nothing was merged/, ['bp-1', ...KEYS]],
+        ['merge', 'replaceAllRecords', false, 'synced', ['bp-1', ...KEYS]],
+        ['merge', 'replaceAllRecords', true, /so nothing was merged/, ['bp-1', ...KEYS]],
       ])('a %s loses nothing when another tab marks the store incomplete around %s (still unreadable: %s) → %s', async (mode, step, stays, outcome, left, before = false) => {
         let real;
         let hook = null;
@@ -1951,7 +2010,7 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
           await run();
           return healed;
         };
-        const stub = Object.fromEntries(['healMarkedStore', 'markForceSnapshotPending', 'replaceAllRecords'].map((n) => [n, wrapped(n)]));
+        const stub = Object.fromEntries(['healMarkedStore', 'replaceAllRecords'].map((n) => [n, wrapped(n)]));
         const m = await markedDevice({ stub });
         real = m.a.sync;
         const idb = indexedDB;
@@ -1959,7 +2018,7 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
         hook = async () => {
           m.b.use();
           await m.b.sync.writeRecord(m.ctx, 'inboxkey', { recordId: 'inboxkey-2', clientTs: 1, deleted: false, key: 'k2' });
-          expect(await m.b.sync.forceSnapshot(m.ctx)).toBe('synced');
+          expect(await uploadStore(m.b.sync, m.ctx)).toBe('synced');
           m.server.snapshotGarbled = true;
           await (await device(m.server, m.ctx, idb)).sync.pullOnOpen(m.ctx);
           m.server.snapshotGarbled = stays;
@@ -1982,23 +2041,6 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
         db.close();
       };
       const REFUSED = { importRejected: true, snapshotError: { status: 413, at: 1 } }; // its bump: the vault was full
-
-      it.each([
-        ['nothing', null],
-        ['an import an older version left', {}],
-        ['a refused import an older version left', REFUSED],
-      ])('a page that dies between marking and replacing, over %s, uploads nothing', async (_what, marker) => {
-        const m = await markedDevice();
-        m.a.use();
-        if (marker) await oldMarker(marker);
-        await m.a.sync.markForceSnapshotPending();
-        m.server.snapshotGarbled = false;
-        const again = await restart(m);
-        await again.sync.pullOnOpen(m.ctx);
-        const c = await device(m.server, m.ctx);
-        await c.sync.pullOnOpen(m.ctx);
-        expect(await c.ids(/^(inboxkey|bp-1)$/)).toEqual(['bp-1', 'inboxkey']);
-      });
 
       it.each([
         ['still waits', {}],
@@ -2111,8 +2153,6 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
       });
       await expect(window.CloudVault.importAll(json)).rejects.toThrow(/Corrupt backup/);
       expect(sync.calls.replaceAllRecords).toBe(0);
-      expect(sync.calls.markForceSnapshotPending).toBe(0);
-      expect(sync.calls.dropPendingForTypes).toHaveLength(0);
       expect(sync.calls.forceSnapshot).toBe(0);
     }
   });
@@ -2165,17 +2205,15 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
     expect(await register({}, {})).toBeUndefined();
   });
 
-  it('drops pending managed writes before the replace so they cannot survive the backup', async () => {
-    // Replace-only: a not-yet-flushed managed write (create/update/delete) must
-    // be discarded before replaceAllRecords, or its pending overlay resurrects
-    // it over the imported backup and later flushes over it.
-    const sync = syncModule({ isBootstrapped: async () => true });
+  it('takes pending managed writes out of the queue inside the replace, and no others', async () => {
+    // One not flushed yet would be laid over the imported backup and later
+    // flush over it. In the replace itself: one that replaces nothing keeps it.
+    const row = (recordType, recordId) => ({ recordType, recordId, clientTs: 1, deleted: false });
+    const sync = syncModule({ isBootstrapped: async () => true, readAllRawRecords: async () => [row('note', 'n-1'), row('nk', 'nk'), row('bp', 'bp-1')] });
     const window = await bootWithSync(sync);
     await window.CloudVault.importAll(VAULT_JSON);
-    expect(sync.calls.dropPendingForTypes).toHaveLength(1);
-    expect(sync.calls.dropPendingForTypes[0]).toBe(MANAGED);
-    // Drop must run before the replace, else the overlay re-adds the stale rows.
-    expect(sync.calls.order).toEqual(['mark', 'drop', 'replace', 'evict', 'snapshot', 'evict']);
+    expect(sync.calls.computed.dropPendingIds).toEqual(new Set(['n-1', 'bp-1']));
+    expect(sync.calls.order).toEqual(['replace', 'evict', 'snapshot', 'evict']);
   });
 
   // bd med-sjsa: a row cached before the import (Today's Sleep tile read an
@@ -2296,8 +2334,7 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
     await window.CloudVault.importAll(VAULT_JSON, { mode: 'merge' });
     expect(sync.calls.replaced).toEqual([...MINE, THEIRS[2]]);
     expect(sync.calls.computed.dropPendingIds).toEqual(new Set());
-    expect(sync.calls.dropPendingForTypes).toHaveLength(0);
-    expect(sync.calls.order).toEqual(['mark', 'replace', 'evict', 'snapshot', 'evict']);
+    expect(sync.calls.order).toEqual(['replace', 'evict', 'snapshot', 'evict']);
   });
 
   // bd med-1kro: mergeRecords needs the merge instant and this device's zone.
@@ -2386,8 +2423,7 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
     await window.CloudVault.importAll(VAULT_JSON, { mode: 'merge' });
     // Dropped inside the replace's records lock, not by a separate call.
     expect(sync.calls.computed.dropPendingIds).toEqual(new Set(['weight-1']));
-    expect(sync.calls.dropPendingForTypes).toHaveLength(0);
-    expect(sync.calls.order).toEqual(['mark', 'replace', 'evict', 'snapshot', 'evict']);
+    expect(sync.calls.order).toEqual(['replace', 'evict', 'snapshot', 'evict']);
     expect(sync.calls.replaced.find((r) => r.recordId === 'weight-1').weight_trend).toBe(98);
   });
 });
