@@ -1869,6 +1869,10 @@ Settings → Erase: that also deletes what was set aside, perhaps the person's o
 sheet offers no erase. Way out: back to the app without an account, Settings → Erase.
 **"Join and erase", Try again after more than 10 minutes** can say it is done with the old records still
 there (bd med-4kmt.25).
+**An unfinished erase is forgotten at a restart:** nothing then tells the person that files are left. Erasing again
+deletes them, and with them what was entered since.
+**A phone that locks exactly at `local.reset`** keeps the attest key when the app is closed before the next try. It names
+a server record that no longer exists.
 **Not back below this version:** an older build doesn't know these folders, so its erase answers
 that all is deleted and leaves them. A database whose state was still
 `none` (LocalState) opens as a new install without a word, as before. With no room at all the
