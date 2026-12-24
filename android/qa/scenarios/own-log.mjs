@@ -62,9 +62,11 @@ export default async function ownLog(ctx) {
       try { await part(); break; } catch (e) {
         ctx.log('own-log part failed:', e?.stack || e);
         // Play services died and Android killed the app with it (run.mjs, `retry`): the part runs once more.
-        // Only with that line in the log; any other failure counts at once.
-        const killed = await ctx.shell(`logcat -d -b all -T '${from}' | grep 'Killing.*${ctx.pkg}.*depends on provider com.google.android.gms'; true`);
-        if (attempt > 1 || !killed) { failed.push(e); break; }
+        // Only when that is the last thing that happened to the app's process and the error is its lost page.
+        // A failed check or a crash counts at once, also after such a kill.
+        const last = await ctx.shell(`logcat -d -b all -T '${from}' | grep -E '(Start proc|Killing) [0-9]+:${ctx.pkg}/|Process ${ctx.pkg} .*has died' | tail -1`);
+        const killed = /Killing .*depends on provider com\.google\.android\.gms/.test(last) && last;
+        if (attempt > 1 || !killed || !(await ctx.pageLost(e, 'own-log part', 'run again'))) { failed.push(e); break; }
         ctx.log('own-log part runs again:', killed);
         (ctx.results.ownLogRetried ||= []).push(killed);
       }
