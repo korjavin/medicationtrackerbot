@@ -176,6 +176,10 @@ export default async function widgetTake(ctx) {
       const got = r.candecor = await state(page, 'Candecor');
       expect(got.taken.length === 1 && Math.abs(got.taken[0] - r.pressedAt) <= 10, `taken ${JSON.stringify(got)}, pressed ${r.pressedAt}`);
       expect(got.stock === START_STOCK - 1, `stock ${got.stock}`);
+      await closeApp();
+      page = await open();
+      r.candecorRestarted = await state(page, 'Candecor');
+      expect(JSON.stringify(r.candecorRestarted) === JSON.stringify(got), `after a restart ${JSON.stringify(r.candecorRestarted)}`);
     });
 
     await ctx.step('4. taken in the app, then tapped on a widget with an older list: one dose', async () => {
