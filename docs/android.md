@@ -448,7 +448,25 @@ section, url}`, the last one the "Open the app to keep reminders running" notice
   posts every row now due and arms the next. Doze rate-limits allow-while-idle
   alarms per app, so same-time reminders share one wake and a late wake still
   posts what it missed (rows missed by over an hour, e.g. while the phone was
-  off, are dropped). Without notifications it stores the rows and arms
+  off, are dropped). A new list keeps a stored row that came due at most 5
+  minutes ago, has not rung and whose tag the page still names, in `openTags` or
+  among its items (bd med-9chj): Android fires an alarm set again some 5 s later
+  at the earliest, or once a starting app's main thread is free, and a list in
+  between used to drop the dose. Limits: a full
+  phone that refused the "has rung" mark rings the dose again at each start
+  within those 5 minutes; tracker reminders are not in `openTags`; a dose snoozed, or a
+  workout moved to later the same day, in those seconds still rings for its old time;
+  a dose taken within about 2 s before the late ring rings briefly and clears itself
+  (med-ldz3); a page that gets no `shell.ops` answer in time sends no `openTags`, and
+  the due dose is dropped (med-409x); after the clock is set back, reminders stay silent
+  until the time of the last ring is reached again (med-wxc5). A list that names a dose only
+  as a passed item was built before its time: a reminder that has rung by then stays in the
+  shade (bd med-yrpo). So a dose taken in the app while such a list waits keeps its reminder
+  until the list built after the take arrives, however long the busy app holds it; if the app
+  dies before that, until the next start. A slot with two doses, one taken, rings late with both names; a dose
+  taken on another device and not pulled yet rings; a row the phone never stored (dose
+  created seconds before its time) has no first ring; switching to Telegram only in
+  those seconds still rings once here. Without notifications it stores the rows and arms
   nothing; without *Alarms & reminders* the alarm is inexact (see Direct
   Boot below) and `schedule` still answers 0. Granting either later re-arms,
   as do a reboot and an app update (alarms survive neither). Notifications post on the high-importance
@@ -1328,6 +1346,23 @@ The reminder stays and nothing is stored, also after the process ended; with roo
 the same press counts once (Take: one dose, stock down by one, also one open later;
 Snooze: one alarm, 30 min after the second press).
 
+**`reminder-due-start`** (bd med-9chj; dispatch alone): a real medication falls
+due while the app starts. A start sends up to three lists; each sets the alarm
+again, which Android then fires about 5 s later at the earliest, and an alarm also
+waits while the starting app keeps its main thread busy. So a list can come after
+the dose's time and before its alarm. The closed app is opened some seconds before
+the time, with repeats on and off: the reminder rings once; so does the
+repeat, reached by setting the clock forward, and a dose due during an
+`app.restart`. A dose taken just before its time, or after it and before the
+ring and before `app.restart`, stays quiet; one snoozed then comes back at the end of
+the snooze. A reminder that has rung stays in the shade when a list built before its
+time comes after the ring (bd med-yrpo), and leaves it when the dose is taken in the
+app, also while such a list waits (`left`: seconds from the take). For these, and once
+for a list before the ring, the script holds the open page's list back and hands it over
+at a fixed time, so a slow emulator meets them too. Each try is one line of events from the shell's log in clock order, and
+`ORDERS` in the script says which order a case needs; a try in another order is made
+again (`results.reminderDueStart.tries`).
+
 **`reminder-restricted`** (bd med-nt9p.78; dispatch alone, it opens the run's
 invite without claiming it): `notifications.restriction` follows the app's
 battery use (set through its app op) in local mode and on an account page; a
@@ -1629,6 +1664,7 @@ and `<device-transfer>`) and the same list in
 | In the backup set | Why |
 |---|---|
 | `app_webview/Default/IndexedDB/https_appassets.androidplatform.net_0.indexeddb.leveldb` (+ `.blob`) | the local-mode records (dir names from the spike's `run-as` listing) |
+| `app_webview/Default/IndexedDB/https_appassets.androidplatform.net_0` | the same records where a newer WebView keeps them in SQLite ([below](#a-database-in-sqlite-bd-med-78aw)) |
 | `shared_prefs/wg_trial.xml` | the Android trial pass + counter (bd med-nt9p.32.8.4): Keystore keys never restore, so a reinstall rejoins its trial bucket only through this file |
 
 Everything else is **out**: every account origin's WebView data (decrypted
@@ -1671,6 +1707,58 @@ gh workflow run android-qa.yml --ref <branch> -f scenario=local-backup
 |---|---|
 | Emulator API 34 (run `39245263862`) | PASS, cloud backup and D2D: set = `_manifest` + the local origin's leveldb only (~24 KB); restored dir = that dir + empty standard dirs; local marker back |
 | Owner phone (D2D or Google One restore) | not run — the owner decided to skip it (2026-12) |
+
+### A database in SQLite (bd med-78aw)
+
+Chromium has a trial (`IdbSqliteOnDiskRollout`, off by default, can be switched on
+remotely) that keeps **new** IndexedDB stores in SQLite, in the folder without a
+suffix; an existing LevelDB store stays LevelDB unless a stage of the trial moves
+it. Without that folder in the rules such a phone's records were in no backup.
+The log cut, set-aside and repair below only know LevelDB.
+
+What a WebView does with a restored SQLite folder and no LevelDB one (read in
+Chromium's `bucket_context.cc` at each milestone's branch; 113 and 161 also seen on the emulator):
+
+| WebView | Trial off | Trial on |
+|---|---|---|
+| up to 146 | not read, the app starts empty (140 to 146 have a switch, off by default, that would use SQLite) | – (no trial yet) |
+| 147 to 158 | not read, the app starts empty, and the folder is **deleted** at that start | the same in the stages `UseLevelDbOnly` and `UseLevelDbAsControl`, else read |
+| 159 and later | read | read; not in the stages `UseLevelDbOnly` and `UseLevelDbAsControl`, which delete it |
+
+If both folders are there (147 and later), LevelDB is used and the SQLite one
+deleted; in the stage `UseSqliteOnly` it is the other way round, for an existing
+LevelDB store without a backup too.
+
+**Accepted limit for 1.0:** on an old WebView the app starts empty after the
+move, and a later WebView update deletes those records on that phone.
+(On 147 to 158 without the trial the first start deletes them, see the table.)
+Until then the unread folder counts towards the 25 MB too. SQLite's `-wal` file
+can grow to about 40 MB before Chromium shortens it, so after a very large import
+the cloud backup may be skipped for a while.
+
+**Erase and "Join and erase"** delete the SQLite folder on a WebView older than
+140, where nothing can open it (`LogCut.eraseAside`); if that fails, the erase did
+not finish. "Start new" keeps it. **Limit:** from 140 on the shell can't tell
+whether it is the open database, and leaves it alone. On 140 to 146 an unread
+folder therefore stays after an Erase that says it is done. Updating Android System
+WebView (to 147 or later, in every stage but `UseSqliteOnly`) or uninstalling the app
+removes those records too; after uninstalling,
+Google's backup copy can bring them back on a reinstall until a later backup
+replaces it, as for LevelDB. From 147 on the WebView deletes the unread folder
+itself; in the stage `UseSqliteOnly` that is the LevelDB one.
+
+**Diagnostics:** every process start (before the first unlock: the first WebView) says which folders hold a database, by
+file names only: `shell engine <leveldb|sqlite|both|none> webview=<version>`
+(the latest line of each kind is kept). `both`, or `sqlite` on a WebView before
+159, means records that this WebView may not read. No path, no content.
+
+**Emulator proof:** QA scenario `sqlite-backup` with WebView 161 from a Chromium
+snapshot; `local-backup` runs with it too (its test config has the trial on).
+
+```bash
+gh workflow run android-qa.yml --ref <branch> -f scenario=sqlite-backup -f webview_snapshot=true
+gh workflow run android-qa.yml --ref <branch> -f scenario=local-backup -f webview_snapshot=true
+```
 
 ## The cut of the database log (bd med-4kmt.13)
 
@@ -1769,7 +1857,8 @@ Limits:
   too, and without the cut everything is gone one start later. The same holds for
   the MANIFEST: a short entry behind a half one goes with it, as in the engine.
 - **A new start while Android 15 backs the app up** (C6; by reading, the damage
-  reproduced on a computer only). The backup runs inside the app's process and
+  reproduced on a computer only; for SQLite not reproduced: a backup between two
+  steps of its own could copy the `-wal` and the database file from different moments). The backup runs inside the app's process and
   opens and closes `LOCK`, which releases the engine's lock. A new start at that
   very moment doesn't see that the old process still has the database open, and may
   cut a file it is writing. Two outcomes. The cut hits the MANIFEST: the database is
@@ -1939,10 +2028,7 @@ opened it again; Android 15, WebView 124). So the page opens nothing, calls
   before Android told the app of the start or while its first alarm was still inexact,
   doesn't ring if the app is opened first and restarts. Today shows the dose. Take on a
   reminder shown twice records one dose.
-  **On any phone (bd med-9chj):** Android runs the alarm set again about 5 s later at the earliest. The page that
-  starts meanwhile sends its own list, which drops a reminder that is due and has not rung yet. That
-  ring is then lost; the dose rings again with its next repeat (60 minutes, 30 for a strict one), or,
-  with repeats off, only Today shows it.
+  A reminder that is due and has not rung when the started page sends its list stays in it (bd med-9chj, Schedule above).
 - **The old process still has the database open** (`in-use`): the cut is tried again for
   about a second, only in a process a restart started and before its first WebView, on every WebView
   version: an engine opened over an unchecked log could delete a damaged database. If

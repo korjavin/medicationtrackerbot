@@ -258,6 +258,11 @@ class Notifications(private val activity: Activity, private val diag: (String) -
         private const val SLACK = 5L
         /** Rows missed by more than this (the phone was off) are dropped, not posted late. */
         private const val STALE = 3600L
+        /**
+         * How far back [schedule] trusts [POSTED] when it says a due row has not rung: a full phone may have
+         * refused the mark, and the row then rings again at each start within this time. Slow starts fit in.
+         */
+        private const val CARRY = 300L
         /** [armAfterRestart]'s look back. */
         private const val LOST = 60L
         /** Until then after a boot nothing may have armed the rows that came due meanwhile. */
@@ -354,14 +359,29 @@ class Notifications(private val activity: Activity, private val diag: (String) -
                 if (keep.length() >= CAP) break
                 row(items.optJSONObject(i) ?: continue, now)?.let { keep.put(it) }
             }
+            val s = store(c)
+            // Android fires an alarm set again some 5 s later at the earliest: a list that comes in between must
+            // not drop a dose that is due, has not rung and is still open (bd med-9chj). The page may have built
+            // it before the dose was due: its tag is then among the items, not in openTags.
+            // Beyond [CAP] these are at most the rows of the last [CARRY] seconds: storage only, there is one alarm.
+            val carried = if (openTags == null || s.getString(HOST, null) != host) emptyList() else {
+                val live = tags(openTags) + objects(items).mapNotNull { tag(it.opt("tag")) }
+                val from = maxOf(s.getLong(POSTED, 0) + 1, now - CARRY)
+                objects(rows(c)).filter { it.optLong("fireAtUnix") in from..now && it.optString("tag") in live }
+            }
+            carried.forEach { keep.put(it) }
+            // Counts only: tells a page's list from the other callers of [arm].
+            Log.i("Notifications", "schedule items=${items.length()} openTags=${openTags?.length() ?: "none"} carried=${carried.size}")
             // Every press the page has not acked yet edits the new list too, or a schedule built before
             // the press would bring the taken / snoozed rows back. A snooze adds its row only for a
             // tag the page still has (read before the edits): a dose logged since must not ring again.
             val open = openTags?.let { tags(it) + rowTags(keep) }
-            val rows = queued(store(c), host).fold(keep) { list, a -> edit(list, a, open) }
-            store(c).edit().putString(HOST, host).putString(ROWS, rows.toString()).commit()
+            val rows = queued(s, host).fold(keep) { list, a -> edit(list, a, open) }
+            s.edit().putString(HOST, host).putString(ROWS, rows.toString()).commit()
             if (openTags != null) {
-                val live = tags(openTags) + rowTags(rows)
+                // A list built before a dose's time that arrives after its ring names it only as a past item (bd med-yrpo).
+                val past = objects(items).filter { it.optLong("fireAtUnix") <= now }.mapNotNull { tag(it.opt("tag")) }
+                val live = tags(openTags) + rowTags(rows) + past
                 val nm = manager(c)
                 stale(nm.activeNotifications.map { it.tag }, live).forEach { nm.cancel(it, 0) }
             }

@@ -704,6 +704,21 @@ describe('computeReminderRepeats — device repeat rows', () => {
         expect(done.openTags).not.toContain(`s:${SLOT / 1000}`);
     });
 
+    // The Android shell keeps a due reminder that has not rung only for a tag named here or in a row (bd med-9chj).
+    it('a deleted medication or a dose moved to another time leaves the old slot in neither openTags nor a row', () => {
+        const now = SLOT + 2000;
+        const tag = `s:${SLOT / 1000}`;
+        const names = (medications) => {
+            const input = { medications, intakes: [], timeZone: 'UTC', now };
+            const res = computeReminderRepeats(input);
+            return [...res.openTags, ...res.repeats.map((r) => r.tag), ...computeReminderHorizon(input).map((e) => e.callback)];
+        };
+        const [one] = MEDS;
+        expect(names([one])).toContain(tag);
+        expect(names([{ ...one, deleted: true }])).not.toContain(tag);
+        expect(names([{ ...one, schedule: JSON.stringify({ type: 'daily', times: ['09:00'] }) }])).not.toContain(tag);
+    });
+
     it('past slot + 4 h a still-due slot has no rows but keeps its tag open', () => {
         const res = run(DAY + 13 * H);
         expect(medRows(res).filter((r) => r.slotUnix === SLOT / 1000)).toEqual([]);

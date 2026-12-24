@@ -6,6 +6,7 @@ import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.content.pm.PackageInfo
 import android.net.Uri
 import android.os.Process
 import android.os.SystemClock
@@ -29,6 +30,7 @@ import org.robolectric.shadows.ShadowAlarmManager
 import org.robolectric.shadows.ShadowProcess
 import org.robolectric.shadows.ShadowSystemClock
 import org.robolectric.shadows.ShadowToast
+import org.robolectric.shadows.ShadowWebView
 import java.io.File
 import java.time.Duration
 
@@ -443,6 +445,28 @@ class AppRestartTest {
             setAside()
             assertTrue(bridge(activity(), "local.reset", args)!!.getBoolean("result"))
             assertFalse("$args", f.exists() || end.exists())
+        }
+    }
+
+    /** bd med-78aw: the same for a restored SQLite folder the WebView (113) can't open; one that can't be deleted is no erase. */
+    @Test
+    fun aResetDeletesAnUnreadSqliteFolderUnlessToldToKeepItAndSaysWhenItCanNot() {
+        ShadowWebView.setCurrentWebViewPackage(PackageInfo().apply { packageName = "w"; versionName = "113.0.5672.136" })
+        val sqlite = File(c.dataDir, LogCut.SQLITE_DIR).apply { mkdirs() }
+        val db = File(sqlite, "A".repeat(52)).apply { writeText("s") }
+        try {
+            assertTrue(bridge(activity(), "local.reset", JSONObject().put("keep", true))!!.getBoolean("result"))
+            assertTrue("Start new keeps it", db.exists())
+            assertTrue(sqlite.setWritable(false))
+            assertEquals("write failed", bridge(activity(), "local.reset")!!.getString("error"))
+            assertTrue(db.exists())
+            sqlite.setWritable(true)
+            assertTrue(bridge(activity(), "local.reset")!!.getBoolean("result"))
+            assertFalse(sqlite.exists())
+        } finally {
+            sqlite.setWritable(true)
+            sqlite.deleteRecursively()
+            ShadowWebView.setCurrentWebViewPackage(null)
         }
     }
 
