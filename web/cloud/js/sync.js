@@ -299,7 +299,7 @@ async function readMeta() {
   return withDb(async (db) => {
     const tx = db.transaction('sync_meta', 'readonly');
     const store = tx.objectStore('sync_meta');
-    const [localLastSeq, lastSnapshotSeq, lastSyncedAt, integrityErrors, forceSnapshotPending, snapshotError, snapshotErrorSeq, writeError, clockSkewMs, writeErrorStreak, syncWedged, lastSnapshotAt, importBumpSeq, importRejected] = await Promise.all([
+    const [localLastSeq, lastSnapshotSeq, lastSyncedAt, integrityErrors, forceSnapshotPending, snapshotError, snapshotErrorSeq, writeError, clockSkewMs, writeErrorStreak, syncWedged, lastSnapshotAt, importBumpSeq, importRejected, importGen] = await Promise.all([
       reqToPromise(store.get('localLastSeq')),
       reqToPromise(store.get('lastSnapshotSeq')),
       reqToPromise(store.get('lastSyncedAt')),
@@ -314,6 +314,7 @@ async function readMeta() {
       reqToPromise(store.get('lastSnapshotAt')),
       reqToPromise(store.get('importBumpSeq')),
       reqToPromise(store.get('importRejected')),
+      reqToPromise(store.get(IMPORT_GEN_KEY)),
     ]);
     // A 426 error/streak/wedge in the shared sync_meta was written by a pre-v2
     // bundle's tab (this build never counts a 426: markUpdateRequired), which
@@ -328,6 +329,7 @@ async function readMeta() {
       lastSyncedAt: lastSyncedAt ?? null,
       integrityErrors: integrityErrors ?? 0,
       forceSnapshotPending: forceSnapshotPending ?? false,
+      importGen,
       snapshotError: snapshotError ?? null,
       writeError: gateWedge ? null : (writeError ?? null),
       clockSkewMs: clockSkewMs ?? 0,
@@ -1241,11 +1243,10 @@ const importRefused = (meta) => meta.importRejected || (!!meta.snapshotError && 
 // which replaces by intent.
 // `epoch`: the syncEpoch the caller started under (bd med-7jgk); a moved epoch
 // lands nothing and returns null.
-async function bootstrap(ctx, { reduceAcked = true, epoch } = {}) {
+// `seen`: the readMeta the caller decided on. An import that landed since then,
+// up to the replace below, wins the same way (bd med-w614).
+async function bootstrap(ctx, { reduceAcked = true, epoch, seen } = {}) {
   epoch ??= await captureEpoch();
-  // An import that lands while the snapshot downloads wins (bd med-w614). Read
-  // before the marker below, so one landing in between shows up in either.
-  epoch = { ...epoch, importGen: await withStore('sync_meta', 'readonly', (store) => reqToPromise(store.get(IMPORT_GEN_KEY))) };
   // A stranded full-vault import (forceSnapshotPending) means the LOCAL store is
   // authoritative and has not been pushed yet. Replacing it with the server's
   // stale snapshot would destroy the import. pullOnOpen also guards this, but
@@ -1254,6 +1255,7 @@ async function bootstrap(ctx, { reduceAcked = true, epoch } = {}) {
   // calls replaceAllRecords.
   const meta = await readMeta();
   if (meta.forceSnapshotPending) return null;
+  epoch = { ...epoch, importGen: (seen ?? meta).importGen };
   await getKData(ctx); // no keys: fail before the fetch
   let snapRes;
   try {
@@ -2062,18 +2064,18 @@ export async function pullOnOpen(ctx, { retryForcedSnapshot = true } = {}) {
   // pull run while the import is still stranded on this device.
   if ((await readMeta()).forceSnapshotPending) {
     if (retryForcedSnapshot) await tryForceSnapshot(ctx);
-    if ((await readMeta()).forceSnapshotPending) return;
   }
+  const before = await readMeta();
+  if (before.forceSnapshotPending) return;
   // A store marked incomplete (see bootstrap) loads the saved state again, once
   // per page load: replaced, not merged, because a row that is only here may be
   // one a peer's import removed. The pull below brings back what is above it.
   // Not over an import the server refused: this store is its only copy.
-  const before = await readMeta();
   const heal = !healTried && before.integrityErrors > 0 && !importRefused(before)
     && (retryForcedSnapshot || Date.now() >= bootstrapRetryAt); // a wake waits out the backoff
   if (heal) {
     healTried = true;
-    const landed = await bootstrap(ctx).catch(() => undefined); // the download broke off
+    const landed = await bootstrap(ctx, { seen: before }).catch(() => undefined); // the download broke off
     if (landed === null) return; // an import landed meanwhile: push that first
     if (landed) resetBootstrapBackoff();
     else if (landed === undefined || offline || authExpired) { // nothing was downloaded
@@ -2099,7 +2101,7 @@ export async function healMarkedStore(ctx) {
   if (meta.forceSnapshotPending || importRefused(meta)) return rowsOnlyInSnapshot(ctx);
   healTried = true;
   const before = tailPulls;
-  if (!(await bootstrap(ctx).catch(() => false))) return false; // a download that broke off too
+  if (!(await bootstrap(ctx, { seen: meta }).catch(() => false))) return false; // a download that broke off too
   await pullTail(ctx);
   if (tailPulls !== before) return true;
   // Refused with the store reloaded: repaint, the next pull brings the tail.

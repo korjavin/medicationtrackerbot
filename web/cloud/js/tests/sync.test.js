@@ -5609,9 +5609,9 @@ describe('ordinary compaction claims only what this device holds', () => {
     return {
       server,
       ctx,
-      saveOnB: async () => {
+      saveOnB: async (id = 'bp-2') => {
         b.use();
-        await b.sync.writeRecord(ctx, 'bp', bp('bp-2'));
+        await b.sync.writeRecord(ctx, 'bp', bp(id));
         expect(await b.sync.flushConfirmed(ctx)).toBe(true);
       },
       // What B and a new device hold once A has compacted.
@@ -5947,7 +5947,10 @@ describe('ordinary compaction claims only what this device holds', () => {
     ['answers 503', () => new Response('', { status: 503 })],
     ['breaks off', () => new Response('{"snapshot_seq":')],
   ])('only the saved state %s: pull and push go on, wakes do not ask for it each time, it still heals', async (_what, answer) => {
-    const { server, ctx } = await markedDevice();
+    const { server, ctx, saveOnB } = await markedDevice();
+    const mine = indexedDB;
+    await saveOnB('bp-4');
+    vi.stubGlobal('indexedDB', mine);
     const again = await reopen(server, ctx);
     let down = true;
     let asked = 0;
@@ -5959,6 +5962,7 @@ describe('ordinary compaction claims only what this device holds', () => {
     await again.sync.writeRecord(ctx, 'bp', bp('bp-3'), undefined, { flush: false });
     await again.sync.pullOnOpen(ctx);
     expect(await again.sync.getSyncStatus(ctx)).toMatchObject({ pendingCount: 0, offline: false, integrityErrors: 1 });
+    expect(await again.ids(/^bp-/)).toEqual(['bp-2', 'bp-3', 'bp-4']);
     for (let i = 0; i < 20; i += 1) await again.sync.pullOnOpen(ctx, { retryForcedSnapshot: false });
     expect(asked).toBe(1);
     down = false;
@@ -5966,7 +5970,7 @@ describe('ordinary compaction claims only what this device holds', () => {
     const later = Date.now() + 3600_000;
     vi.spyOn(Date, 'now').mockImplementation(() => later);
     await again.sync.pullOnOpen(ctx, { retryForcedSnapshot: false });
-    expect(await again.ids(/^bp-/)).toEqual(['bp-1', 'bp-2', 'bp-3']);
+    expect(await again.ids(/^bp-/)).toEqual(['bp-1', 'bp-2', 'bp-3', 'bp-4']);
   }, 30000);
 
   it('Reset sync clears the mark', async () => {

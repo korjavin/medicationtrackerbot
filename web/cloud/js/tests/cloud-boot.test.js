@@ -1738,7 +1738,7 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
 
       async function refused() {
         const m = await markedDevice();
-        m.server.snapshotStatus = 413;
+        m.server.snapshotStatus = 400; // too large: PostSnapshot, internal/cloudserver/sync.go
         expect((await m.importAll({}, BACKUP)).upload).toBe('rejected');
         expect(await texts(m.a, m.ctx)).toEqual(['only here']);
         m.server.snapshotGarbled = false; // a reload would succeed now
@@ -1797,6 +1797,30 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
         expect(await c.ids(/^(inboxkey|bp-1)$/)).toEqual(['inboxkey']);
       });
 
+      it('made in one tab while another starts, whichever status read it lands after: stays', async () => {
+        const get = IDBObjectStore.prototype.get;
+        for (let nth = 1; nth <= 6; nth += 1) {
+          const m = await markedDevice();
+          const again = await restart(m);
+          m.server.snapshotGarbled = false;
+          let reads = 0;
+          IDBObjectStore.prototype.get = function patched(key) {
+            const req = get.call(this, key);
+            if (key === 'importRejected' && ++reads === nth) { // readMeta's last key
+              const tx = this.transaction.db.transaction(['records', 'sync_meta'], 'readwrite'); // queued right behind that read
+              tx.objectStore('records').clear();
+              tx.objectStore('records').put({ recordId: 'note-1', recordType: 'note', clientTs: 1, deleted: false, content: 'only here' });
+              tx.objectStore('sync_meta').put('another-import', 'importGen');
+              tx.objectStore('sync_meta').put(true, 'importRejected');
+            }
+            return req;
+          };
+          try { await again.sync.pullOnOpen(m.ctx); } finally { IDBObjectStore.prototype.get = get; }
+          expect(reads).toBeGreaterThanOrEqual(nth);
+          expect(await texts(again, m.ctx), `after read ${nth}`).toEqual(['only here']);
+        }
+      });
+
       it('made in one tab while another is reloading the store: stays', async () => {
         const m = await markedDevice();
         const again = await restart(m);
@@ -1812,7 +1836,7 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
         const reload = again.sync.pullOnOpen(m.ctx);
         await asked;
         m.server.snapshotGarbled = true;
-        m.server.snapshotStatus = 413;
+        m.server.snapshotStatus = 400;
         expect((await m.importAll({}, BACKUP)).upload).toBe('rejected');
         m.server.requests.length = 0;
         release();
