@@ -7,7 +7,7 @@
 import { makeLab } from '../db-loss-lib.mjs';
 import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { batches, countFiles, folder, gate, living, refusedShape, takenOut } from '../leveldb-entries.mjs';
+import { batches, countFiles, folder, gate, living, refusedShape, takenOut, takenOutOfTable } from '../leveldb-entries.mjs';
 import { join } from 'node:path';
 import { decide, parseLog } from '../leveldb-log.mjs';
 export const retry = false;
@@ -596,8 +596,8 @@ export async function run(ctx, part, product = false) {
       if (part === 'nopage' && end.ns) { // the same try counted twice: which saves does only one of the two know?
         const x = await fromFiles(join(ctx.out, 'files', `${level}-${i}`), done); const inApp = new Set(end.ns);
         row.compared = { confirmed: done.length, app: inApp.size, files: x.found.size, onlyApp: [...inApp].filter((k) => !x.found.has(k)), onlyFiles: [...x.found.keys()].filter((k) => !inApp.has(k)), recordsOnlyApp: end.ids.filter((id) => !x.ids.has(id)), ...short(x) }; delete end.ids;
-        const logs = folder(Object.fromEntries(Object.entries(living(x.files)).filter(([f]) => /\.log$/.test(f)))).found; const one = done.findLast((k) => logs.has(k));
-        if (one === undefined) row.takenOut = { gate: 'not done: no confirmed save in a log' }; else { const y = countFiles(takenOut(x.files, one), done, base); row.takenOut = { one, gate: y.gate, absent: y.absent, seedAbsent: y.seedAbsent, others: [...x.found.keys()].filter((k) => k !== one && !y.found.has(k)).length, records: [...x.ids].filter((id) => !y.ids.has(id)).length }; }
+        const logs = folder(Object.fromEntries(Object.entries(living(x.files)).filter(([f]) => /\.log$/.test(f)))).found; const inLog = done.findLast((k) => logs.has(k)); const one = inLog ?? done.findLast((k) => x.found.has(k));
+        if (one === undefined) row.takenOut = { gate: 'not done: no confirmed save in the files' }; else { const y = countFiles((inLog === undefined ? takenOutOfTable : takenOut)(x.files, one), done, base); row.takenOut = { one, from: inLog === undefined ? 'table' : 'log', gate: y.gate, absent: y.absent, seedAbsent: y.seedAbsent, others: [...x.found.keys()].filter((k) => k !== one && !y.found.has(k)).length, records: [...x.ids].filter((id) => !y.ids.has(id)).length }; }
         const v = row.compared; const same = v.gate === 'passed' && v.confirmed > 0 && !v.onlyApp.length && !v.onlyFiles.length && !v.recordsOnlyApp.length; const red = /^FAILED/.test(row.takenOut.gate) && row.takenOut.others === 0 && row.takenOut.records === 1 && row.takenOut.absent.length === 1 && row.takenOut.absent[0] === one && !row.takenOut.seedAbsent.length;
         log('COUNTED TWICE', level, i, JSON.stringify({ same, red, compared: v, takenOut: row.takenOut }));
         if (same && red) row.proved = true; else if (!same || one !== undefined) { row.aside = { gate: 'FAILED: the count from the files is not the count of the app' }; lab.record(row); r.void = row.aside.gate; throw Object.assign(new Error(`${r.void}: ${JSON.stringify(row.takenOut)}`), { stopAll: true }); }
