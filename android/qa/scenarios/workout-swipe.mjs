@@ -706,7 +706,7 @@ async function swipes(ctx, r) {
         const finger = (i) => ({ x: width * (0.85 - (0.7 * i) / 16), y: mid, id: 0 });
         await points('touchStart', [finger(0)]);
         for (let i = 1; i <= 16; i++) await points(i === joins ? 'touchStart' : 'touchMove', i < joins ? [finger(i)] : [finger(i), other]);
-        await points('touchEnd', first ? [other] : []);
+        await points('touchEnd', first ? [finger(16)] : []); // touchEnd names the fingers that go up
         await sleep(1500);
         const s = await settled();
         if (first) await points('touchEnd', []);

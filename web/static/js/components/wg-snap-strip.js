@@ -10,7 +10,7 @@
 //       paused?(),            // true: leave it alone; call wait() when that ends
 //       patient?(),           // false: between two boxes, don't give the engine's own snap its time
 //       down?(e), up?(e),     // a finger came down on the strip; the last one went up
-//   }) → { place(box), wait(), reset(), held(), ended() }
+//   }) → { place(box), keep(box), wait(), reset(), held(), ended() }
 //   WGSnapStrip.nearest(strip) → the box most in view
 (function () {
     const QUIET_MS = 100; // no scroll event for this long = at rest (WebView 113 has no scrollend)
@@ -24,6 +24,7 @@
         let quiet = null;
         let late = 5; // quiet times left for the engine's own snap: after a second finger it never comes
         let tries = 3; // corrections left: the engine can override a position set while it still moves the page
+        let kept = null; // see keep()
         const wait = () => { clearTimeout(quiet); quiet = setTimeout(settle, QUIET_MS); };
         const place = (box) => { strip.scrollLeft = box.offsetLeft; wait(); };
         const off = () => !strip.clientWidth || !!(opts.paused && opts.paused());
@@ -32,6 +33,10 @@
         const settle = () => {
             clearTimeout(quiet);
             if (off()) return;
+            if (kept && !held.size) {
+                if (far(strip, kept) > 1 && tries-- > 0) { place(kept); return; }
+                kept = null;
+            }
             if (opts.now && opts.now()) { tries = 3; return; }
             const left = strip.scrollLeft;
             requestAnimationFrame(() => requestAnimationFrame(() => rest(left)));
@@ -70,6 +75,7 @@
             // A lift that never came is forgotten with the next touch.
             const down = Array.from(e.touches, (t) => t.identifier);
             held.forEach((id) => { if (!down.includes(id)) held.delete(id); });
+            if (!held.size) kept = null; // a new gesture
             for (const t of e.changedTouches) held.add(t.identifier);
             if (opts.down) opts.down(e);
             // On the element itself: content drawn anew takes it off the page, and its
@@ -83,7 +89,10 @@
         return {
             place,
             wait,
-            reset: () => { held.clear(); tries = 3; },
+            reset: () => { held.clear(); tries = 3; kept = null; },
+            // The box a button went to while a finger holds the page: at its lift the engine
+            // still snaps for that finger, back to where it was.
+            keep: (box) => { if (held.size) kept = box; },
             held: () => held.size > 0,
             // To wait for before a moving strip is hidden or replaced (null: nothing).
             // Chromium 141 keeps a snap that is cut short, and the next touch, even on

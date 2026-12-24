@@ -1451,6 +1451,37 @@ describe('Workout session takeover (med-xso6.21)', () => {
             expect(await after(1, 1.4, 'prev')).toEqual([0, 0, [0]]);
         });
 
+        // The engine still snaps for the finger that held the page, back to where it was
+        // (Chromium 124 and 141).
+        it('Next pressed while a finger holds the page counts, also when the engine snaps back at the lift', async () => {
+            const { window } = env;
+            await openSession(window, three());
+            vi.useFakeTimers();
+            const later = (ms) => vi.advanceTimersByTimeAsync(ms);
+            swipeTo(1);
+            touch('touchstart', 0, [0]);
+            dragTo(0.3);
+            foot('next').click();
+            await later(400);
+            touch('touchend', 0, []);
+            dragTo(0); // the engine's own snap
+            strip().dispatchEvent(new window.Event('scrollend'));
+            await later(400);
+            expect([window._sessionBox(), view().at, live()]).toEqual([1, 1, [1]]);
+
+            // A new finger ends that: its swipe goes where it goes.
+            touch('touchstart', 0, [0]);
+            dragTo(1.3);
+            foot('prev').click();
+            touch('touchend', 0, []);
+            touch('touchstart', 1, [1]);
+            dragTo(2);
+            touch('touchend', 1, []);
+            strip().dispatchEvent(new window.Event('scrollend'));
+            await later(400);
+            expect([window._sessionBox(), view().at, live()]).toEqual([2, 2, [2]]);
+        });
+
         // Chromium 141 keeps a snap that is cut short when the strip leaves the screen,
         // and the next touch goes there (bd med-5ot3). Only its own end clears it, which
         // a real engine shows (android/qa workout-swipe).

@@ -572,7 +572,9 @@ function _stepSessionBox(by) {
         ? Array.from(strip.children).indexOf(window.WGSnapStrip.nearest(strip)) : _sessionBox();
     if (!_canGoToSessionBox(at + by)) return;
     _goToSessionBox(at + by);
-    _placeSessionStrip(strip || _sessionStrip()); // it may be the current one: then nothing was drawn anew
+    const now = _sessionStrip();
+    _placeSessionStrip(now); // it may be the current one: then nothing was drawn anew
+    now._snap.keep(now.children[_sessionBox()]);
 }
 
 function _goToSessionBox(k) {
