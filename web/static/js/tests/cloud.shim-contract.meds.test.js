@@ -4036,8 +4036,15 @@ describe('testscenarios: meds release flows (editor → Today → Timeline)', ()
         const acts = [];
         window.apiCall = async (p, method, body, ...rest) => {
             if (p === '/api/doses/act') { acts.push(body); await held; }
+            if (p === '/api/today/start-here' && holdDrawing) { const wait = holdDrawing; holdDrawing = null; await wait; }
             return realApiCall(p, method, body, ...rest);
         };
+        // A drawing of Today begun with the dose still due; it ends last, after
+        // take, Undo and take again (bd med-4g8q).
+        let endOldDrawing;
+        let holdDrawing = new Promise((r) => { endOldDrawing = r; });
+        const oldDrawing = window.TodayLoader._todayRender(window.todayFoodKey(new Date(clock)));
+        await vi.waitFor(() => expect(holdDrawing).toBeNull());
         const toast = vi.spyOn(window, 'safeToast');
         take.click();
         await vi.waitFor(() => expect(acts).toHaveLength(1));
@@ -4074,6 +4081,13 @@ describe('testscenarios: meds release flows (editor → Today → Timeline)', ()
         // Take again for the rest of the flow.
         (await openToday(window))[0].querySelector('[data-action="take"]').click();
         await vi.waitFor(async () => expect((await env.records.list('intake')).filter((i) => i.status === 'TAKEN')).toHaveLength(1));
+        await materializationSettled();
+        await vi.waitFor(() => expect(nextUp(window)).toHaveLength(0));
+        endOldDrawing();
+        await oldDrawing;
+        expect(nextUp(window)).toHaveLength(0);
+        expect((await env.records.list('intake')).filter((i) => i.status === 'TAKEN')).toHaveLength(1);
+        expect(await stock()).toBe(9);
         await materializationSettled();
         expect(await stock()).toBe(9);
         window.apiCall = realApiCall;
