@@ -142,14 +142,6 @@ final class FlowQALockTests: XCTestCase {
         let row = app.webViews.switches["App lock"]
         /// "0" / "1", or nil while there is no row or a check still runs.
         func value() -> String? { row.exists && row.isEnabled ? "\(row.value ?? "")" : nil }
-        func wait(_ done: () -> Bool) -> Bool {
-            let end = Date().addingTimeInterval(60)
-            while Date() < end {
-                if done() { return true }
-                Thread.sleep(forTimeInterval: 0.5)
-            }
-            return done()
-        }
         func launch(_ flow: String, late: Bool, on: Bool) {
             app.terminate()
             app.launchArguments = ["-wgAccountHost", "", "-wgQAScene", "settings-home"] + (late ? ["-wgQALockLate", "YES"] : [])
@@ -233,6 +225,99 @@ final class FlowQALockTests: XCTestCase {
             shot(flow, "row-off")
             app.terminate()
         }
+    }
+
+    /// bd med-o7zq.50: a choice the phone can't keep (Debug-only
+    /// `-wgQALockUnstored`, the full phone) puts the row back and says so,
+    /// both ways; the app stopped right after "on" is locked; and a lock from
+    /// before LockStore's file (removed here) stays on over two starts.
+    /// Starts with the lock off and leaves it off.
+    func testLocalLockNotStored() throws {
+        continueAfterFailure = false
+        Biometry.enroll()
+        let app = XCUIApplication()
+        let locked = app.staticTexts["Med Tracker is locked"]
+        let row = app.webViews.switches["App lock"]
+        func value() -> String? { row.exists && row.isEnabled ? "\(row.value ?? "")" : nil }
+        func message(_ way: String) -> XCUIElement {
+            app.webViews.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "The app lock couldn't be turned \(way).")).firstMatch
+        }
+        func fileThere() throws -> Bool {
+            FileManager.default.fileExists(atPath: try XCTUnwrap(QA.appContainer()).appendingPathComponent(QA.lockFile).path)
+        }
+        func launch(_ flow: String, unstored: Bool = false, on: Bool) {
+            app.terminate()
+            app.launchArguments = ["-wgAccountHost", "", "-wgQAScene", "settings-home"] + (unstored ? ["-wgQALockUnstored", "YES"] : [])
+            app.launch()
+            if on {
+                require(flow, locked.waitForExistence(timeout: 60), "a start with the lock on showed no lock screen")
+                shot(flow, "lock-screen")
+                require(flow, matchUntil(app, timeout: 60) { !locked.exists }, "the launch prompt's match did not unlock")
+            }
+            require(flow, QA.readyNode(app).waitForExistence(timeout: 90), "settings-home never published #wg-qa-ready")
+            require(flow, wait { value() == (on ? "1" : "0") }, "the App lock row does not start \(on ? "on" : "off")")
+        }
+        /// Taps the row and answers the check; one the Simulator fails is the user's retry, as in opt-in.
+        func tapRow(_ flow: String, _ done: () -> Bool) {
+            for _ in 0..<3 {
+                if row.isEnabled { row.tap() }
+                Thread.sleep(forTimeInterval: 1.5)
+                if matchUntil(app, timeout: 60, done) { return }
+                cancelPrompt(app)
+                _ = matchUntil(app, timeout: 60) { done() || row.isEnabled }
+            }
+            require(flow, done(), "the App lock row's check never ended as expected")
+        }
+        func refused(_ flow: String, _ way: String, stays: String) {
+            tapRow(flow) { message(way).exists }
+            shot(flow, "message")
+            app.webViews.buttons["OK"].firstMatch.tap()
+            require(flow, wait { !message(way).exists && value() == stays }, "the App lock row did not go back to \(stays)")
+            shot(flow, "row-back")
+        }
+
+        XCTContext.runActivity(named: "on, not stored") { _ in
+            let flow = "lock-unstored-on"
+            launch(flow, unstored: true, on: false)
+            _ = Biometry.waitEnrolled(timeout: 60)
+            refused(flow, "on", stays: "0")
+            launch(flow, on: false) // the restart agrees with the row
+            XCTAssertFalse(locked.exists, "the lock is on after a refused switch-on")
+        }
+
+        try XCTContext.runActivity(named: "stopped right after on; the update") { _ in
+            let flow = "lock-update"
+            tapRow(flow) { value() == "1" }
+            launch(flow, on: true)
+            XCTAssertTrue(try fileThere(), "the lock is on without its file")
+            app.terminate()
+            try FileManager.default.removeItem(at: try XCTUnwrap(QA.appContainer()).appendingPathComponent(QA.lockFile))
+            launch(flow, on: true)
+            XCTAssertTrue(try fileThere(), "the first start did not add the file")
+        }
+
+        try XCTContext.runActivity(named: "off, not stored") { _ in
+            let flow = "lock-unstored-off"
+            launch(flow, unstored: true, on: true)
+            refused(flow, "off", stays: "1")
+            launch(flow, on: true) // the restart agrees with the row
+            tapRow(flow) { value() == "0" }
+            shot(flow, "row-off")
+            XCTAssertFalse(try fileThere(), "the lock is off but its file is there")
+            launch(flow, on: false)
+            XCTAssertFalse(locked.exists, "the lock screen showed with the lock off")
+            app.terminate()
+        }
+    }
+
+    /// Up to 60 s for `done`, without answering any check.
+    private func wait(_ done: () -> Bool) -> Bool {
+        let end = Date().addingTimeInterval(60)
+        while Date() < end {
+            if done() { return true }
+            Thread.sleep(forTimeInterval: 0.5)
+        }
+        return done()
     }
 
     /// Posts a Face ID match every 2 s until `done` (a match with no sheet up

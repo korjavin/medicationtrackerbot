@@ -167,6 +167,8 @@ final class VisualQATests: XCTestCase {
             if let i = args.firstIndex(of: key) { args.removeSubrange(i...i + 1) }
         }
         app.launchArguments = args + scene.args
+        // native-lock's launch keeps its lock in LockStore's file, which no argument pins off for the next scene.
+        if let lock = QA.appContainer()?.appendingPathComponent(QA.lockFile) { try? FileManager.default.removeItem(at: lock) }
         var failure: String?
         // A store shot gets a second launch: a slow runner can miss the reminder's
         // ~5 s banner, and a new load fires a new one.
