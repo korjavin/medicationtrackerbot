@@ -1201,7 +1201,7 @@ describe('cloud shim contract — intake state machine (web/domain/medintake.js)
             const clockOf = (d) => d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
             const settle = () => new Promise((r) => { setTimeout(r, 0); });
             const dialog = (window) => window.document.querySelector('mt-modal.mt-confirm-modal');
-            const openSheet = (planned, takenAt, dosage = '16 mg') => {
+            const openSheet = (planned, takenAt, dosage = '16 mg', intake = [slot(planned.getTime())]) => {
                 const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
                 const hhmm = `${String(planned.getHours()).padStart(2, '0')}:${String(planned.getMinutes()).padStart(2, '0')}`;
                 env = loadCloudShimFrontendEnv({
@@ -1209,7 +1209,7 @@ describe('cloud shim contract — intake state machine (web/domain/medintake.js)
                         medication: [seedMedication({
                             name: 'Candecor', dosage, schedule: JSON.stringify(daily(hhmm)), created_at: iso(NOW.getTime() - 30 * DAY_MS), clientTs: 1
                         })],
-                        intake: [slot(planned.getTime())]
+                        intake
                     },
                     now: () => NOW.getTime(),
                     timeZone: zone
@@ -1310,6 +1310,26 @@ describe('cloud shim contract — intake state machine (web/domain/medintake.js)
                 expect(q.modal.textContent).toContain(`Was this tomorrow’s ${clockOf(planned)} dose?`);
                 pick(q.modal, 'Cancel');
                 await q.done;
+            });
+
+            it('a dose after midnight logged in the evening is tomorrow’s: only a forecast until then, Yes stores it taken today', async () => {
+                const planned = localAt(1, 1);
+                const takenAt = localAt(0, 22, 30);
+                const window = openSheet(planned, takenAt, '16 mg', []);
+                expect(await intakes()).toEqual([]);
+                const { done, modal } = await ask(window);
+                const time = clockOf(planned);
+                expect(modal.textContent).toContain(`Was this tomorrow’s ${time} dose?`);
+                expect(modal.textContent).toContain(`Candecor · 16 mg, taken at ${clockOf(takenAt)}`);
+                expect(modal.textContent).toContain(`Tomorrow’s ${time} dose stays open`);
+                pick(modal, `Yes, tomorrow’s ${time} dose`);
+                await done;
+                const rows = await intakes();
+                expect(rows).toHaveLength(1);
+                expect(rows[0]).toMatchObject({ recordId: slotId(planned.getTime()), status: 'TAKEN', taken_at: takenAt.toISOString() });
+                expect(await stockOf(window)).toBe(4);
+                expect(window.safeToast).toHaveBeenCalledWith(`Tomorrow’s ${time} dose marked taken`, 'info');
+                expect(sheetOpen(window)).toBe(false);
             });
 
             it('a failed read asks nothing and logs as before', async () => {

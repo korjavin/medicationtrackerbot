@@ -8,12 +8,16 @@ steps:
   - Tap Cancel; tap Log again and choose the 08:00 dose
   - The next day do the same and choose the extra dose
   - Log a dose more than 12 hours after or more than 4 hours before the planned time
+  - For a medicine planned at 01:00, log a dose the evening before at 22:30 and choose tomorrow's dose
+  - Set the phone's text size to its largest (in a browser, the page zoom to 200%), log near an open dose again and drag the question up and down
 invariants:
   - 'The question "Was this your 08:00 dose?" comes before anything is saved, with no answer preselected; a quick second tap beside it does not close it'
   - Cancel saves nothing; the sheet stays open with the entered time
   - Yes marks the planned dose taken at the entered time; no second entry on the Timeline, the stock goes down by one, Today no longer offers Take and its reminders stop, in the app and in Telegram
   - No logs an extra dose and the planned dose stays open
   - Only the nearest planned dose is asked about; when that one is taken or skipped, when it is outside the 12 h / 4 h, for an as-needed medicine, or when the look-up fails, the dose is logged without a question
+  - A dose after midnight logged the evening before is called tomorrow's in the question, the answers and the message
+  - At the largest text size the question opens at its top; both answers and Cancel can be reached and tapped, by scrolling when it is taller than the screen
   - An assistant's log is stored as an extra dose; its answer names the planned dose that is still open
 covered_by:
   web: web/static/js/tests/cloud.shim-contract.meds-history.test.js#Log a dose near an open planned dose

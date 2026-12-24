@@ -662,7 +662,9 @@ function _mountConfirmModal(msg, onResult, opts = {}) {
         || (choiceMode ? modal.querySelector('.mt-confirm-modal__choice[aria-pressed="true"]') : null)
         || (startAtFirst ? modal.querySelector('.mt-confirm-modal__choice:not(:disabled)') : null)
         || (focusCancel ? cancelBtn : confirmBtn) || cancelBtn;
-    try { focusEl.focus(); } catch (_) { /* ignore */ }
+    // Cancel comes last: in a dialog taller than the screen its focus must not
+    // scroll the question away (med-qwkt).
+    try { focusEl.focus({ preventScroll: focusEl === cancelBtn }); } catch (_) { /* ignore */ }
     if (input) { try { input.select(); } catch (_) { /* ignore */ } }
 }
 

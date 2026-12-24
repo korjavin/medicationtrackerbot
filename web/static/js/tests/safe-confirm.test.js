@@ -464,6 +464,17 @@ describe('safeChoose — choose + Continue', () => {
         await expect(promise).resolves.toBeNull();
     });
 
+    it('focusCancel: the focus on Cancel does not scroll a tall dialog past its question (med-qwkt)', async () => {
+        const { window, document } = env;
+        const focus = vi.spyOn(window.HTMLElement.prototype, 'focus');
+        const answer = window.safeChoose('Pick', [{ value: 'a', label: 'A' }], { focusCancel: true });
+        const cancel = document.querySelector('.mt-confirm-modal__cancel');
+        expect(document.activeElement).toBe(cancel);
+        expect(focus.mock.calls[focus.mock.contexts.lastIndexOf(cancel)]).toEqual([{ preventScroll: true }]);
+        cancel.click();
+        await answer;
+    });
+
     it('tapPause: a tap beside the dialog does nothing for 1.5 s, nor one made then and delivered later; Cancel works at once (med-qwkt)', async () => {
         const { window, document } = env;
         const clock = vi.spyOn(window.performance, 'now').mockReturnValue(10000);
