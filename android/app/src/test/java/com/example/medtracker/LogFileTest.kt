@@ -633,6 +633,35 @@ class LogFileTest {
         }
     }
 
+    /**
+     * A power loss during an append nobody was told is done: its later rows reached the disk, its first row or
+     * the block it starts in did not. The log counts as damaged, every answered row can be read, and it is set
+     * aside for a new one.
+     */
+    @Test
+    fun aHoleInTheLastAppendEndsInANewLog() {
+        started(entry("a", 1, "a".repeat(3000)), entry("b", 1, "answered"))
+        val from = file.length().toInt()
+        log().append(GEN, List(5) { entry("n$it", 1, "$it".repeat(3000)) })
+        val whole = file.readBytes()
+        val mark = marker().name
+        val block = from / 4096 * 4096 + 4096 // the first one that holds nothing answered
+        for ((i, hole) in listOf(from until from + 3000, block until block + 4096).withIndex()) {
+            assertTrue(log().erase())
+            assertTrue(dir.mkdirs())
+            assertTrue(File(dir, mark).createNewFile())
+            file.writeBytes(whole.copyOf().also { it.fill(0, hole.first, hole.last + 1) })
+            assertTrue("$i", log().info().run { complete && damaged })
+            assertTrue("$i", log().read(damagedToo = true).second.containsAll(listOf("a".repeat(3000), "answered")))
+            damaged { log().append(GEN, listOf(entry("c", 1, "x"))) }
+            log().begin("generation-2", LogFile.ASIDE)
+            log().append("generation-2", listOf(entry("a", 1, "from the store")))
+            log().complete("generation-2")
+            assertEquals("$i", "generation-2" to listOf("from the store"), log().read())
+            assertEquals("$i", listOf("active", "complete-generation-2"), names())
+        }
+    }
+
     /** Acceptance 6: kept logs are never replaced, whatever comes after, byte for byte and with what told that they were complete. */
     @Test
     fun keptLogsStayUntilAnErase() {

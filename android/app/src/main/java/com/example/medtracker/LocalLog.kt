@@ -12,6 +12,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.OutputStream
 import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.CharBuffer
@@ -239,6 +240,12 @@ class LogFile(
         return s
     }
 
+    /** Writes [tmp]; returns only when its bytes are on the disk. */
+    private fun create(fill: (OutputStream) -> Unit) = FileOutputStream(tmp).use { out ->
+        BufferedOutputStream(out, 1 shl 16).also(fill).flush()
+        out.fd.sync()
+    }
+
     /**
      * One entry per type and id, the highest stamp, delete entries too, in a new file that replaces the old
      * one: what a deleted or changed record held before is gone. A stop leaves the old or the new file. A
@@ -248,8 +255,7 @@ class LogFile(
         val s = seen.state
         try {
             val stay = seen.rows.mapTo(HashSet()) { it.at }
-            FileOutputStream(tmp).use { out ->
-                val to = BufferedOutputStream(out, 1 shl 16)
+            create { to ->
                 to.write(records(listOf(GEN to mark(tag))))
                 DataInputStream(BufferedInputStream(FileInputStream(file), 1 shl 16)).use { input ->
                     var at = 0L
@@ -260,8 +266,6 @@ class LogFile(
                     }
                 }
                 if (s.complete) to.write(records(listOf(COMPLETE to mark(tag))))
-                to.flush()
-                out.fd.sync()
             }
             named = false // a power loss may still bring the old file back: [add] syncs the name before a "done"
             if (!tmp.renameTo(file)) throw IOException()
@@ -332,7 +336,7 @@ class LogFile(
         known = null
         named = false
         try {
-            FileOutputStream(tmp).use { it.write(records(listOf(GEN to mark("$gen.${UUID.randomUUID()}")))); it.fd.sync() }
+            create { it.write(records(listOf(GEN to mark("$gen.${UUID.randomUUID()}")))) }
             if (old && !file.renameTo(replaced)) throw IOException()
             if (!tmp.renameTo(file)) throw IOException()
             // The names are on the disk too: active, <address>, log.

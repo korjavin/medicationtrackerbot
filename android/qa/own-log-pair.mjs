@@ -162,7 +162,7 @@ export function makePair(ctx) {
       for (let i = 0; i < 2; i++) {
         page = await start(`damaged log, start ${i}`);
         const info = await call(page, 'log.info');
-        expect(info.error === 'read failed', `log.info of a damaged log: ${JSON.stringify(info)}`);
+        expect(info.result?.damaged === true && info.result.complete,`log.info of a damaged log: ${JSON.stringify(info)}`);
         await watch(page);
         const { id } = await save(page, `damaged ${i}`);
         await api(page, `/api/bp/${id}`, 'PUT', { measured_at: new Date().toISOString(), systolic: 141, diastolic: 91, pulse: 61, notes: `${MARK} damaged ${i} edited` });
@@ -171,7 +171,7 @@ export function makePair(ctx) {
         expect(!(await calls(page)).length, `log calls after the damage was found: ${await calls(page)}`);
         expect((await state()) === before, 'the damaged log was changed');
       }
-      expect((await diag()).includes('app log: read failed'), 'no line in the diagnostic log');
+      expect((await diag()).includes('app log: damaged'), 'no line in the diagnostic log');
     });
 
     const nothingBack = async (where) => {

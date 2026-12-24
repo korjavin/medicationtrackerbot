@@ -180,6 +180,33 @@ async function shellAlone(ctx) {
     log('big', JSON.stringify(r.big));
   });
 
+  await ctx.step('the rewrite at a start, measured with 50,000 entries: a deleted entry\'s content is gone, once', async () => {
+    const one = (ts, del, body) => ({ gen: GEN, rows: [{ id: 'gone', type: 'qa', ts, del, body }] });
+    r.rewrite = { ms: [] };
+    for (let i = 0; i < 3; i++) {
+      await must(page, 'log.append', one(2 * i + 1, false, `QA-SECRET-${i}`));
+      await must(page, 'log.append', one(2 * i + 2, true, `tombstone-${i}`));
+      const entries = (await must(page, 'log.info')).entries;
+      expect((await shell(`grep -rl QA-SECRET-${i} ${root}; true`)) !== '', 'the content was never in the file (nothing was tested)');
+      await phone.stop();
+      await shell('sync; echo 3 > /proc/sys/vm/drop_caches');
+      // On the phone: how long the new file is being written. The check of the old one comes before (openAndCheckMs).
+      const took = shell(`t=${file}.tmp; for i in $(seq 3000); do [ -e $t ] && break; sleep 0.01; done; a=$(date +%s%N); while [ -e $t ]; do sleep 0.01; done; echo $((($(date +%s%N) - a) / 1000000))`);
+      page = await phone.open();
+      const info = await must(page, 'log.info');
+      r.rewrite.ms.push(Number(await took));
+      expect(info.entries === entries && info.complete && !info.damaged && info.gen === GEN, `after the rewrite: ${JSON.stringify(info)}`);
+      expect((await shell(`grep -rl QA-SECRET ${root}; true`)) === '', 'the content of a deleted entry is still there');
+      expect((await shell(`grep -c tombstone-${i} ${file}; true`)) !== '0', 'the delete entry is gone');
+    }
+    const inode = () => shell(`stat -c %i ${file}`);
+    const before = await inode();
+    page = await restart();
+    await must(page, 'log.info');
+    expect((await inode()) === before, 'a second rewrite');
+    log('rewrite', JSON.stringify(r.rewrite));
+  });
+
   // One row of the largest size in one message, there and back: plain text, and text that JSON escapes
   // and that is not Latin. Memory: the app process (not the page's), its peak reset before each message.
   await ctx.step('measured: one row of 5,000,000 characters in one message', async () => {
@@ -332,7 +359,7 @@ async function shellAlone(ctx) {
     }
   });
 
-  await ctx.step('log.erase, local.reset (also with appends in the queue): no file; refused ops change nothing', async () => {
+  await ctx.step('log.erase, local.reset (also with appends in the queue): no file; kept logs stay until then', async () => {
     await begin(page);
     await must(page, 'log.erase');
     await nothingLeft('log.erase');
@@ -343,10 +370,20 @@ async function shellAlone(ctx) {
       await nothingLeft('local.reset with appends in the queue');
     }
     await begin(page);
-    const whole = await size();
-    await refused(page, 'local.reset', { keepLog: true }, 'unsupported: keepLog');
-    await refused(page, 'log.begin', { gen: 'qa-generation-2', old: 'keep' }, 'unsupported: old');
-    expect(whole > 0 && (await size()) === whole && (await must(page, 'log.info')).gen === GEN, 'a refused op changed the log');
+    await must(page, 'log.append', { gen: GEN, make: ['first-kept', 1, 100] });
+    await must(page, 'log.begin', { gen: GEN, old: 'keep' });
+    await must(page, 'log.append', { gen: GEN, make: ['second-kept', 1, 100] });
+    expect((await call(page, 'local.reset', { keepLog: true })).ok, 'local.reset {keepLog}');
+    await must(page, 'log.begin', { gen: GEN });
+    await must(page, 'log.append', { gen: GEN, make: ['set-aside', 1, 100] });
+    await must(page, 'log.begin', { gen: GEN, old: 'aside' });
+    const has = async (text) => (await shell(`grep -rl ${text} ${root} 2>/dev/null; true`)) !== '';
+    expect(await has('set-aside:'), 'the log set aside is gone before the new one is complete');
+    await must(page, 'log.complete', { gen: GEN });
+    expect(!(await has('set-aside:')), 'the log set aside is still there');
+    expect((await must(page, 'log.info')).kept === 2 && (await has('first-kept:')) && (await has('second-kept:')), 'two kept logs');
+    expect((await call(page, 'local.reset')).ok, 'local.reset');
+    await nothingLeft('local.reset over kept logs');
     r.ok = true;
   });
 }
