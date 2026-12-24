@@ -6,7 +6,7 @@
 // the build with LogCut.kt (its rows: "cut") and on its base (its rows: "today"); a cut has run when its line says so.
 import { makeLab } from '../db-loss-lib.mjs';
 export const retry = false;
-const LEVELS = [200, 3584, 5120]; // KB free
+const LEVELS = [0, 200, 3584, 5120]; // KB the app can still write; 0 came out of run 51523564674
 const ROOM = 100 * 1024; // KB, "there is room again"
 const CASES = {
   'one save | today': {}, 'one save | cut': { cut: true },
@@ -28,20 +28,23 @@ export async function run(ctx, part, product = false) {
   log('PART', `full ${part}`, await shell('dumpsys webviewupdate | grep -i "current webview package"'));
   const halt = async () => { await lab.stop(); await lab.gone(); };
   const free = async () => Number(await shell('sync; df -k /data | tail -1 | awk \'{print $4}\''));
-  const empty = () => shell(`rm -f ${FILL} ${FILL}-rest; sync`);
+  const REST = `/data/data/${pkg}/dbl-rest`;
+  const empty = () => shell(`rm -f ${FILL} ${REST}; sync`);
   let reserve = 0; // KB that df calls free although no write gets them
   /** The sizes are worked out here: the device's shell counts in 32 bits. */
   const fill = async (leaveKB) => {
-    // ext4 keeps 16 MB for itself that df calls free and nobody can write (runs 51475228193, 51522541230). So: write
-    // until a write is refused, that is the floor, then give back exactly `leaveKB`: room the app can really use.
+    // ext4 keeps 16 MB that df calls free and nobody can write (run 51522541230), and Android more that only root can
+    // (run 51523564674: 5 MB "free" and the app could write nothing). So the last part is written as the app's own user
+    // until a write is refused, that is the floor, then exactly `leaveKB` are given back: room the app can really use.
     const said = [];
-    const have = await free();
-    if (have > 80 * 1024) said.push(await shell(`rm -f ${FILL}; sync; fallocate -l ${(have - 64 * 1024) * 1024} ${FILL} 2>&1; true`));
+    await shell(`rm -f ${REST} ${FILL}; sync`);
+    const [a, size1] = (await lab.as('stat -f -c "%a %S" .')).trim().split(/\s+/).map(Number);
+    said.push(`${(a * size1) / 1024} KB for the app`, await shell(`fallocate -l ${a * size1 - 96 * 1024 * 1024} ${FILL} 2>&1; true`));
     for (let i = 0; i < 6; i++) {
-      const end = await shell(`rm -f ${FILL}-rest; sync; dd if=/dev/zero of=${FILL}-rest bs=4096 2>&1; sync; dd if=/dev/zero bs=4096 2>&1 >> ${FILL}-rest; sync; true`);
-      const floor = await free(); const size = await lab.size(`${FILL}-rest`);
+      const end = await lab.as(`rm -f ${REST}; sync; dd if=/dev/zero of=${REST} bs=4096 2>&1; sync; dd if=/dev/zero bs=4096 2>&1 >> ${REST}; sync; true`);
+      const floor = await free(); const size = await lab.size(REST);
       if (!/No space left/.test(end) || size < (leaveKB + 1024) * 1024) { said.push(`${floor} KB, rest ${size}: ${end}`); continue; }
-      await shell(`truncate -s ${size - leaveKB * 1024} ${FILL}-rest`);
+      if (leaveKB) await shell(`truncate -s ${size - leaveKB * 1024} ${REST}`);
       const now = await free();
       if (Math.abs(now - floor - leaveKB) <= Math.max(60, leaveKB * 0.04)) { reserve = floor; return now - floor; }
       said.push(`floor ${floor} KB, then ${now} KB`);
