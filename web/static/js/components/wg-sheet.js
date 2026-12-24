@@ -141,7 +141,8 @@
             if (document.activeElement !== el) return;
             asked.add(height);
             const mode = el.getAttribute('inputmode');
-            el.setAttribute('inputmode', mode === 'text' ? 'search' : 'text');
+            // The nearest other mode: a number pad must not flash letters.
+            el.setAttribute('inputmode', { text: 'search', decimal: 'numeric', numeric: 'decimal' }[mode] || 'text');
             if (mode === null) el.removeAttribute('inputmode');
             else el.setAttribute('inputmode', mode);
         }, SETTLE_MS);

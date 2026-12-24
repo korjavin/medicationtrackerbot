@@ -387,6 +387,13 @@ describe('flow sheets put their primary in .wg-sheet__foot', () => {
             keyboard(469);
             expect(asks()).toBeGreaterThan(0);
             expect(input.getAttribute('inputmode')).toBe(before);
+
+            // A number pad goes to the other number pad and back, never through letters.
+            input.setAttribute('inputmode', 'decimal');
+            modes.length = 0;
+            keyboard(427);
+            vi.advanceTimersByTime(1000);
+            expect(modes).toEqual(['numeric', 'decimal']);
         } finally {
             window.setTimeout = realSet;
             window.clearTimeout = realClear;
