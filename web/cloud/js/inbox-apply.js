@@ -1401,7 +1401,7 @@ export function createInboxApplier(ctx, { records: recordsOverride, now = Date.n
         if (e && e.code === INBOX_HELD) throw e;
         console.error('[inbox] free-text message failed, leaving it to another page', eventId, e);
         claimPausedUntil.set(eventId, performance.now() + CLAIM_PAUSE_MS);
-        throw inboxHeldError({ paused: true }); // ends this pass too: a later message may refer to this one
+        throw inboxHeldError({ paused: true }); // later texts wait too: they may refer to this one
       }
       return;
     }

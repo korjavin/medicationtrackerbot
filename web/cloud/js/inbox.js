@@ -176,11 +176,18 @@ async function serverIsUp(fetchImpl) {
   return !!body && typeof body.build_id === 'string';
 }
 
-// Thrown by `apply` for a message another page is working on: drainInbox ends
-// the pass there and leaves it queued. `paused`: this page failed on it and
-// leaves it to another one, so its poller backs off.
+// Thrown by `apply` for a message another page is working on: drainInbox leaves
+// it queued, and with it every later event that may refer to it. `paused`: this
+// page failed on it and leaves it to another one, so its poller backs off.
 export const INBOX_HELD = 'inbox_held';
 export const inboxHeldError = ({ paused = false } = {}) => Object.assign(new Error(paused ? 'this page leaves the message to another one' : 'another page is working on this message'), { code: INBOX_HELD, paused });
+
+// The kinds that don't wait behind a held message: button taps name their own
+// slot and carry their own time, an import's records have ids of their own, so
+// neither refers to an earlier text. Everything else waits, also a kind this
+// version does not know. The constants live in inbox-apply.js, which imports
+// this file.
+const PASSES_HELD = new Set(['intake_slot_action', 'workout_session_action', 'measure_reminder_action', 'vitals_import']);
 
 // clearInbox drops the whole server-side backlog and returns the count cleared.
 // This DISCARDS any un-applied sealed events — the same recovery trade
@@ -231,8 +238,9 @@ export function getUnopenableCount() {
 //      already deleted is a no-op, so nothing here locks across devices. The
 //      one kind whose apply does not converge, a free-text message, is claimed
 //      on the server by its applier (claimInboxEvent). When another page holds
-//      it, the pass ENDS there (`held`): the messages behind it may refer to it
-//      ("make that two"), so rule 4 holds across devices too.
+//      it (`held`), the texts, commands and photos behind it wait: they may
+//      refer to it ("make that two"), so rule 4 holds for them across devices
+//      too. Taps and imports go on (PASSES_HELD).
 //
 // One event's failure must not strand the rest: we log it, skip its ack (so it
 // is retried next drain) and continue. That holds for an event this device
@@ -271,6 +279,8 @@ export async function drainInbox(ctx, { apply, records, fetchImpl = fetch, flush
     let unopenable = 0;
     let stalled = false;
     let held = false;
+    let waiting = false; // behind a held message
+    let complete = true;
     for (const { id, event, error } of pending) {
       if (error) {
         // Left QUEUED (no ack) — another device may still hold the private key
@@ -282,6 +292,7 @@ export async function drainInbox(ctx, { apply, records, fetchImpl = fetch, flush
         console.error('[inbox] could not open event, leaving it queued', id, error);
         continue;
       }
+      if (waiting && !PASSES_HELD.has(event?.kind)) continue;
       try {
         // The event id is passed so appliers can derive a DETERMINISTIC record
         // id from it (drain rule 2): a crash between flush and ack re-applies
@@ -299,17 +310,18 @@ export async function drainInbox(ctx, { apply, records, fetchImpl = fetch, flush
           // signal the poller to back off (med-eas.51). Once we've made
           // progress, a later flush-false is just that event's ops still
           // settling, so keep the existing leave-queued-and-continue behaviour.
-          if (applied === 0) { stalled = true; break; }
+          if (applied === 0) { stalled = true; complete = false; break; }
           continue;
         }
         await ackInboxEvent(id, { fetchImpl });
         applied++;
       } catch (e) {
         // Held is not a failure: the next 5s poll looks again. A message this
-        // page itself failed on ends the pass like a stall, with the backoff.
+        // page itself failed on counts as a stall, with the backoff.
         if (e && e.code === INBOX_HELD) {
           if (e.paused) stalled = true; else held = true;
-          break;
+          waiting = true;
+          continue;
         }
         failed++;
         console.error('[inbox] event failed, leaving it queued', id, e);
@@ -317,7 +329,7 @@ export async function drainInbox(ctx, { apply, records, fetchImpl = fetch, flush
     }
     // `unopenable`/`stalled`/`held` only appear when they happened — the report
     // is read by the poller's backoff gate and asserted verbatim by its tests.
-    if (!stalled && !held) lastUnopenableCount = unopenable;
+    if (complete) lastUnopenableCount = unopenable;
     const report = { applied, failed };
     if (unopenable) report.unopenable = unopenable;
     if (stalled) report.stalled = true;

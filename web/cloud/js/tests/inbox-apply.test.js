@@ -3726,6 +3726,62 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
         expect(a.replies()).toEqual([DONE_TEXT]);
     });
 
+    // Taps and imports name their own slot or time and refer to no text, so they
+    // don't wait behind a held one; everything that may refer to it does.
+    const tap = { ...confirmEvent, medication_ids: ['med-a'], at_unix: MSG_UNIX + 1 };
+    const doseA = async (p) => (await p.records.list('intake')).filter((r) => r.medication_id === 'med-a');
+    it.each([
+        ['a Take tap', tap, async (p) => expect(await doseA(p)).toMatchObject([{ status: 'TAKEN', taken_at: new Date(tap.at_unix * 1000).toISOString() }])],
+        ['a Skip tap on a workout', { kind: WORKOUT_SESSION_ACTION, action: 'skip', group_id: 'g', date: SLOT_ISO.slice(0, 10), at_unix: MSG_UNIX + 1, message_id: 3 }],
+        ['a tap on a measurement reminder', { kind: MEASURE_REMINDER_ACTION, measure: 'bp', action: 'skip', at_unix: MSG_UNIX + 1, message_id: 3 }],
+        ['an import', { kind: VITALS_IMPORT, at_unix: MSG_UNIX + 1, hr: [{ date_time: SLOT_ISO, tz_offset: 0, value: 70, type: 0 }] }, async (p) => expect(await p.count('hrsample')).toBe(1)],
+    ])('%s does not wait behind a held or paused message, the texts, commands and photos do', async (_name, event, stored = async () => {}) => {
+        const behind = [
+            { kind: TG_COMMAND, text: '/bp 120 80', at_unix: MSG_UNIX, reply_message_id: 9 },
+            { kind: TG_PHOTO, file_id: 'f', mime: 'image/jpeg', at_unix: MSG_UNIX, reply_message_id: 10 },
+        ];
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        for (const paused of [false, true]) {
+            const box = mailbox(free('took another ibuprofen'), ...behind, event, free('make that two', 2));
+            const b = await page(box, never);
+            await b.records.put('intake', seed().intake[0]);
+            if (paused) {
+                const { put } = b.records; // the text's marker fails, later writes work
+                b.records.put = async () => { b.records.put = put; throw new DOMException('full', 'QuotaExceededError'); };
+            } else {
+                (await page(box, never)).drain();
+                await wait(1);
+            }
+            expect(await b.drain()).toEqual({ ...(paused ? PAUSED : HELD), applied: 1 });
+            await stored(b);
+            expect(box.rows.map((row) => row.id)).toEqual([1, 2, 3, 5]);
+            expect(b.asked).toBe(0);
+            expect(await b.count('bp')).toBe(0);
+            expect(await b.drain()).toEqual(paused ? PAUSED : HELD); // nothing twice
+        }
+    });
+
+    it.each([['Take', 'confirm'], ['Snooze', 'snooze']])('%s overtakes "took my pill" for the same dose: one row, the stock goes down once', async (_name, action) => {
+        const box = mailbox(free('took my pill'), { ...tap, action });
+        const records = vault();
+        await records.put('intake', seed().intake[0]);
+        const act = () => call('medications.doses.act', { action: 'take', occ_ids: [`intake-med-a-${SLOT_UNIX}`] });
+        const a = await page(box, never, { records });
+        const b = await page(box, slowModel(1, act(), done()), { records });
+        a.drain();
+        await wait(1);
+        expect(await b.drain()).toEqual({ ...HELD, applied: 1 });
+        expect((await doseA(b))[0].status).toBe(action === 'confirm' ? 'TAKEN' : 'PENDING');
+        await wait(TTL + 1);
+        const later = b.drain();
+        await wait(5);
+        expect(await later).toEqual({ applied: 1, failed: 0 });
+        expect(await doseA(b)).toMatchObject([{ status: 'TAKEN' }]);
+        expect((await records.list('medication')).find((m) => m.recordId === 'med-a').inventory_count).toBe(29);
+        expect(b.replies().at(-1)).toBe(action === 'confirm' ? ALREADY_TEXT : DONE_TEXT);
+        expect(box.rows).toEqual([]);
+    });
+
     it('commands, photos and reminder buttons are never claimed', async () => {
         const box = mailbox(
             { kind: TG_COMMAND, text: '/bp 120 80', at_unix: MSG_UNIX, reply_message_id: 1 },

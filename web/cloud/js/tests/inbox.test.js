@@ -272,20 +272,26 @@ describe('inbox.js — drainInbox', () => {
         err.mockRestore();
     });
 
-    // bd med-w6gx.62: what waits behind a message another page works on may refer
-    // to it, so the pass ends there, under its own flag and without an error.
-    it('ends the pass at a message another page is working on', async () => {
+    // bd med-w6gx.62: a tap passes a message another page works on (inbox-apply
+    // has every kind). The barrier holds for it as for any other event, and the
+    // pass still counts the seals this device can't open.
+    it('a tap behind a held message is acked only once its write is flushed', async () => {
         const records = await seededRecords();
         const { fetchImpl, deleted } = mailbox([
             { id: 7, created_at_unix: 1, ct: VECTOR.sealed_b64 },
             { id: 8, created_at_unix: 1, ct: VECTOR.sealed_b64 },
             { id: 9, created_at_unix: 1, ct: VECTOR.sealed_b64 },
+            { id: 10, created_at_unix: 1, ct: 'AAAA' },
         ]);
         const apply = vi.fn(async (_event, id) => { if (id === 8) throw inboxHeldError(); });
+        vi.spyOn(console, 'warn').mockImplementation(() => {});
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        const answers = [true, false];
 
-        expect(await drainInbox(ctx, { apply, records, fetchImpl, flush: async () => true })).toEqual({ applied: 1, failed: 0, held: true });
-        expect(apply.mock.calls.map(([, id]) => id)).toEqual([7, 8]);
+        expect(await drainInbox(ctx, { apply, records, fetchImpl, flush: async () => answers.shift() })).toEqual({ applied: 1, failed: 2, unopenable: 1, held: true });
+        expect(apply.mock.calls.map(([, id]) => id)).toEqual([7, 8, 9]);
         expect(deleted).toEqual([7]);
+        expect(getUnopenableCount()).toBe(1);
     });
 
     // Rule 4: apply in SERVER-timestamp order, not mailbox arrival order. Event
