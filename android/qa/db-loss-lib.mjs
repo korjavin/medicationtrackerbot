@@ -52,6 +52,20 @@ export async function makeLab(ctx) {
       const chromium = lines.filter((l) => !/dbl open/.test(l)).map((l) => l.trim());
       return { saved, opens, chromium, lossLine: chromium.some((l) => LOSS.test(l)) };
     },
+    /** The first `shell.ops` and `local.state` of every page since `t`: ms to the answer, null = never (L10: the page waits 3 s). */
+    async answers(t) {
+      const out = []; const open = new Map();
+      for (const l of (await lab.raw(t)).split('\n')) {
+        const m = /^\s*([\d.]+)\s+(\d+) .*"dbl shell (asked|answered) (\S+) (\d+)"/.exec(l); if (!m) continue;
+        const key = `${m[2]} ${m[4]} ${m[5]}`;
+        if (m[3] === 'asked') { const o = { pid: m[2], op: m[4], id: Number(m[5]), at: Number(m[1]), ms: null }; open.set(key, o); out.push(o); } // ids start anew with each page
+        else if (open.has(key)) { const o = open.get(key); o.ms = Math.round((Number(m[1]) - o.at) * 1000); open.delete(key); }
+      }
+      // Of each page only its first question of each kind: a new page begins where the ids go back.
+      let last = {}; const first = [];
+      for (const o of out) { const p = (last[o.pid] ||= { id: 0, seen: new Set() }); if (o.id <= p.id) p.seen = new Set(); p.id = o.id; if (!p.seen.has(o.op)) { p.seen.add(o.op); first.push(o); } }
+      return first;
+    },
     async alive() { return shell(`pidof ${pkg}`).catch(() => ''); },
     async stop() { await shell(`am force-stop ${pkg}`); },
     async gone(ms = 10_000) {

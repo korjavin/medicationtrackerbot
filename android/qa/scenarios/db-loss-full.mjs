@@ -197,8 +197,17 @@ export async function run(ctx, part, product = false) {
       const t = await lab.now(); const first = await go();
       await ctx.shot(`rest-${full ? 'full' : 'room'}-start`);
       const rooms = [];
-      for (let m = 0; m < 15; m++) { await sleep(60_000); rooms.push((await free()) - (full ? reserve : 0)); }
-      const o = await settle(t, 20_000);
+      // Android frees room by itself: 16 to 22 MB after a minute (51545643809, 51545647850, whose full half says nothing).
+      // So what comes free is taken again every 2 s, by the app's own user. `taken`: KB each time, by the length of the filler.
+      const taken = []; let size = full ? await lab.size(REST) : 0;
+      for (let m = 0; m < 15; m++) {
+        for (const end = Date.now() + 60_000; Date.now() < end; await sleep(2000)) if (full) {
+          await lab.as(`dd if=/dev/zero bs=4096 2>/dev/null >> ${REST}; true`);
+          const now = await lab.size(REST); if (now !== size) taken.push(`+${Math.round(Number(await lab.now()) - Number(t))} s ${(now - size) / 1024}`); size = now;
+        }
+        rooms.push((await free()) - (full ? reserve : 0));
+      }
+      const o = await settle(t, 20_000); o.taken = taken; o.openings = await openings(t); o.answers = await lab.answers(t);
       const events = (await lab.raw(t)).split('\n').flatMap((l) => {
         const m = /^\s*([\d.]+)\s+(\d+) .*?(?:"dbl ((?:write|abort|shown|open).*)", source|(Start proc \d+:com\.example\.medtracker\/u0a\d+ for \S+)|(Process com\.example\.medtracker \(pid \d+\) has died.*))/.exec(l);
         if (!m) return [];
@@ -383,6 +392,10 @@ export async function run(ctx, part, product = false) {
       }
       for (const x of row.starts) if (x.ns) x.ns = x.ns.length;
       if (has) { const without = row.starts.filter((x) => !x.line || !x.manifestLine).length; s.startsWithoutLine = (s.startsWithoutLine || 0) + without; if (without === row.starts.length) throw new Error('not counted: the cut never said that it ran'); }
+      if (part === 'done') { // L10 on the full phone: the shell's answer to a page's first questions; the page waits 3 s
+        row.answers = (await lab.answers(tTry)).map((x) => ({ op: x.op, ms: x.ms })); s.answers ||= { asked: 0, none: 0, over3s: 0, longestMs: 0 };
+        for (const x of row.answers) { s.answers.asked++; if (x.ms === null) s.answers.none++; else { if (x.ms > 3000) s.answers.over3s++; s.answers.longestMs = Math.max(s.answers.longestMs, x.ms); } }
+      }
       row.openings = await openings(tTry);
       s.lateOpenings ||= {}; for (const x of row.openings.late) { const k = `${x.db} ${x.ev} | asked before the close: ${x.askedBeforeClose} | ${x.by}`; s.lateOpenings[k] = (s.lateOpenings[k] || 0) + 1; }
       if (part === 'done' && row.openings.extra.length) s.triesWithExtraOpening = (s.triesWithExtraOpening || 0) + 1;

@@ -41,8 +41,17 @@
   const text = JSON.stringify;
   JSON.stringify = function (v, ...a) {
     if (v && v.op === 'app.restart') console.log(`dbl restart asked ${text(v.args)}`);
+    if (v && v.id && ASKS.includes(v.op)) { asks.set(v.id, v.op); console.log(`dbl shell asked ${v.op} ${v.id}`); }
     return text.call(this, v, ...a);
   };
+  // How long the shell takes to answer the start's two questions (Archie 111417, L10). Listens only.
+  const ASKS = ['shell.ops', 'local.state']; const asks = new Map();
+  try {
+    window.wgNative?.addEventListener('message', (e) => {
+      let id; try { ({ id } = JSON.parse(e.data)); } catch { return; }
+      if (asks.has(id)) { console.log(`dbl shell answered ${asks.get(id)} ${id}`); asks.delete(id); }
+    });
+  } catch (e) { console.log(`dbl shell not heard ${e}`); }
   // Reads the files like an opening does (Archie 111293): none may come in a start.
   const list = IDBFactory.prototype.databases;
   if (list) IDBFactory.prototype.databases = function (...a) { console.log('dbl other databases'); return list.apply(this, a); };

@@ -23,6 +23,7 @@ export default async function dbLossTable(ctx) {
   await lab.keepAll(app, 'tables');
   const base = (await lab.fullStart(app)).ids;
   await lab.place(app, 'tables');
+  lab.pull(app, 'tables', 'whole'); lab.record({ base });
   log('STORE', base.length, 'records', JSON.stringify(await lab.files(app)));
   if ((await tables()).length < 2) throw new Error('no two table files to begin with');
 
@@ -81,6 +82,8 @@ export default async function dbLossTable(ctx) {
       const row = { arm, which, i, cut: f.name, starts: [] };
       const count = arm === 'b' ? PROCESSES : arm === 'a' ? 2 : 1;
       for (let k = 0; k < count; k++) row.starts.push(await one(arm !== 'a'));
+      // What could still be saved after the one failed opening: the folder itself, read later on a computer.
+      if (arm === 'c' && i === 0) { await lab.keep(app, `after-${which}`); lab.pull(app, `after-${which}`, `after-${which}`); }
       s.tries++;
       const k = row.starts.map((x) => `${x.firstOpening}${x.deleted ? ', DELETED' : ''}, shown ${x.shown}, missing ${x.missing ?? '-'}`).join(' > ');
       s[k] = (s[k] || 0) + 1;
