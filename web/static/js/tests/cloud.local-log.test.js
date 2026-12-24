@@ -543,12 +543,12 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             await boot();
             await vi.waitFor(() => expect(logCalls('log.complete')).toHaveLength(1));
             expect(logCalls('log.begin').map((c) => c.args.old)).toEqual([old]);
-            expect(old === 'aside' ? shell.log.aside : shell.log.kept[0]).toEqual(before);
+            expect(shell.log[old === 'aside' ? 'aside' : 'kept']).toEqual([before]);
             shell.on = {};
             await logged();
             await put(81);
             await settled();
-            expect(shell.log.aside).toBeNull();
+            expect(shell.log.aside).toEqual([]);
             expect(shell.log.kept).toEqual(old === 'aside' ? [] : [before]);
             await expectLogEqualsStore();
         });
@@ -1327,7 +1327,7 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             expect(await back()).toEqual({ partial: true, changed: false });
             await logged();
             expect(logCalls('log.begin').map((c) => c.args.old)).toEqual(['aside']);
-            expect(shell.log.aside).toBeNull();
+            expect(shell.log.aside).toEqual([]);
             await expectLogEqualsStore();
         });
 
@@ -1640,6 +1640,34 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
                 expect(shell.calls.at(-1)).toEqual({ op: 'local.reset', args: { keepLog: true } });
                 expect(shell.log.kept[0]).toEqual(first);
                 expect(shell.state).toBe('none');
+            });
+
+            it.each([[null], ['erase failed']])('a loss while the log after a damaged one is filled: both are kept, also after the next one is complete (the first try: %s)', async (fails) => {
+                await withLog();
+                shell.log.damaged = true;
+                const damaged = structuredClone(shell.log.active);
+                shell.on['log.append'] = () => DEAD;
+                await boot();
+                await vi.waitFor(() => expect(logCalls('log.append')).toHaveLength(1));
+                shell.on = {};
+                expect(shell.log.aside).toEqual([damaged]);
+                const cut = structuredClone(shell.log.active);
+                await loseDatabase();
+                await boot();
+                expect(verdict).toBe('lost');
+                if (fails) {
+                    shell.log.keepFails = fails;
+                    await expect(startNew()).rejects.toThrow(fails);
+                    expect(shell.log.kept).toEqual([damaged]);
+                    expect(shell.log.active).toEqual(cut);
+                    expect(shell.state).toBe('lost');
+                    shell.log.keepFails = null;
+                }
+                await startNew();
+                await logged();
+                expect((await shell.log.answer('log.info')).kept).toBe(2);
+                expect(shell.log.kept).toEqual([damaged, cut]);
+                await expectLogEqualsStore();
             });
 
             it('a shell without the log ops: the plain reset', async () => {

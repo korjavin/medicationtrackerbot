@@ -40,8 +40,16 @@ export function createShellLog({ max = 5_000_000, maxAppend = 500_000 } = {}) {
         damaged: false, // damage in the middle: the entries still in `file` can be read (med-4kmt.14.2)
         broken: false, // the same before med-4kmt.14.2, or a file that cannot be read at all
         active: null, // { gen, complete, file: [entry, ...] }, as appended
-        aside: null, // set aside with old: "aside", until the new one is complete
+        aside: [], // set aside with old: "aside", until the new one is complete
         kept: [], // with old: "keep" or keepLog, never replaced
+        keepFails: null, // "erase failed" or "write failed": the disk fails once those set aside are kept
+        // Whatever keeps the active log keeps those set aside too, and first.
+        keep() {
+            log.kept.push(...log.aside);
+            log.aside = [];
+            if (log.keepFails) refuse(log.keepFails);
+            if (log.active) log.kept.push(log.active);
+        },
         // One entry per type and id, the highest stamp; the same stamp: the later one.
         entries(of = log.active) {
             const newest = new Map();
@@ -52,7 +60,7 @@ export function createShellLog({ max = 5_000_000, maxAppend = 500_000 } = {}) {
         reset(args) {
             if (![undefined, false, ...(log.keeps ? [true] : [])].includes(args?.keepLog)) refuse('unsupported: keepLog');
             if (args?.keepLog !== true) return void log.answer('log.erase');
-            if (log.active) log.kept.push(log.active);
+            log.keep();
             log.active = null;
             log.damaged = false;
         },
@@ -78,8 +86,8 @@ export function createShellLog({ max = 5_000_000, maxAppend = 500_000 } = {}) {
                 if (typeof args.gen !== 'string' || !GEN.test(args.gen)) refuse('invalid gen');
                 whole('write failed');
                 if (log.damaged && [undefined, 'drop'].includes(args.old)) refuse('damaged');
-                if (log.active && args.old === 'keep') log.kept.push(log.active);
-                if (log.active && args.old === 'aside') log.aside = log.active;
+                if (args.old === 'keep') log.keep();
+                if (log.active && args.old === 'aside') log.aside.push(log.active);
                 log.active = { gen: args.gen, complete: false, file: [] };
                 log.damaged = false;
                 return {};
@@ -93,7 +101,7 @@ export function createShellLog({ max = 5_000_000, maxAppend = 500_000 } = {}) {
             case 'log.complete':
                 own();
                 log.active.complete = true;
-                log.aside = null;
+                log.aside = [];
                 return {};
             case 'log.read':
                 if (![undefined, false, ...(log.keeps ? [true] : [])].includes(args.damaged)) refuse('unsupported: damaged');
@@ -105,7 +113,7 @@ export function createShellLog({ max = 5_000_000, maxAppend = 500_000 } = {}) {
                 return { gen: log.active.gen, rows: log.entries().map((e) => e.body) };
             case 'log.erase': // a damaged log goes the same way
                 log.active = null;
-                log.aside = null;
+                log.aside = [];
                 log.kept = [];
                 log.damaged = false;
                 log.broken = false;
