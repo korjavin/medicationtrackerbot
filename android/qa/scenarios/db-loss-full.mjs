@@ -37,6 +37,8 @@ const MAX_MS = 180 * 60_000;
 const FILL = '/data/local/tmp/dbl-full';
 
 export default (ctx) => run(ctx, 'main');
+/** The app's last process, if Android ended it because an app whose provider it used had died; else nothing. */
+export const endedByAndroid = (text, pkg) => { const last = [...text.matchAll(/Start proc (\d+):(\S+?)\/\S+ for /g)].filter((m) => m[2] === pkg).at(-1)?.[1]; const ended = last && text.split('\n').find((l) => l.includes(`Killing ${last}:${pkg}/`) && /: depends on provider \S+ in dying proc /.test(l)); return ended ? { pid: last, ended: ended.trim() } : {}; };
 /** Was a save refused? The page says so, or the process that was saving asked for its restart; one that only opened doesn't count. */
 export const refusedIn = (text) => { const by = (re) => [...text.matchAll(re)].map((m) => m[1]); const saving = by(/^\s*[\d.]+\s+(\d+) .*"dbl saved \d{6,}"/gm); return /"dbl error refused \d/.test(text) || by(/^\s*[\d.]+\s+(\d+) .*"dbl restart asked/gm).some((p) => saving.includes(p)); };
 export async function run(ctx, part, product = false) {
@@ -711,7 +713,7 @@ export async function run(ctx, part, product = false) {
       // run again, but not before its saves were found the same way. Not all there, or not countable: the run stops.
       const noPageTry = String(e?.message) === 'no page';
       if (gated && (tTry || noPageTry) && !(row.forced && !row.forced.repair)) {
-        const pid = troubles.at(-1)?.pid; let text = ''; let moved = { folders: [] };
+        const alive = troubles.at(-1)?.pid; let text = ''; let moved = { folders: [] };
         for (let j = 0; ; j++) {
           try {
             await still(); // first, so that no save is confirmed after the log was read
@@ -721,12 +723,15 @@ export async function run(ctx, part, product = false) {
             moved = await aside(join(ctx.out, 'aside', `${level}-${i}`), done, base); break;
           } catch (x) { row.fromFiles = { gate: `unknown: ${String(x?.message).split('\n')[0]}` }; if (j === 20) break; await sleep(5000); } // adb can be away for a while
         }
+        // No process any more: only when Android says that it ended this one because another app it used had died (51639754988:
+        // Play Services crashed on the full phone). The app gone by itself stays "unknown".
+        const { pid, ended } = alive ? { pid: alive } : endedByAndroid(text, pkg); if (ended) row.endedByAndroid = ended;
         const shown = [...text.matchAll(/^\s*[\d.]+\s+(\d+) .*dbl shown (\w+)/gm)].filter((m) => m[1] === pid).at(-1)?.[2] || 'nothing';
         const lost = row.starts.some((x) => x.loss || x.shown === 'lost') || Boolean(row.alone?.some((x) => x.loss || x.shown.some((y) => / lost$/.test(y)))) || /dbl shown lost|"dataLoss":"total"|corrupted \(and deleted\)/.test(text);
         const refused = refusedIn(text); let g = row.fromFiles.gate;
         if (g === 'passed') g = moved.folders.length ? 'unknown: all there and yet a folder set aside' : lost ? 'FAILED: a loss was shown' : noPageTry && shown !== 'today' ? `unknown: the app is not shown to have opened: ${shown}` : g;
-        const reacted = troubles.at(-1)?.answered; if (noPageTry && !reacted) s.noAnswerToATap = (s.noAnswerToATap || 0) + 1;
-        log('COUNTED FROM THE FILES', level, i, JSON.stringify({ g, why: String(e?.message).split('\n')[0], shown, reacted, refused, confirmed: done.length, ...row.fromFiles, moved }));
+        const reacted = troubles.at(-1)?.answered; if (noPageTry && !reacted && !ended) s.noAnswerToATap = (s.noAnswerToATap || 0) + 1;
+        log('COUNTED FROM THE FILES', level, i, JSON.stringify({ g, ended, why: String(e?.message).split('\n')[0], shown, reacted, refused, confirmed: done.length, ...row.fromFiles, moved }));
         const stop = (why) => { row.aside = { gate: why, folders: moved.folders }; row.done = done.length; row.broken = String(e?.message).split('\n')[0]; lab.record(row); r.void = why; throw Object.assign(new Error(`FOR MILES, STOP ALL ROWS: ${why}: "${row.broken}" in try ${i} at ${level} KB`), { stopAll: true }); };
         if (g !== 'passed') stop(g);
         if (noPageTry && refused && done.length) {
