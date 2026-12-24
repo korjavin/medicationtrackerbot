@@ -8,6 +8,7 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '../../../..');
 const EMPTY_STATE_JS = path.join(REPO_ROOT, 'web/static/js/components/empty-state.js');
+const WG_ROW_ACTIONS_JS = path.join(REPO_ROOT, 'web/static/js/components/wg-row-actions.js');
 const WG_CHIP_JS = path.join(REPO_ROOT, 'web/static/js/components/wg-chip.js');
 const TODAY_JS = path.join(REPO_ROOT, 'web/static/js/features/today.js');
 
@@ -19,6 +20,7 @@ function loadTodayEnv() {
   });
   const { window } = dom;
   window.eval(fs.readFileSync(EMPTY_STATE_JS, 'utf8'));
+  window.eval(fs.readFileSync(WG_ROW_ACTIONS_JS, 'utf8'));
   window.eval(fs.readFileSync(WG_CHIP_JS, 'utf8'));
   const src = fs.readFileSync(TODAY_JS, 'utf8');
   window.eval(`${src}\n//# sourceURL=file://${TODAY_JS}`);

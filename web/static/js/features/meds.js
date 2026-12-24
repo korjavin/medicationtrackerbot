@@ -633,7 +633,7 @@ function _tlOpenEarlySheet(group, ctx) {
 }
 
 // One group = one kit row. Upcoming rows are read-only (Schedule's Take N
-// takes them early); every other row is a button that opens the sheet.
+// takes them early); every other row opens the sheet.
 // readOnly (an unfolded planned day): no sheet, no buttons, whatever the state.
 // open: what a tap does instead (the early "Next today" row).
 function _tlRow(group, ctx, { chip = true, readOnly = false, open = null } = {}) {
@@ -643,16 +643,6 @@ function _tlRow(group, ctx, { chip = true, readOnly = false, open = null } = {})
     row.dataset.occIds = group.rows.map((r) => String(r.occId)).join(' ');
     row.dataset.medIds = group.rows.map((r) => String(r.medId)).join(' ');
     const opener = open || (group.state !== 'upcoming' && !readOnly ? () => _tlOpenSheet(group, ctx) : null);
-    if (opener) {
-        row.setAttribute('role', 'button');
-        row.tabIndex = 0;
-        row.addEventListener('click', opener);
-        row.addEventListener('keydown', (e) => {
-            if (e.target !== row || (e.key !== 'Enter' && e.key !== ' ')) return;
-            e.preventDefault();
-            opener();
-        });
-    }
 
     const [leadMod, icon] = MEDS_TIMELINE_LEAD[group.state] || MEDS_TIMELINE_LEAD.upcoming;
     const lead = _medsEl('span', leadMod ? `wg-row__lead ${leadMod}` : 'wg-row__lead');
@@ -676,6 +666,7 @@ function _tlRow(group, ctx, { chip = true, readOnly = false, open = null } = {})
     if (chipEl) meta.appendChild(chipEl);
     body.appendChild(meta);
     row.appendChild(body);
+    if (opener) window.WGRowActions.tapRow(row, () => opener());
     // Pending rows keep Take / Skip for the odd one out (MT4); Take stamps now.
     if (_tlIsPending(group) && !readOnly) {
         const occIds = group.rows.map((r) => r.occId);
@@ -763,7 +754,7 @@ function _startDosePause() {
 
 // aria-disabled, not disabled: the look is the same and the focus stays.
 function _paintDosePause(root) {
-    root.querySelectorAll(MEDS_TAP_PAUSE_AREAS.map((s) => `${s} .wg-btn,${s} [role="button"],${s}[role="button"]`).join(',')).forEach((el) => {
+    root.querySelectorAll(MEDS_TAP_PAUSE_AREAS.map((s) => `${s} .wg-btn,${s} [role="button"]`).join(',')).forEach((el) => {
         if (_dosePauseTimer) el.setAttribute('aria-disabled', 'true');
         else el.removeAttribute('aria-disabled');
     });

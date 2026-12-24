@@ -361,16 +361,8 @@ function _tlMetaPart(meta, className, text) {
 
 // Row tap / Enter opens it; taps on the trail (overflow, Finish) do not.
 function _bindTimelineRowOpen(row, open) {
-    row.setAttribute('role', 'button');
-    row.tabIndex = 0;
-    row.addEventListener('click', (e) => {
-        if (e.target.closest('.wg-workouts-history-row__actions')) return;
-        open();
-    });
-    row.addEventListener('keydown', (e) => {
-        if (e.target !== row || (e.key !== 'Enter' && e.key !== ' ')) return;
-        e.preventDefault();
-        open();
+    window.WGRowActions.tapRow(row, (e) => {
+        if (!e.target.closest('.wg-workouts-history-row__actions')) open();
     });
 }
 

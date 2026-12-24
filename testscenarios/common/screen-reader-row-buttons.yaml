@@ -1,0 +1,22 @@
+id: screen-reader-row-buttons
+title: A screen reader reaches Take, Skip, View and Start inside a row
+platforms: [web, android, ios]
+preconditions:
+  - TalkBack (Android) or VoiceOver (iPhone) is on
+  - A dose is due now and a workout is planned today; a past workout is in the Workouts timeline
+steps:
+  - On Today, swipe through Next up; double-tap the dose's text, close the sheet, then double-tap Take
+  - Swipe on to the workout row and stop on its text, View and Start
+  - Meds → Timeline, swipe through a due dose's row
+  - Workouts → Timeline, swipe through a past workout's row
+  - Without a screen reader, tap a row beside its text and buttons; on a computer, move with Tab and press Enter or Space
+invariants:
+  - The row's text and each of its buttons are separate stops, each with its own name; the text comes first
+  - Double-tap on the text opens the sheet or workout as a tap on the row does; double-tap on a button does only what the button says
+  - A tap anywhere on the row outside its buttons still opens it; rows and buttons look the same as before
+  - After a Take or Skip the row's text and its buttons are both paused for 1.5 s
+covered_by:
+  web: web/static/js/tests/helpers/frontend-harness.js#nestedControls
+  android: manual  # web-rendered; the web tests prove the structure, not what TalkBack reads
+  ios: manual  # web-rendered; the web tests prove the structure, not what VoiceOver reads
+source: [bd med-su2q]

@@ -11,7 +11,7 @@
 // Rows act on their own occIds through POST /api/doses/act.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { holdTapPause, loadFrontendEnv } from './helpers/frontend-harness.js';
+import { holdTapPause, loadFrontendEnv, nestedControls } from './helpers/frontend-harness.js';
 import { installApiCache } from './helpers/cloud-shim-harness.js';
 
 // Fri 23.10.2026 12:49 UTC = 14:49 in Berlin (CEST), 08:49 in New York (EDT).
@@ -271,7 +271,28 @@ describe('Meds timeline v2 (TL1–TL4)', () => {
         // whole hours, and the row itself is the way to the sheet.
         expect(text(next.querySelector('.wg-chip--pending'))).toBe('in 6 h');
         expect(next.querySelector('.wg-row__trail')).toBeNull();
-        expect(next.getAttribute('role')).toBe('button');
+        expect(next.querySelector('.wg-row__body').getAttribute('role')).toBe('button');
+    });
+
+    // bd med-su2q: the row was a button around its buttons, and TalkBack saw only the row.
+    it('Skip and Take stand beside the row\'s own button, none inside another control; a tap on the row, Enter and Space open the sheet', async () => {
+        const { document, window } = env;
+        await load(normalDay());
+        const list = document.getElementById('med-timeline-list');
+        const row = card(document).querySelector('.wg-timeline__row[data-state="due"]');
+        const body = row.querySelector('.wg-row__body');
+        expect([...row.querySelectorAll('button, [role="button"]')].map(text)).toEqual([text(body), 'Skip', 'Take']);
+        expect(text(body)).toContain('Allopurinol 300 mg');
+        expect(body.tabIndex).toBe(0);
+        expect(nestedControls(list)).toEqual([]);
+        const modal = document.getElementById('med-confirm-modal');
+        const key = (k) => body.dispatchEvent(new window.KeyboardEvent('keydown', { key: k, bubbles: true, cancelable: true }));
+        for (const open of [() => row.click(), () => body.click(), () => key('Enter'), () => key(' ')]) {
+            open();
+            expect(modal.classList.contains('hidden')).toBe(false);
+            window.closeMedicationConfirmModal();
+            expect(modal.classList.contains('hidden')).toBe(true);
+        }
     });
 
     it('TL4 · "Next today" keeps its raised one-tap Take from 60 min before the slot', async () => {
@@ -627,8 +648,7 @@ describe('Meds timeline v2 (TL1–TL4)', () => {
             const planned = Array.from(document.querySelectorAll('.wg-timeline__future .wg-timeline__row'));
             expect(planned.map((r) => r.dataset.state)).toEqual(['upcoming', 'snoozed', 'skipped', 'taken']);
             planned.forEach((r) => {
-                expect(r.getAttribute('role')).toBeNull();
-                expect(r.getAttribute('tabindex')).toBeNull();
+                expect(r.querySelector('[role], [tabindex]')).toBeNull();
                 expect(r.querySelector('button')).toBeNull();
                 r.click();
             });
@@ -832,7 +852,7 @@ describe('Meds timeline v2 (TL1–TL4)', () => {
         all.forEach((row) => {
             expect(row.getAttribute('style')).toBeNull();
             const upcoming = row.dataset.state === 'upcoming';
-            expect(row.getAttribute('role')).toBe(upcoming ? null : 'button');
+            expect(row.querySelector('.wg-row__body').getAttribute('role')).toBe(upcoming ? null : 'button');
             const pending = row.dataset.state === 'due' || row.dataset.state === 'snoozed';
             expect(Array.from(row.querySelectorAll('.wg-row__trail button')).map(text)).toEqual(pending ? ['Skip', 'Take'] : []);
         });
@@ -1007,7 +1027,7 @@ describe('Meds timeline v2 (TL1–TL4)', () => {
             const dueRow = () => card(env.document).querySelector('.wg-timeline__row[data-state="due"]');
             const press = (label) => button(dueRow(), label);
             // The buttons and, for a screen reader, the tappable rows.
-            const pausedButtons = () => [...env.document.querySelectorAll('#med-timeline-list .wg-btn, #med-timeline-list .wg-timeline__row[role="button"]')]
+            const pausedButtons = () => [...env.document.querySelectorAll('#med-timeline-list .wg-btn, #med-timeline-list .wg-timeline__row [role="button"]')]
                 .filter((b) => b.closest('.wg-timeline__row, .wg-timeline__bulk'))
                 .map((b) => b.getAttribute('aria-disabled'));
 
@@ -1052,7 +1072,7 @@ describe('Meds timeline v2 (TL1–TL4)', () => {
                 await env.window.loadTimeline(); // as a sync or the dose clock does
                 expect(pausedButtons().length).toBeGreaterThan(4);
                 expect(pausedButtons().every((v) => v === 'true')).toBe(true);
-                env.document.querySelectorAll('#med-timeline-list .wg-timeline__row, #med-timeline-list .wg-timeline__row .wg-btn, #med-timeline-list .wg-timeline__bulk .wg-btn').forEach((el) => {
+                env.document.querySelectorAll('#med-timeline-list .wg-timeline__row, #med-timeline-list .wg-timeline__row [role="button"], #med-timeline-list .wg-timeline__row .wg-btn, #med-timeline-list .wg-timeline__bulk .wg-btn').forEach((el) => {
                     el.click();
                     ['Enter', ' '].forEach((key) => el.dispatchEvent(new env.window.KeyboardEvent('keydown', { key, bubbles: true, cancelable: true })));
                 });

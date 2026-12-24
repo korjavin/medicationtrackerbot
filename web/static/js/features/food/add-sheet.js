@@ -405,12 +405,7 @@
             body.appendChild(portionPicks(p));
             return row;
         }
-        row.setAttribute('role', 'button');
-        row.tabIndex = 0;
-        row.addEventListener('click', () => pick(p));
-        row.addEventListener('keydown', (e) => {
-            if (e.target === row && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); pick(p); }
-        });
+        window.WGRowActions.tapRow(row, () => pick(p));
         const trail = el('span', 'wg-row__trail');
         const add = el('button', 'wg-btn wg-btn--icon wg-btn--sm');
         add.type = 'button';
@@ -576,8 +571,6 @@
 
     function medRow(med, now) {
         const row = el('div', 'wg-row wg-food-add__med');
-        row.setAttribute('role', 'button');
-        row.tabIndex = 0;
         row.dataset.medId = String(med.id);
         const lead = el('span', 'wg-row__lead');
         lead.appendChild(icon('pill'));
@@ -593,11 +586,7 @@
         trail.appendChild(take);
         row.append(lead, body, trail);
         // Another time: the existing log_past sheet.
-        const another = () => { close(); logMedicationPast(med.id, med.name); };
-        row.addEventListener('click', another);
-        row.addEventListener('keydown', (e) => {
-            if (e.target === row && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); another(); }
-        });
+        window.WGRowActions.tapRow(row, () => { close(); logMedicationPast(med.id, med.name); });
         return row;
     }
 
