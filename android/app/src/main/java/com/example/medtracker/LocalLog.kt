@@ -323,8 +323,7 @@ class LogFile(
         } catch (e: Throwable) {
             trouble = "damage not kept ${e.javaClass.simpleName}"
         }
-        // Again, now that it is known: the whole rows of the append that went bad count too.
-        return (try { scan(Long.MAX_VALUE).state } catch (_: IOException) { s }).copy(damaged = true)
+        return s.copy(damaged = true)
     }
 
     private fun beside(kind: String) = dir.listFiles().orEmpty().filter { it.name.startsWith("$kind-") }
