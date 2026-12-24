@@ -57,7 +57,7 @@ class LogCutTest {
     private fun put(name: String, bytes: ByteArray) = File(dir, name).apply { writeBytes(bytes); setLastModified(1_600_000_000_000) }
     /** Every file with its bytes and time: what the cut may not change. */
     private fun state() = dir.listFiles()!!.associate { it.name to ((if (it.isDirectory) it.list()!!.toList() else it.readBytes().toList()) to it.lastModified()) }
-    private fun lines() = (c.getSharedPreferences("diag", Context.MODE_PRIVATE).getString("log", "") ?: "").lines().filter { "shell log cut" in it }
+    private fun lines(file: String = "log") = (c.getSharedPreferences("diag", Context.MODE_PRIVATE).getString("log", "") ?: "").lines().filter { "shell $file cut" in it }
     private fun webView(version: String?) = ShadowWebView.setCurrentWebViewPackage(version?.let { PackageInfo().apply { packageName = "w"; versionName = it } })
 
     /** A new process. */
@@ -172,21 +172,108 @@ class LogCutTest {
         assertEquals(unreadable, state())
     }
 
-    /** Built, and off until acceptance 10 of the bead has shown the loss. */
+    /** Two real MANIFESTs, cut at every byte: the file in the folder, by the script's answer. */
     @Test
-    fun theManifestIsLeftAloneUnlessSwitchedOn() {
-        put("000007.log", block)
-        for (n in listOf("MANIFEST-000001", "MANIFEST-000002", "other")) put(n, half)
+    fun aRealManifestCutAtEveryByteIsShortenedAsTheScriptSays() {
+        val all = JSONObject(String(res("every-cut.json")))
+        var checked = 0
+        for (file in all.keys().asSequence().filter { "manifest" in it }) {
+            val bytes = res(file)
+            val rows = all.getJSONArray(file)
+            put("CURRENT", "MANIFEST-000003\n".toByteArray())
+            for (n in 0..bytes.size) {
+                val row = (0 until rows.length()).map { rows.getJSONArray(it) }.single { n in it.getInt(0)..it.getInt(1) }
+                val keep = if (row.isNull(2)) n else row.getInt(2)
+                put("MANIFEST-000003", bytes.copyOf(n))
+                val before = state()
+                val said = LogCut.cutManifest(dir)
+                assertEquals("$file at $n", if (row.isNull(2)) "clean size=$n" else "cut bytes=${n - keep} size=$n", said)
+                assertArrayEquals("$file at $n", bytes.copyOf(keep), File(dir, "MANIFEST-000003").readBytes())
+                if (row.isNull(2)) assertEquals("$file at $n", before, state())
+                assertEquals("$file at $n", before - "MANIFEST-000003", state() - "MANIFEST-000003")
+                checked++
+            }
+        }
+        assertEquals(119 + 1 + 4535 + 1, checked)
+    }
+
+    @Test
+    fun onlyTheManifestThatCurrentNamesIsCut() {
+        put("000007.log", half)
+        for (n in listOf("MANIFEST-000001", "MANIFEST-000002", "MANIFEST-000003", "other")) put(n, half)
         put("CURRENT", "MANIFEST-000002\n".toByteArray())
         val before = state()
-        assertEquals("clean size=32768", LogCut.cutIn(dir))
-        assertEquals(before, state())
-        assertEquals("clean size=32768 manifest cut bytes=60 size=224", LogCut.cutIn(dir, manifest = true))
+        assertEquals("cut bytes=60 size=224", LogCut.cutManifest(dir))
         assertEquals(before - "MANIFEST-000002", state() - "MANIFEST-000002")
-        put("CURRENT", "other\n".toByteArray())
-        val named = state()
-        assertEquals("clean size=32768 manifest no-name", LogCut.cutIn(dir, manifest = true))
-        assertEquals(named, state())
+        assertEquals(164L, File(dir, "MANIFEST-000002").length())
+        put("MANIFEST-000002", res("hand-bad-then-half.bin"))
+        val bad = state()
+        assertTrue(LogCut.cutManifest(dir).startsWith("bad size="))
+        assertEquals(bad, state())
+    }
+
+    @Test
+    fun aCurrentThatNamesNoManifestChangesNothing() {
+        val outside = File(dir.parentFile, "MANIFEST-000001").apply { writeBytes(half) }
+        File(dir, "sub").mkdir()
+        for (n in listOf("MANIFEST-000001", "MANIFEST-", "other", "000007.log")) put(n, half)
+        fun leftAlone(kind: String, what: String) {
+            val before = state()
+            assertEquals(what, kind, LogCut.cutManifest(dir))
+            assertEquals(what, before, state())
+            assertEquals(what, 224L, outside.length())
+        }
+        leftAlone("no-current", "no CURRENT")
+        for (text in listOf(
+            "", "\n", "MANIFEST-000001", "MANIFEST-000001\n\n", "MANIFEST-000001\r\n", " MANIFEST-000001\n", "MANIFEST-\n", "other\n", "000007.log\n",
+            "../MANIFEST-000001\n", "sub/../MANIFEST-000001\n", "./MANIFEST-000001\n", "/MANIFEST-000001\n", "${outside.path}\n", "..\n", "MANIFEST-000001/\n",
+            "MANIFEST-000001\nMANIFEST-000001\n", "MANIFEST-000001\u0000\n",
+        )) {
+            put("CURRENT", text.toByteArray())
+            leftAlone("no-name", "CURRENT: $text")
+        }
+        put("CURRENT", "MANIFEST-000009\n".toByteArray())
+        leftAlone("no-file", "an absent MANIFEST")
+        outside.delete()
+    }
+
+    @Test
+    fun bothFilesAreCutInOneStartEachWithItsOwnLine() {
+        for (n in listOf("000006.log", "000007.log", "MANIFEST-000001", "MANIFEST-000002")) put(n, half)
+        put("CURRENT", "MANIFEST-000002\n".toByteArray())
+        val before = state()
+        LogCut.beforeWebView(c)
+        assertEquals(before - "000007.log" - "MANIFEST-000002", state() - "000007.log" - "MANIFEST-000002")
+        for ((file, name) in listOf("log" to "000007.log", "manifest" to "MANIFEST-000002")) {
+            assertArrayEquals(half.copyOf(164), File(dir, name).readBytes())
+            assertTrue(lines(file).single(), Regex("^\\S+Z shell $file cut cut bytes=60 size=224 ms=\\d+$").matches(lines(file).single()))
+        }
+    }
+
+    /** A folder can be opened but not read. */
+    @Test
+    fun anErrorAtOneFileDoesNotStopTheOther() {
+        File(dir, "000007.log").mkdir()
+        put("MANIFEST-000002", half)
+        put("CURRENT", "MANIFEST-000002\n".toByteArray())
+        LogCut.beforeWebView(c)
+        assertTrue(lines().single(), "shell log cut error " in lines().single())
+        assertTrue(lines("manifest").single(), "shell manifest cut cut bytes=60 size=224 " in lines("manifest").single())
+        assertEquals(164L, File(dir, "MANIFEST-000002").length())
+        for (unreadable in listOf("CURRENT", "MANIFEST-000002")) {
+            fresh()
+            c.getSharedPreferences("diag", Context.MODE_PRIVATE).edit().clear().commit()
+            put("000007.log", half)
+            put("MANIFEST-000002", half)
+            put("CURRENT", "MANIFEST-000002\n".toByteArray())
+            File(dir, unreadable).apply { delete(); mkdir() }
+            val before = state()
+            LogCut.beforeWebView(c)
+            assertEquals(before - "000007.log", state() - "000007.log")
+            assertEquals(164L, File(dir, "000007.log").length())
+            assertTrue(lines().single(), "shell log cut cut bytes=60 size=224 " in lines().single())
+            assertTrue(lines("manifest").single(), "shell manifest cut error " in lines("manifest").single())
+        }
     }
 
     @Test
@@ -201,9 +288,13 @@ class LogCutTest {
     @Test
     fun aFixedWebViewLeavesTheFileAloneAndAnUnknownOneDoesNot() {
         put("000007.log", half)
+        put("MANIFEST-000002", half)
+        put("CURRENT", "MANIFEST-000002\n".toByteArray())
+        val before = state()
         webView("160.0.8195.60")
         LogCut.beforeWebView(c)
-        assertEquals(224L, File(dir, "000007.log").length())
+        assertEquals(before, state())
+        assertEquals("one line for both files", emptyList<String>(), lines("manifest"))
         assertTrue(lines().single().contains("shell log cut not-needed"))
         fresh()
         put("000007.log", half)
@@ -215,13 +306,14 @@ class LogCutTest {
     /** App.onCreate skipped, as while Android backs the app up: the first WebView's call cuts, a later one never. */
     @Test
     fun oncePerProcessWithoutAppOnCreate() {
-        put("000007.log", half)
+        put("CURRENT", "MANIFEST-000002\n".toByteArray())
+        for (n in listOf("000007.log", "MANIFEST-000002")) put(n, half)
         LogCut.beforeWebView(c)
-        assertEquals(164L, File(dir, "000007.log").length())
-        put("000007.log", half) // the engine's own write, under way
+        for (n in listOf("000007.log", "MANIFEST-000002")) assertEquals(164L, File(dir, n).length())
+        for (n in listOf("000007.log", "MANIFEST-000002")) put(n, half) // the engine's own write, under way
         LogCut.beforeWebView(c)
         LogCut.atStart(c)
-        assertEquals(224L, File(dir, "000007.log").length())
+        for (n in listOf("000007.log", "MANIFEST-000002")) assertEquals(224L, File(dir, n).length())
         assertTrue(lines().single(), Regex("shell log cut cut bytes=60 size=224 ms=\\d+$").containsMatchIn(lines().single()))
     }
 
@@ -276,6 +368,8 @@ class LogCutTest {
     @Test
     fun aLineThatCanNotBeStoredDoesNotStopTheStart() {
         put("000007.log", half)
+        put("MANIFEST-000002", half)
+        put("CURRENT", "MANIFEST-000002\n".toByteArray())
         val p = c.getSharedPreferences("diag", Context.MODE_PRIVATE)
         LogCut.beforeWebView(object : ContextWrapper(c) {
             override fun getSharedPreferences(name: String?, mode: Int) = object : SharedPreferences by p {
@@ -283,6 +377,7 @@ class LogCutTest {
             }
         })
         assertEquals(164L, File(dir, "000007.log").length())
+        assertEquals("the log's line does not stop the MANIFEST's cut", 164L, File(dir, "MANIFEST-000002").length())
         assertEquals(emptyList<String>(), lines())
     }
 
@@ -290,13 +385,18 @@ class LogCutTest {
     @Test
     fun threeHundredCleanStartsKeepTheLineAboutTheCut() {
         put("000007.log", half)
+        put("MANIFEST-000002", half)
+        put("CURRENT", "MANIFEST-000002\n".toByteArray())
         for (start in 0..300) {
             LogCut::class.java.getDeclaredField("done").apply { isAccessible = true }.setBoolean(LogCut, false)
             LogCut.atStart(c)
         }
-        assertEquals("${lines()}", 2, lines().size)
-        assertTrue(lines()[0], Regex("shell log cut cut bytes=60 size=224 ms=\\d+$").containsMatchIn(lines()[0]))
-        assertTrue(lines()[1], Regex("^\\S+Z shell log cut clean size=164 ms=\\d+$").matches(lines()[1]))
+        for (file in listOf("log", "manifest")) {
+            val l = lines(file)
+            assertEquals("$l", 2, l.size)
+            assertTrue(l[0], Regex("shell $file cut cut bytes=60 size=224 ms=\\d+$").containsMatchIn(l[0]))
+            assertTrue(l[1], Regex("^\\S+Z shell $file cut clean size=164 ms=\\d+$").matches(l[1]))
+        }
     }
 
     /** The same on a phone whose WebView is new enough, after an update from one that was not. */

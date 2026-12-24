@@ -15,11 +15,12 @@ object Diag {
     /**
      * The log cut's kinds that say "nothing was wrong and nothing was done" (LogCut.kt). They come with every
      * process start, reminders included, so each keeps only its latest line: they must not push out the line
-     * about a real cut. Every other kind stays. Two lines, not one: a WebView update changes clean to not-needed.
+     * about a real cut. Every other kind stays. Each kind of each file has its own: a WebView update changes
+     * clean to not-needed, and a clean MANIFEST says nothing about the log.
      */
-    private val QUIET_CUT = Regex("^\\S+ shell log cut (clean size=\\d+|not-needed) ms=\\d+$")
+    private val QUIET_CUT = Regex("^\\S+ shell ((?:log|manifest) cut clean|log cut not-needed)(?: size=\\d+)? ms=\\d+$")
 
-    private fun quietKind(line: String) = QUIET_CUT.find(line)?.groupValues?.get(1)?.substringBefore(' ')
+    private fun quietKind(line: String) = QUIET_CUT.find(line)?.groupValues?.get(1)
 
     /** [log] plus one redacted line, keeping the last [CAP] lines. */
     fun append(log: String, line: String, base: String, time: String): String {
