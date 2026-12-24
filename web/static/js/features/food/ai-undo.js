@@ -28,8 +28,8 @@ async function undoFoodAIItems(items, summary, originalCount) {
     }));
 
     const allOk = results.every(r => r.ok);
-    const anyOk = results.some(r => r.ok);
-    if (anyOk) {
+    // An uncertain delete may have gone through: the list must show it.
+    if (results.some(r => r.ok || r.unsure)) {
         try {
             await window.DataStore.invalidateTags(['food', 'gamification']);
             if (typeof todayFoodKey === 'function' && window.DataStore.clearCached) {
