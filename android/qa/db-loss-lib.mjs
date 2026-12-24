@@ -40,8 +40,8 @@ export async function makeLab(ctx) {
         try { return adb('logcat', '-d', '-v', 'epoch', '-T', t).toString(); } catch (e) { if (go === 4) throw e; ctx.log('logcat read again', String(e?.message).split('\n')[0]); await sleep(2000); }
       }
     },
-    async logs(t) {
-      const text = await lab.raw(t);
+    async logs(t, text) {
+      text ??= await lab.raw(t);
       const lines = text.split('\n').filter((l) => /dbl (open|error)|corrupt|leveldb|indexeddb/i.test(l) && !/dbl saved/.test(l));
       const saved = [...text.matchAll(/"dbl saved (\d+)/g)].map((m) => Number(m[1]));
       const opens = lines.flatMap((l) => {

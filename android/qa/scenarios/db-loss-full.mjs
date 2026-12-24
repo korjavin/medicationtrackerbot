@@ -160,8 +160,10 @@ export async function run(ctx, part, product = false) {
   const attach = async () => { const p = await ctx.attachPage(); const x = ctx.results.attach?.at(-1)?.oldWayWouldFail; if (p && x) oldWay.push(x); return p; };
   const page = async () => { for (let i = 0; i < 4; i++) { const p = await attach(); if (p) return p; if (ctx.noAttach) break; } const p = await noPage(); if (p) return p; throw new Error('no page'); };
   /** The app's database copied off the stopped phone, then every confirmed save and starting record looked for one by one. */
+  // `alive` takes a failed question for "not running"; here only a clear answer will do.
+  const still = async () => { await halt(); const x = await shell(`pidof ${pkg}; echo "end $?"`); if (x.trim() !== 'end 1') throw new Error(`the app is not shown to be stopped: ${x}`); };
   const fromFiles = async (dest, done) => {
-    await halt(); if (await lab.alive()) throw new Error('the app still runs, its files are not still');
+    await still();
     const files = {}; mkdirSync(dest, { recursive: true });
     for (const f of await lab.files(app)) if (/\.(log|ldb|sst)$|^MANIFEST-|^CURRENT$/.test(f.name)) { const b = lab.bytes(`${app.dir}/${f.name}`); if (b.length !== f.size) throw new Error(`${f.name}: read ${b.length} of ${f.size}`); writeFileSync(join(dest, f.name), files[f.name] = b); }
     return { files, ...countFiles(files, done, base) };
@@ -421,7 +423,7 @@ export async function run(ctx, part, product = false) {
   const levels = only ? [Number(only)] : part === 'hold' && (await shell('getprop ro.build.version.sdk')).trim() === '35' ? [200] : planned;
   const cases = PLAN[part].cases.filter((x) => !product || x.includes(has ? '| cut' : '| today'));
   for (let i = 0; i < tries + spare; i++) for (const level of levels) for (const name of cases) {
-    if (r.sum[`${level} KB | ${name}`]?.tries >= wanted(level)) continue;
+    const had = r.sum[`${level} KB | ${name}`]; if (part === 'nopage' ? had?.compared && had.blocked : had?.tries >= wanted(level)) continue;
     if (!lab.mine(i) || r.caught !== undefined) continue; // `catch` ends by itself after its first loss
     if (Date.now() - t0 > MAX_MS) { r.outOfTime++; continue; }
     const c = CASES[name];
@@ -710,16 +712,16 @@ export async function run(ctx, part, product = false) {
         const pid = troubles.at(-1)?.pid; let text = ''; let moved = { folders: [] };
         for (let j = 0; ; j++) {
           try {
-            await halt(); // first, so that no save is confirmed after the log was read
+            await still(); // first, so that no save is confirmed after the log was read
             text = await lab.raw(tTry); if (!text.includes(`begin-${level}-${i}`)) { row.fromFiles = { gate: 'unknown: the log does not reach back to the start of the try' }; break; }
-            for (const x of (await lab.logs(tTry)).saved) if (x > 100_000 && !done.includes(x)) done.push(x);
+            for (const x of (await lab.logs(tTry, text)).saved) if (x > 100_000 && !done.includes(x)) done.push(x);
             row.fromFiles = short(await fromFiles(join(ctx.out, 'files', `${level}-${i}-${noPageTry ? 'no-page' : 'broken'}`), done));
             moved = await aside(join(ctx.out, 'aside', `${level}-${i}`), done, base); break;
           } catch (x) { row.fromFiles = { gate: `unknown: ${String(x?.message).split('\n')[0]}` }; if (j === 20) break; await sleep(5000); } // adb can be away for a while
         }
         const shown = [...text.matchAll(/^\s*[\d.]+\s+(\d+) .*dbl shown (\w+)/gm)].filter((m) => m[1] === pid).at(-1)?.[2] || 'nothing';
         const lost = row.starts.some((x) => x.loss || x.shown === 'lost') || Boolean(row.alone?.some((x) => x.loss || x.shown.some((y) => / lost$/.test(y)))) || /dbl shown lost|"dataLoss":"total"|corrupted \(and deleted\)/.test(text);
-        const refused = row.burst && !/none refused/.test(row.burst.end); let g = row.fromFiles.gate;
+        const refused = /"dbl (error|restart asked)/.test(text) || Boolean(row.burst && !/none refused/.test(row.burst.end)); let g = row.fromFiles.gate;
         if (g === 'passed') g = moved.folders.length ? 'unknown: all there and yet a folder set aside' : lost ? 'FAILED: a loss was shown' : noPageTry && shown !== 'today' ? `unknown: the app is not shown to have opened: ${shown}` : g;
         const reacted = troubles.at(-1)?.answered; if (noPageTry && !reacted) s.noAnswerToATap = (s.noAnswerToATap || 0) + 1;
         log('COUNTED FROM THE FILES', level, i, JSON.stringify({ g, why: String(e?.message).split('\n')[0], shown, reacted, refused, confirmed: done.length, ...row.fromFiles, moved }));

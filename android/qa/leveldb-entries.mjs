@@ -84,7 +84,7 @@ export function folder(files, confirmed = [], store = '') { // `store`: only tha
   return { found, ids, count, confirmed: confirmed.length, absent, behind, uncommitted, unread, damage, verdict: !absent.length ? 'set aside: complete' : unread.length ? 'unknown: a table could not be read' : 'FAILED: a confirmed save is nowhere' };
 }
 // The whole entries of a log, as the engine reads them: up to the first bad or unfinished place.
-const entries = (b) => { const { good } = parseLog(b); const out = []; let parts = []; for (let o = 0; o < good;) { const left = BLOCK - (o % BLOCK); const x = left < 7 ? null : pieceAt(b, o); if (!x) { o += left; continue; } if (x.type <= 2) parts = []; parts.push(b.subarray(o + 7, x.end)); if (x.type === 1 || x.type === 4) out.push(Buffer.concat(parts)); o = x.end; } return out; };
+const entries = (b) => { const { good } = parseLog(b); const out = []; let parts = []; for (let o = 0; o < good;) { const left = BLOCK - (o % BLOCK); const x = left < 7 ? null : pieceAt(b, o); if (!x) { if (left >= 7 && (b[o + 6] || b.readUInt16LE(o + 4))) throw new Error(`a piece at ${o} that is not read`); o += left; continue; } if (x.type <= 2) parts = []; parts.push(b.subarray(o + 7, x.end)); if (x.type === 1 || x.type === 4) out.push(Buffer.concat(parts)); o = x.end; } return out; };
 const piece = (type, p) => { const x = Buffer.alloc(7 + p.length); p.copy(x, 7); x.writeUInt16LE(p.length, 4); x[6] = type; x.writeUInt32LE(mask(crc32c(x, 6, x.length)), 0); return x; };
 /** One entry as LevelDB's writer splits it, for a log that is `start` bytes long. */
 const split = (start, p) => {
@@ -105,7 +105,7 @@ export function living(files) {
     const p = { at: 0 }; const skip = () => { const n = varint(e, p); p.at += n; };
     while (p.at < e.length) {
       const tag = varint(e, p);
-      if (tag === 1) skip(); else if (tag === 2) log = varint(e, p); else if (tag === 3) next = varint(e, p); else if (tag === 4) seq = varint(e, p); else if (tag === 5) { varint(e, p); skip(); } else if (tag === 6) { varint(e, p); tables.delete(varint(e, p)); } else if (tag === 7) { varint(e, p); const n = varint(e, p); tables.set(n, varint(e, p)); skip(); skip(); } else if (tag === 9) prev = varint(e, p); else throw new Error(`MANIFEST: tag ${tag}`);
+      if (tag === 1) { const n = varint(e, p); const c = e.subarray(p.at, p.at += n).toString(); if (c !== 'idb_cmp1') throw new Error(`MANIFEST: made for ${c}`); } else if (tag === 2) log = varint(e, p); else if (tag === 3) next = varint(e, p); else if (tag === 4) seq = varint(e, p); else if (tag === 5) { varint(e, p); skip(); } else if (tag === 6) { varint(e, p); tables.delete(varint(e, p)); } else if (tag === 7) { varint(e, p); const n = varint(e, p); tables.set(n, varint(e, p)); skip(); skip(); } else if (tag === 9) prev = varint(e, p); else throw new Error(`MANIFEST: tag ${tag}`);
     }
     if (p.at !== e.length) throw new Error('MANIFEST: an entry is too short');
   }
