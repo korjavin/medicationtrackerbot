@@ -135,6 +135,20 @@ export function decide(b, manifestBad = false) {
   return as('repaired', null, r.good);
 }
 
+/** For tests: a write batch of [key] (a delete) and [key, value] (a put). */
+export const batch = (...ops) => {
+  const sized = (x) => {
+    const out = [];
+    let n = x.length;
+    for (; n > 127; n >>>= 7) out.push((n & 127) | 128);
+    return Buffer.concat([Buffer.from([...out, n]), x]);
+  };
+  const head = Buffer.alloc(12); head[0] = 1; head.writeUInt32LE(ops.length, 8);
+  return Buffer.concat([head, ...ops.map(([k, v]) => (v ? Buffer.concat([Buffer.from([1]), sized(k), sized(v)]) : Buffer.concat([Buffer.from([0]), sized(k)])))]);
+};
+/** The key of one of the engine's notes for undoing save number `scope`. */
+export const noteKey = (scope, n) => Buffer.from([0, 0, 0, 0, 0x32, 2, scope & 127, 0, 0, 0, 0, 0, 0, 0, n >> 8, n & 255]);
+
 // Self-check: node leveldb-log.mjs
 if (process.argv[1]?.endsWith('leveldb-log.mjs')) {
   const { default: assert } = await import('node:assert');
@@ -164,6 +178,16 @@ if (process.argv[1]?.endsWith('leveldb-log.mjs')) {
   assert.equal(parseLog(Buffer.concat([rec('a', 2), rec('b', 7)])).bad.why, 'unknown type 7');
   assert.equal(parseLog(Buffer.concat([rec('a', 2), Buffer.alloc(100)])).bad.why, 'zeros inside a record');
   assert.equal(parseLog(Buffer.concat([rec('a', 2), Buffer.alloc(BLOCK - 8), rec('b', 4), rec('c').subarray(0, 4)])).bad.why, 'zeros inside a record');
+  // What counts as a clean-up: only deletes, only under the prefix, nothing left over.
+  const full = (payload) => { const x = Buffer.concat([Buffer.alloc(7), payload]); x.writeUInt16LE(payload.length, 4); x[6] = 1; x.writeUInt32LE(mask(crc32c(x, 6, x.length)), 0); return x; };
+  const seen = (payload) => entriesBehind(Buffer.concat([Buffer.alloc(3, 97), full(payload)]), 0).map((e) => e.cleanUp);
+  assert.deepEqual(seen(batch([noteKey(1, 1)], [noteKey(1, 2)])), [true]);
+  assert.deepEqual(seen(batch()), [true]);
+  assert.deepEqual(seen(batch([noteKey(1, 1)], [noteKey(1, 2), Buffer.from('v')])), [false]);
+  assert.deepEqual(seen(batch([noteKey(1, 1)], [Buffer.from([0, 0, 0, 0, 0x33])])), [false]);
+  assert.deepEqual(seen(batch([Buffer.from([0, 0, 0, 0])])), [false]);
+  assert.deepEqual(seen(Buffer.concat([batch([noteKey(1, 1)]), Buffer.from([0])])), []);
+  assert.deepEqual(seen(Buffer.from('hello world, no batch')), []);
   // Real logs, node leveldb-log.mjs <file>...: cut at every byte of the last 200 records' span (at most 60 KB).
   const { readFileSync } = await import('node:fs');
   for (const f of process.argv.slice(2)) {

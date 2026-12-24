@@ -1,28 +1,36 @@
 // Test files for the rule in leveldb-log.mjs and its Kotlin copy (bd med-4kmt.13, K4), test data only.
-//   node android/qa/leveldb-log-cases.mjs <folder with real LevelDB directories>   writes them again
+//   node android/qa/leveldb-log-cases.mjs [folder with real LevelDB directories]   writes them again; the real ones
+// already there stay, the folder's are added
 // cases.json: [{ file, bytes, kind, keep, note }]. kind: unfinished (cut to `keep` bytes), clean or bad (never
-// touched, keep = bytes). For hand-made files the answer below is written by hand, not taken from the rule.
+// touched, keep = bytes), and as the newest log (bd med-4kmt.24) repaired (cut to `keep`, `cleanUps` entries dropped) and
+// behind (never touched); a bad one with `why` was almost repaired. For hand-made files the answer below is written by hand, not taken from the rule.
 // every-cut.json: { file: [[from, to, keep], ...] }: the file cut to n bytes, from <= n <= to; keep null = untouched.
 import assert from 'node:assert';
 import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
-import { crc32c, mask, parseLog, repairSize } from './leveldb-log.mjs';
+import { batch, crc32c, decide, mask, noteKey, parseLog, repairSize } from './leveldb-log.mjs';
 
 const OUT = new URL('../app/src/test/resources/leveldb-log/', import.meta.url).pathname;
 const BLOCK = 32768;
 const [FULL, FIRST, MIDDLE, LAST] = [1, 2, 3, 4];
 const cases = [];
 const files = {};
-const put = (name, bytes, kind, keep, note) => {
+const put = (name, bytes, kind, keep, note, { why, cleanUps } = {}) => {
   const file = `${name}.bin`;
   assert.ok(!files[file], file);
   files[file] = bytes;
-  const p = parseLog(bytes); const got = p.bad ? 'bad' : p.tail;
-  assert.equal(got, kind, `${name}: ${got} (${JSON.stringify(p)})`);
-  assert.equal(repairSize(bytes) ?? bytes.length, keep, name);
-  if (kind !== 'unfinished') assert.equal(keep, bytes.length, name);
-  cases.push({ file, bytes: bytes.length, kind, keep, note });
+  const d = decide(bytes);
+  assert.equal(d.kind, kind, `${name}: ${JSON.stringify(d)} (${JSON.stringify(parseLog(bytes))})`);
+  assert.equal(d.keep, keep, name);
+  assert.equal(d.why ?? undefined, why, name);
+  if (kind === 'repaired') assert.equal(d.cleanUps, cleanUps, name);
+  // The plain reading, which is all a MANIFEST gets.
+  const p = parseLog(bytes);
+  assert.equal(p.bad ? 'bad' : p.tail, { repaired: 'bad', behind: 'unfinished' }[kind] ?? kind, name);
+  if (kind !== 'repaired' && kind !== 'behind') assert.equal(repairSize(bytes) ?? bytes.length, keep, name);
+  if (kind !== 'unfinished' && kind !== 'repaired') assert.equal(keep, bytes.length, name);
+  cases.push({ file, bytes: bytes.length, kind, keep, ...(why && { why }), ...(cleanUps && { cleanUps }), note });
 };
 
 // ---- by hand ----
@@ -88,6 +96,35 @@ leave('hand-B2-first-zeros-last', cat(piece(30, FIRST), Buffer.alloc(BLOCK - 37)
 put('hand-zeros-then-half', cat(a, Buffer.alloc(BLOCK - 107), b, a.subarray(0, 60)), 'unfinished', BLOCK + 57, 'zeros behind a complete record in the middle: passed over; the unfinished end is cut');
 leave('hand-half-zeroed', cat(ab, a.subarray(0, 60), Buffer.alloc(47)), 'bad', 'a whole record\'s length, its second half zeros');
 
+// ---- a write refused on a full phone, and whole entries behind it (bd med-4kmt.24) ----
+const entry = (payload) => { const x = Buffer.concat([piece(0, FULL), payload]); x.writeUInt16LE(payload.length, 4); x.writeUInt32LE(mask(crc32c(x, 6, x.length)), 0); return x; };
+const cleans = (n) => entry(batch(...Array.from({ length: n }, (_, i) => [noteKey(9, i)])));
+const saved = (n) => entry(batch([Buffer.from([0, 1, 1, 1, 5]), Buffer.alloc(n, 0x64)]));
+/** A record up to `at`, then an entry that claims `wants` bytes, refused at `stop`. */
+const refused = (at, wants, stop) => cat(piece(at - 7, FULL), piece(wants - 7, FULL, 0x62).subarray(0, stop - at));
+const half371 = refused(3729, 371, 4096); // the lengths of lost-26
+put('refused-clean-ups', cat(half371, cleans(5), cleans(3)), 'repaired', 3729, 'only the engine\'s own clean-ups behind the half entry', { cleanUps: 2 });
+put('refused-empty-clean-up', cat(half371, cleans(0)), 'repaired', 3729, 'an entry without an operation is one too', { cleanUps: 1 });
+put('refused-bare-header', cat(refused(4089, 371, 4096), cleans(9), cleans(9), cleans(9)), 'repaired', 4089, 'nothing but the half entry\'s header, up to the mark', { cleanUps: 3 });
+{
+  const first = piece(BLOCK - 3000 - 7, FIRST, 0x62); const last = piece(4200, LAST, 0x62).subarray(0, 4096);
+  put('refused-over-two-blocks', cat(piece(3000 - 7, FULL), first, last, cleans(5), cleans(3)), 'repaired', 3000, 'the half entry\'s first piece is whole: it goes too', { cleanUps: 2 });
+}
+const almost = (why, name, x, note) => put(name, x, 'bad', x.length, note, { why });
+almost('header', 'almost-header', cat(refused(4090, 371, 4096), cleans(9), cleans(9), cleans(9)), '6 of the half entry\'s 7 header bytes');
+almost('grid', 'almost-grid', cat(refused(3700, 371, 4000), cleans(5)), 'the half entry does not end at a multiple of 4,096');
+almost('grid', 'almost-grid-bare-header', cat(refused(4000, 371, 4007), cleans(9), cleans(9), cleans(9)), 'the same with its header alone, as a forced stop leaves it');
+almost('whole', 'almost-whole', cat(piece(3700 - 7, FULL), broken(piece(396 - 7, FULL), 50), cleans(5)), 'the damaged entry is not cut short, it ends at the mark');
+{
+  const x = cat(refused(3700, 371, 4000), saved(300), saved(200));
+  almost('between', 'almost-between', cat(x, saved(8192 - x.length - saved(4000).length + 4000), cleans(5), cleans(3)), 'whole saves behind the half entry; the last one ends at a multiple of 4,096, then only clean-ups');
+}
+almost('gap', 'almost-gap', cat(half371, cleans(5), a.subarray(0, 40)), 'the clean-ups do not run to the last byte');
+almost('other', 'almost-other-save', cat(half371, cleans(5), saved(100)), 'a save behind them');
+almost('other', 'almost-other-key', cat(half371, entry(batch([noteKey(9, 1)], [Buffer.from([0, 1, 1, 1, 5])]))), 'an entry that also deletes a key of the person\'s');
+leave('behind-save', cat(refused(3729, 2000, 4096), saved(300), cleans(5)), 'behind', 'the half entry claims more than the file has, so the engine would open it, without the save behind');
+put('behind-clean-ups', cat(refused(3729, 2000, 4096), cleans(5), cleans(3)), 'unfinished', 3729, 'the same with only clean-ups behind: cut as any unfinished end');
+
 // ---- real ones, from the emulator runs ----
 const dirs = [];
 const walk = (d) => {
@@ -98,6 +135,13 @@ const walk = (d) => {
 process.argv.slice(2).forEach(walk);
 const seen = new Set();
 const count = {};
+const idOf = (x, bad) => createHash('sha256').update(bad ? x.subarray(-4096) : x).digest('hex');
+for (const c of JSON.parse(readFileSync(join(OUT, 'cases.json'))).filter((x) => x.file.startsWith('real-'))) {
+  const x = readFileSync(join(OUT, c.file)); const what = c.file.match(/^real-(.*)-\d+\.bin$/)[1];
+  seen.add(idOf(x, parseLog(x).bad)); count[what] = (count[what] || 0) + 1;
+  const d = decide(x);
+  put(c.file.replace('.bin', ''), x, c.kind, c.keep, c.note, { why: d.why ?? undefined, cleanUps: c.cleanUps });
+}
 /**
  * Whole blocks from the end (or up to the damage). A block that starts with a record's last piece: that piece is
  * marked as a whole record, with its new check number. Every other byte is the real one.
@@ -114,18 +158,18 @@ const tail = (x, blocks, until = x.length) => {
 };
 for (const d of dirs.sort()) for (const n of readdirSync(d).filter((x) => /^\d+\.log$|^MANIFEST/.test(x))) {
   const whole = readFileSync(join(d, n)); const p = parseLog(whole);
-  const kind = p.bad ? 'bad' : p.tail;
+  const { kind } = /MANIFEST/.test(n) ? { kind: p.bad ? 'bad' : p.tail } : decide(whole);
   let x = tail(whole, 1, p.bad ? p.bad.off : p.good);
   if (p.bad) x = x.subarray(0, Math.min(x.length, 2 * BLOCK));
-  const id = createHash('sha256').update(p.bad ? x.subarray(-4096) : x).digest('hex');
+  const id = idOf(x, p.bad);
   const what = `${/MANIFEST/.test(n) ? 'manifest' : 'log'}-${kind}`;
   if (seen.has(id) || x.length > 4 * BLOCK || (count[what] || 0) >= 8) continue;
   // The end of the real file, and with it the answer, must survive the shortening.
-  const q = parseLog(x);
-  if ((q.bad ? 'bad' : q.tail) !== kind) continue;
+  const q = parseLog(x); const now = decide(x);
+  if (now.kind !== kind) continue;
   if (kind === 'unfinished') assert.equal(whole.length - p.good, x.length - q.good);
   seen.add(id); count[what] = (count[what] || 0) + 1;
-  put(`real-${what}-${count[what]}`, x, kind, kind === 'unfinished' ? q.good : x.length, x.length === whole.length ? 'the whole file' : 'its last blocks (the first piece may be marked as a whole record)');
+  put(`real-${what}-${count[what]}`, x, kind, now.keep, x.length === whole.length ? 'the whole file' : 'its last blocks (the first piece may be marked as a whole record)', { why: now.why ?? undefined, cleanUps: kind === 'repaired' ? now.cleanUps : undefined });
 }
 console.log(count);
 
