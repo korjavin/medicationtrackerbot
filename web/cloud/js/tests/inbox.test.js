@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ackInboxEvent, clearInbox, drainInbox, ensureInboxKey, getUnopenableCount, listInboxEvents, readInboxKey, startInboxEventStream, startInboxPolling } from '../inbox.js';
+import { ackInboxEvent, claimInboxEvent, clearInbox, drainInbox, ensureInboxKey, getUnopenableCount, inboxHeldError, INBOX_CLAIM_TTL_MS,listInboxEvents, readInboxKey, startInboxEventStream, startInboxPolling } from '../inbox.js';
 import { inboxPublicFromPrivate, fromBase64, toBase64 } from '../crypto.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..');
@@ -155,6 +155,40 @@ describe('inbox.js — mailbox transport', () => {
         const failing = vi.fn(async () => ({ ok: false, status: 500 }));
         await expect(ackInboxEvent(7, { fetchImpl: failing })).rejects.toThrow(/could not ack/);
     });
+
+    // bd med-w6gx.62. The bodies are what internal/cloudserver TestInbox_Claim pins.
+    it('claim POSTs one holder per page load and returns the state the server names', async () => {
+        const fetchImpl = vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ state: 'mine' }) }));
+        expect(await claimInboxEvent(7, { fetchImpl })).toBe('mine');
+        expect(await claimInboxEvent(7, { fetchImpl, closed: true })).toBe('mine');
+        const [[url, opts], [, second]] = fetchImpl.mock.calls;
+        expect([url, opts.method]).toEqual(['/api/inbox/7/claim', 'POST']);
+        expect(opts.signal).toBeInstanceOf(AbortSignal);
+        const { holder, ...rest } = JSON.parse(opts.body);
+        expect(holder).toMatch(/^[\w-]{20,64}$/);
+        expect(rest).toEqual({});
+        expect(JSON.parse(second.body)).toEqual({ holder, closed: true });
+
+        const answer = (status, json, version = async () => ({ build_id: 'dev' })) => claimInboxEvent(7, {
+            fetchImpl: async (u) => (u === '/api/version' ? { ok: true, status: 200, json: version } : { ok: status < 300, status, json }),
+        });
+        const notJSON = async () => { throw new SyntaxError('not json'); };
+        expect(await answer(409, async () => ({ state: 'held' }))).toBe('held');
+        expect(await answer(410, async () => ({ state: 'abandoned' }))).toBe('abandoned');
+        expect(await answer(404, async () => ({ state: 'gone' }))).toBe('gone');
+        expect(await answer(404, notJSON)).toBe('unsupported'); // a server without the route
+        expect(await answer(405, notJSON)).toBe('unsupported');
+        // The proxy's 404: a 200 for the version that is not our own JSON does not count.
+        await expect(answer(404, notJSON, notJSON)).rejects.toThrow(/could not claim/);
+        await expect(answer(404, notJSON, async () => ({ error: 'x' }))).rejects.toThrow(/could not claim/);
+        await expect(answer(502, notJSON)).rejects.toThrow(/could not claim/);
+        await expect(answer(200, notJSON)).rejects.toThrow(/could not claim/);
+    });
+
+    it('trusts a claim for as long as the server keeps it', () => {
+        const go = fs.readFileSync(path.resolve(REPO_ROOT, 'internal/cloudserver/inbox.go'), 'utf-8');
+        expect(Number(go.match(/inboxClaimTTL = (\d+) \* time\.Second/)[1]) * 1000).toBe(INBOX_CLAIM_TTL_MS);
+    });
 });
 
 // bd med-76c.2 part 2 — the drain. These pin the four binding rules from
@@ -236,6 +270,28 @@ describe('inbox.js — drainInbox', () => {
         expect(deleted).toEqual([8]); // 7 stays queued; one bad event strands nothing else
         expect(err).toHaveBeenCalled();
         err.mockRestore();
+    });
+
+    // bd med-w6gx.62: a tap passes a message another page works on (inbox-apply
+    // has every kind). The barrier holds for it as for any other event, and the
+    // pass still counts the seals this device can't open.
+    it('a tap behind a held message is acked only once its write is flushed', async () => {
+        const records = await seededRecords();
+        const { fetchImpl, deleted } = mailbox([
+            { id: 7, created_at_unix: 1, ct: VECTOR.sealed_b64 },
+            { id: 8, created_at_unix: 1, ct: VECTOR.sealed_b64 },
+            { id: 9, created_at_unix: 1, ct: VECTOR.sealed_b64 },
+            { id: 10, created_at_unix: 1, ct: 'AAAA' },
+        ]);
+        const apply = vi.fn(async (_event, id) => { if (id === 8) throw inboxHeldError(); });
+        vi.spyOn(console, 'warn').mockImplementation(() => {});
+        vi.spyOn(console, 'error').mockImplementation(() => {});
+        const answers = [true, false];
+
+        expect(await drainInbox(ctx, { apply, records, fetchImpl, flush: async () => answers.shift() })).toEqual({ applied: 1, failed: 2, unopenable: 1, held: true });
+        expect(apply.mock.calls.map(([, id]) => id)).toEqual([7, 8, 9]);
+        expect(deleted).toEqual([7]);
+        expect(getUnopenableCount()).toBe(1);
     });
 
     // Rule 4: apply in SERVER-timestamp order, not mailbox arrival order. Event
@@ -524,6 +580,24 @@ describe('startInboxPolling', () => {
         await vi.advanceTimersByTimeAsync(1100);
         expect(onApplied).toHaveBeenCalledTimes(1);
 
+        stop();
+        vi.useRealTimers();
+    });
+
+    // bd med-w6gx.62: another page is working on the first message. It is free
+    // again within minutes, so the poll keeps its pace. A tap or import behind it
+    // that fails or can't be flushed still backs it off, like without a held one.
+    it.each([
+        ['nothing else', { failed: 0 }, 4],
+        ['only seals it cannot open', { failed: 1, unopenable: 1 }, 4],
+        ['a failed event', { failed: 1 }, 2],
+        ['a stalled flush', { failed: 1, stalled: true }, 2],
+    ])('polling while another page holds a message, next to %s', async (_name, extra, polls) => {
+        vi.useFakeTimers();
+        const drain = vi.fn(async () => ({ applied: 0, held: true, ...extra }));
+        const stop = startInboxPolling(ctx, { apply: () => {}, intervalMs: 1000, doc: fakeDoc('visible'), drain });
+        await vi.advanceTimersByTimeAsync(4000);
+        expect(drain).toHaveBeenCalledTimes(polls);
         stop();
         vi.useRealTimers();
     });
