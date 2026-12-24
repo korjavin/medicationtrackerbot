@@ -88,11 +88,11 @@ export default async function lockStore(ctx) {
         const before = !on;
         for (const click of [false, true]) {
           await check(`turn ${on ? 'on' : 'off'}, write fails, ${click ? 'the switch' : 'the bridge'}`, {
-            answer: click ? 'clicked' : 'error not stored', on: before, shown: before, askedAfterHome: before, onAfterHome: before, askedAfterRestart: before, onAfterRestart: before,
-            ...(click && { shownAfterHome: before, askedNewActivity: before, text: `The app lock couldn't be turned ${on ? 'on' : 'off'}. Your phone may be full. Free some space, then try again.` }),
+            answer: click ? 'clicked' : 'error not stored', on: before, askedAfterHome: before, onAfterHome: before, askedAfterRestart: before, onAfterRestart: before,
+            ...(click && { shown: before, shownAfterHome: before, askedNewActivity: before, text: `The app lock couldn't be turned ${on ? 'on' : 'off'}. Your phone may be full. Free some space, then try again.` }),
           }, async () => {
             const answer = await set(on, { broken: true, click });
-            const row = { answer, on: (await status()).on, shown: click ? await shown() : before };
+            const row = { answer, on: (await status()).on, ...(click && { shown: await shown() }) };
             if (click) {
               const dialog = page.locator('.mt-confirm-modal');
               row.text = await dialog.locator('.mt-confirm-modal__message').innerText({ timeout: 5000 }).then((t) => t.trim(), () => 'no message');
