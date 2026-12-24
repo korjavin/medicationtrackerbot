@@ -6,6 +6,8 @@ import android.os.SystemClock
 import android.os.UserManager
 import android.webkit.WebView
 import java.io.File
+import java.io.FileOutputStream
+import java.io.RandomAccessFile
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.channels.FileChannel
@@ -25,6 +27,12 @@ import java.time.Instant
  * Where one of the two is damaged in a way the engine reports ([End.BAD]), it would delete the whole database.
  * So the folder is moved out of its reach, as it is (bd med-4kmt.22, [setAside]); the engine starts an empty
  * one, which the page tells from a new install (LocalState). Only an erase deletes what was set aside.
+ *
+ * Two answers for the log take a look at what stands behind the half entry (bd med-4kmt.24, [entriesBehind]). A full
+ * phone refuses a write at a multiple of 4,096, and the engine's own clean-up goes through behind it: [End.BAD], but
+ * nothing of the person's is there, so the log is cut after all, its end kept in a file ([repair]). The other way
+ * round, an unfinished end with a whole save behind it is set aside like a bad one: the engine would open the
+ * database without that save, and say nothing.
  *
  * Once per process and finished before its first WebView: an ordering, never a timer. Nothing else in
  * that folder is ever written, renamed or deleted. The engine's LOCK file is opened in one place only,
@@ -125,13 +133,20 @@ internal object LogCut {
             val held = try { ch.tryLock() } catch (_: OverlappingFileLockException) { null }
             if (held == null) return IN_USE
             bad = false
+            look = null
             // Read before either is cut: when one of them is damaged, the folder goes as it is.
             val read = cutManifest(dir, write = false)
+            val manifestBad = bad
             // The hook is acceptance 11's forced failure.
-            val log = guarded { DebugHooks.logCut(c); cutIn(dir, write = !bad) }
+            var log = guarded { DebugHooks.logCut(c); cutIn(dir, write = !manifestBad) }
+            look?.let {
+                val almost = it.almost(manifestBad) ?: try { log = repair(c, it); null } catch (_: Throwable) { "room" }
+                if (almost == null) bad = false else log += " almost $almost"
+            }
+            look = null // its bytes
             if (bad) {
                 val aside = setAside(c, dir)
-                fun line(kind: String) = if (kind.startsWith(End.BAD.kind)) kind + aside else kind
+                fun line(kind: String) = if (kind.startsWith(End.BAD.kind) || kind.startsWith(BEHIND)) kind + aside else kind
                 said(c, "log", t0, line(log)) to line(read)
             } else {
                 said(c, "log", t0, log) to cutManifest(dir)
@@ -143,8 +158,31 @@ internal object LogCut {
         return null
     }
 
-    /** Whether [cut] found a file [End.BAD]. Only under [once]'s lock. */
+    /** Whether the database must not stay where it is: [cut] found a file [End.BAD], or a save behind the log's end. Only under [once]'s lock. */
     private var bad = false
+    /** What stands behind a bad log's first damaged piece, if there is anything whole. Only under [once]'s lock. */
+    private var look: Look? = null
+    private const val BEHIND = "behind"
+
+    /**
+     * Cuts a bad log that [Look.almost] has nothing against. The end goes into a file of its own first, under a new
+     * number each time: evidence, not a way back. Throws while the log is still as it was; the folder is then set aside.
+     */
+    private fun repair(c: Context, l: Look): String {
+        val end = RandomAccessFile(l.file, "r").use { f ->
+            ByteArray(Math.toIntExact(l.size - l.scan.good)).also { f.seek(l.scan.good); f.readFully(it) }
+        }
+        val kept = generateSequence(1) { it + 1 }.map { File(c.noBackupFilesDir, "$ASIDE$it.end") }.first { !it.exists() }
+        try {
+            DebugHooks.keepEnd(c)
+            FileOutputStream(kept).use { it.write(end); it.fd.sync() }
+        } catch (e: Throwable) {
+            kept.delete()
+            throw e
+        }
+        val unsynced = shorten(l.file, l.size, l.scan.good) ?: throw IllegalStateException("changed")
+        return "repaired bytes=${end.size} cleanups=${l.entries.size} size=${l.size}$unsynced"
+    }
 
     /**
      * To no_backup, which no backup takes: by name only, so it needs no room, and never as a copy. Each time a new
@@ -180,7 +218,7 @@ internal object LogCut {
 
     private const val ASIDE = "wg-aside-"
 
-    /** An erase: everything [setAside] ever moved. False when something is left, or when a folder that is there can't be read. */
+    /** An erase: everything [setAside] ever moved and [repair] ever kept. False when something is left, or when a folder that is there can't be read. */
     fun eraseAside(c: Context): Boolean {
         val place = c.noBackupFilesDir
         val all = place.listFiles { f -> f.name.startsWith(ASIDE) } ?: return !place.exists()
@@ -214,7 +252,7 @@ internal object LogCut {
         val newest = names.filter { Tables.LOG.matches(it) }
             .mapNotNull { n -> n.removeSuffix(".log").toULongOrNull()?.let { it to n } }
             .maxByOrNull { it.first }?.second
-        return if (newest == null) "no-log" else guarded { cut(File(dir, newest), write) }
+        return if (newest == null) "no-log" else guarded { cut(File(dir, newest), write, log = true) }
     }
 
     /** The MANIFEST that CURRENT names, and no other. CURRENT is only read. */
@@ -229,18 +267,119 @@ internal object LogCut {
     private fun guarded(f: () -> String) = try { f() } catch (e: Throwable) { "error ${e.javaClass.simpleName}" }
 
     /** One shortening plus a sync, or nothing. Never CREATE: a file that vanished stays away. */
-    private fun cut(file: File, write: Boolean = true): String {
+    private fun cut(file: File, write: Boolean = true, log: Boolean = false): String {
         val s = FileChannel.open(file.toPath(), StandardOpenOption.READ).use { ch -> scan { ch.read(it) } }
-        if (s.end == End.BAD) bad = true
-        if (s.end != End.UNFINISHED || !write) return "${s.end.kind} size=${s.size}"
-        val said = "cut bytes=${s.size - s.good} size=${s.size}"
-        FileChannel.open(file.toPath(), StandardOpenOption.WRITE).use { ch ->
-            if (ch.size() != s.size) return "changed size=${s.size}"
-            ch.truncate(s.good)
-            // The file is shorter from here on, so the line must not say "error", which means left alone.
-            try { ch.force(true) } catch (e: Throwable) { return "$said unsynced ${e.javaClass.simpleName}" }
+        if (s.end == End.BAD) {
+            bad = true
+            // A look that fails leaves it at bad.
+            if (log) look = try { Look(file, s).takeIf { it.entries.isNotEmpty() } } catch (_: Throwable) { null }
         }
-        return said
+        if (log && s.end == End.UNFINISHED && Look(file, s).entries.any { !it.cleanUp }) {
+            bad = true
+            return "$BEHIND size=${s.size}"
+        }
+        if (s.end != End.UNFINISHED || !write) return "${s.end.kind} size=${s.size}"
+        val unsynced = shorten(file, s.size, s.good) ?: return "changed size=${s.size}"
+        return "cut bytes=${s.size - s.good} size=${s.size}$unsynced"
+    }
+
+    /** Null: not [from] bytes long any more, so left alone. Else what the line says of the sync, "" if all went well. */
+    private fun shorten(file: File, from: Long, to: Long): String? =
+        FileChannel.open(file.toPath(), StandardOpenOption.WRITE).use { ch ->
+            if (ch.size() != from) return null
+            ch.truncate(to)
+            // The file is shorter from here on, so the line must not say "error", which means left alone.
+            try { ch.force(true); "" } catch (e: Throwable) { " unsynced ${e.javaClass.simpleName}" }
+        }
+
+    /** A whole entry behind a half one, [start] and [end] counted from the half one's start. */
+    class Entry(val start: Int, val end: Int, val cleanUp: Boolean)
+
+    /** What stands behind the piece at which the reading of [file] ended. */
+    private class Look(val file: File, val scan: Scan) {
+        val size = file.length() // for [End.BAD] the scan's is only up to that block
+        private val tail = RandomAccessFile(file, "r").use { f ->
+            ByteArray(Math.toIntExact(size - scan.at)).also { f.seek(scan.at); f.readFully(it) }
+        }
+        val entries = entriesBehind(tail)
+
+        /** decide in leveldb-log.mjs: why this is not the one shape that is repaired, in a word for the line; null: it is. */
+        fun almost(manifestBad: Boolean): String? {
+            fun onGrid(e: Entry) = (scan.at + e.start) % GRID == 0L
+            fun toTheEnd(from: List<Entry>) = from.indices.all { from[it].end == (from.getOrNull(it + 1)?.start ?: tail.size) }
+            val p = entries[0].start
+            return when {
+                manifestBad -> "manifest"
+                p < HEADER -> "header"
+                // A chain that starts right further on: what stands before it is not the half entry alone.
+                !onGrid(entries[0]) -> if (entries.indices.any { i ->
+                        val rest = entries.drop(i)
+                        onGrid(rest[0]) && toTheEnd(rest) && rest.all { it.cleanUp }
+                    }) "between" else "grid"
+                p >= HEADER + length(tail, 0) -> "whole"
+                !toTheEnd(entries) -> "gap"
+                !entries.all { it.cleanUp } -> "other"
+                else -> null
+            }
+        }
+    }
+
+    /** A full phone refuses a write at a multiple of this. */
+    private const val GRID = 4096L
+
+    private fun length(b: ByteArray, at: Int) = (b[at + 4].toInt() and 255) or ((b[at + 5].toInt() and 255) shl 8)
+
+    /** Every whole entry behind the piece that [b] starts with, found byte by byte (entriesBehind in leveldb-log.mjs). */
+    fun entriesBehind(b: ByteArray): List<Entry> {
+        val buf = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN)
+        val found = mutableListOf<Entry>()
+        var q = 1
+        while (q + HEADER <= b.size) {
+            val end = q + HEADER + length(b, q)
+            // The content first: it costs a few bytes, the check number the whole length.
+            val only = if (b[q + 6] == 1.toByte() && end <= b.size) cleanUp(buf, q + HEADER, end) else null
+            if (only == null || mask(crc32c(b, q + 6, end)) != buf.getInt(q)) { q++; continue }
+            found += Entry(q, end, only)
+            q = end
+        }
+        return found
+    }
+
+    /**
+     * A write batch, whole and with nothing left over: does it only delete, and only under the engine's own prefix
+     * (IndexedDB's notes for undoing a save, 00 00 00 00 32)? Then it is a clean-up: it confirms nothing, and the
+     * engine does it again at its next start. Null: no batch.
+     */
+    private fun cleanUp(b: ByteBuffer, from: Int, end: Int): Boolean? {
+        if (end - from < 12) return null
+        var i = from + 12
+        /** A length and that many bytes: where they start, [i] then behind them; -1: not in here. */
+        fun bytes(): Int {
+            var n = 0
+            var shift = 0
+            while (true) {
+                if (i >= end || shift > 28) return -1
+                val x = b.get(i++).toInt()
+                n = n or ((x and 127) shl shift)
+                if (x >= 0) break
+                shift += 7
+            }
+            if (n < 0 || n > end - i) return -1
+            i += n
+            return i - n
+        }
+        var ops = 0
+        var only = true
+        while (i < end) {
+            val tag = b.get(i++).toInt()
+            if (tag != 0 && tag != 1) return null
+            val key = bytes()
+            if (key < 0) return null
+            only = only && tag == 0 && i - key >= 5 && b.getInt(key) == 0 && b.get(key + 4) == 0x32.toByte()
+            if (tag == 1 && bytes() < 0) return null
+            ops++
+        }
+        return if (ops == b.getInt(from + 8)) only else null
     }
 
     enum class End(val kind: String) { CLEAN("clean"), UNFINISHED("unfinished"), BAD("bad") }
@@ -276,7 +415,7 @@ internal object LogCut {
             while (off < n && BLOCK - off >= HEADER) {
                 val at = start + off
                 if (n - off < HEADER) return Scan(End.UNFINISHED, good, size, at)
-                val len = (b[off + 4].toInt() and 255) or ((b[off + 5].toInt() and 255) shl 8)
+                val len = length(b, off)
                 val type = b[off + 6].toInt() and 255
                 if (type == 0 && len == 0) { // a zeroed rest of the block
                     if (inRecord) return Scan(End.BAD, good, size, at)

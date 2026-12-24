@@ -105,14 +105,16 @@ class LogCutTest {
 
             val said = LogCut.cutIn(dir)
 
-            val keep = case.getInt("keep")
+            // The repair comes after both files were read ([aRefusedWrite...]); alone, the log stays as it is.
+            val repaired = case.getString("kind") == "repaired"
+            val keep = if (repaired) bytes.size else case.getInt("keep")
             assertArrayEquals(file, bytes.copyOf(keep), File(dir, "000007.log").readBytes())
             if (case.getString("kind") == "unfinished") {
                 assertEquals(file, "cut bytes=${bytes.size - keep} size=${bytes.size}", said)
                 assertEquals(file, before - "000007.log", state() - "000007.log")
                 assertTrue("$file: a second start finds a clean end", LogCut.cutIn(dir).startsWith("clean"))
             } else {
-                assertTrue("$file: $said", said.startsWith(case.getString("kind")))
+                assertTrue("$file: $said", said.startsWith(if (repaired) "bad" else case.getString("kind")))
                 assertEquals(file, before, state())
             }
         }
@@ -135,7 +137,11 @@ class LogCutTest {
         var moved = 0
         for (i in 0 until cases.length()) for (inLog in listOf(true, false)) {
             val file = cases.getJSONObject(i).getString("file")
-            val bad = cases.getJSONObject(i).getString("kind") == "bad"
+            val kind = cases.getJSONObject(i).getString("kind")
+            val why = cases.getJSONObject(i).optString("why")
+            val repaired = inLog && kind == "repaired"
+            // A MANIFEST is never repaired, and nobody looks what stands behind its unfinished end.
+            val bad = kind == "bad" || kind == if (inLog) "behind" else "repaired"
             val what = "$file as ${if (inLog) "log" else "MANIFEST"}"
             fresh()
             nothingSetAside()
@@ -150,7 +156,7 @@ class LogCutTest {
             LogCut.beforeWebView(c)
             val line = lines(if (inLog) "log" else "manifest").single()
             if (!bad) {
-                assertEquals(what, emptySet<String>(), setAside())
+                assertEquals(what, if (repaired) setOf("wg-aside-1.end") else emptySet(), setAside())
                 assertTrue(what, dir.exists() && blobs.exists() == (i % 2 == 0))
                 assertFalse("$what: $line", "aside" in line || " bad " in line)
                 continue
@@ -160,11 +166,81 @@ class LogCutTest {
             assertEquals(what, blobsBefore, tree(File(aside, "wg-aside-1.blob")))
             val there = tree(File(aside, "wg-aside-1.leveldb"))
             assertEquals("$what: the other file's unfinished end is not cut either", before, there)
-            assertTrue("$what: $line", Regex("shell \\w+ cut bad size=\\d+ aside bytes=${(before.values + blobsBefore.values).sumOf { it.size }} ms=\\d+$").containsMatchIn(line))
+            assertTrue("$what: $line", Regex("shell \\w+ cut ${if (inLog && kind == "behind") kind else "bad"} size=\\d+${if (inLog && why != "") " almost $why" else ""} aside bytes=${(before.values + blobsBefore.values).sumOf { it.size }} ms=\\d+$").containsMatchIn(line))
             val other = lines(if (inLog) "manifest" else "log").single()
             assertTrue("$what: $other", " cut unfinished size=224 ms=" in other)
         }
         assertTrue("$moved", moved >= 30)
+    }
+
+    private fun refused() = JSONArray(String(res("cases.json"))).let { a -> List(a.length()) { a.getJSONObject(it) } }.filter { it.getString("kind") == "repaired" }
+
+    /** bd med-4kmt.24: a write refused on a full phone with only the engine's clean-ups behind it costs nothing. */
+    @Test
+    fun aRefusedWriteWithOnlyCleanUpsBehindItIsCutAndItsEndKept() {
+        assertEquals("the real one is there", 1, refused().count { it.getString("file") == "real-log-repaired-1.bin" })
+        for (case in refused()) {
+            val file = case.getString("file")
+            val bytes = res(file)
+            val keep = case.getInt("keep")
+            fresh()
+            nothingSetAside()
+            put("000006.log", half)
+            put("000007.log", bytes)
+            put("MANIFEST-000002", half)
+            put("CURRENT", "MANIFEST-000002\n".toByteArray())
+            blob("b")
+            val before = state()
+            start()
+            assertArrayEquals(file, bytes.copyOf(keep), File(dir, "000007.log").readBytes())
+            assertArrayEquals("$file: the MANIFEST gets its own cut", half.copyOf(164), File(dir, "MANIFEST-000002").readBytes())
+            assertEquals(file, before - "000007.log" - "MANIFEST-000002", state() - "000007.log" - "MANIFEST-000002")
+            assertEquals("b", File(blobs, "1/00/1").readText())
+            val end = File(aside, "wg-aside-1.end")
+            assertArrayEquals(file, bytes.copyOfRange(keep, bytes.size), end.readBytes())
+            val line = lines().last()
+            assertTrue("$file: $line", Regex("^\\S+Z shell log cut repaired bytes=${bytes.size - keep} cleanups=${case.getInt("cleanUps")} size=${bytes.size} ms=\\d+$").matches(line))
+            start()
+            assertTrue(lines().last(), " cut clean size=$keep " in lines().last())
+            assertEquals("a second start keeps nothing", setOf("wg-aside-1.end"), setAside())
+            // The same shape again, as after a kill between the kept file and the cut.
+            end.writeText("the first")
+            put("000007.log", bytes)
+            start()
+            assertEquals(keep.toLong(), File(dir, "000007.log").length())
+            assertEquals("the first", end.readText())
+            assertArrayEquals(file, bytes.copyOfRange(keep, bytes.size), File(aside, "wg-aside-2.end").readBytes())
+        }
+        assertTrue(LogCut.eraseAside(c))
+        assertEquals(emptySet<String>(), setAside())
+    }
+
+    @Test
+    fun aRepairThatCanNotKeepTheEndOrHasABadManifestSetsTheWholeFolderAside() {
+        val bytes = res("real-log-repaired-1.bin")
+        var asked = 0
+        // The first answer is the kept end's folder.
+        for ((why, manifest, context) in listOf(Triple("room", half, withAside { asked++ > 0 }), Triple("manifest", damaged, c))) {
+            fresh()
+            nothingSetAside()
+            put("000007.log", bytes)
+            put("MANIFEST-000002", manifest)
+            put("CURRENT", "MANIFEST-000002\n".toByteArray())
+            val before = tree(dir)
+            start(context)
+            assertEquals(why, setOf("wg-aside-1.leveldb"), setAside())
+            assertEquals(why, before, tree(File(aside, "wg-aside-1.leveldb")))
+            assertTrue(lines().last(), Regex(" shell log cut bad size=4201 almost $why aside bytes=\\d+ ms=\\d+$").containsMatchIn(lines().last()))
+        }
+    }
+
+    @Test
+    fun aRepairIsSkippedOnAFixedWebView() {
+        put("000007.log", res("real-log-repaired-1.bin"))
+        webView("160.0.8195.60")
+        start()
+        assertEquals(4201L, File(dir, "000007.log").length())
+        assertEquals(emptySet<String>(), setAside())
     }
 
     @Test
