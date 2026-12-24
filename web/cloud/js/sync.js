@@ -177,6 +177,7 @@ const SYNC_GEN_KEY = 'syncGen';
 // Fresh per import replace (no epoch), written with its records: a snapshot
 // clears importRejected only if it read the store under the current one.
 const IMPORT_GEN_KEY = 'importGen';
+export const readImportGen = () => withStore('sync_meta', 'readonly', (store) => reqToPromise(store.get(IMPORT_GEN_KEY)));
 // bd med-yrq1 — the forceSnapshotPending marker's import identity is importGen
 // too: a cloud import's replace (armImport) re-arms the marker in the tx that
 // writes its importGen (a flight that cleared it between mark and replace
@@ -2550,7 +2551,8 @@ export function onLocalCommit(fn) {
 //                    begin and by every replace of the whole store, never
 //                    removed. It does not say that the shell has that log.
 //   'logKeep'        a restore from the loss screen, or over a store without a
-//                    generation: the log there is may be the lost records' and
+//                    generation (true), or its first generation ('first',
+//                    which is no sign of a restore, probeLocalRecords): the log there is may be the lost records' and
 //                    is to be kept. Removed once the shell confirmed the new
 //                    log. A store with it never counts as one that lost its
 //                    data, also without a generation.
@@ -2579,7 +2581,7 @@ export async function readLogGen() {
   const [gen, keep, filled] = await withStore('device', 'readonly', (store) => Promise.all([
     reqToPromise(store.get(LOG_GEN_KEY)), reqToPromise(store.get(LOG_KEEP_KEY)), reqToPromise(store.get(LOG_FILLED_KEY)),
   ]));
-  return { gen: gen ?? null, keep: keep === true, filled: gen !== undefined && filled === gen };
+  return { gen: gen ?? null, keep: keep !== undefined, filled: gen !== undefined && filled === gen };
 }
 
 export function clearLogKeep() {
@@ -2598,6 +2600,12 @@ export async function mintLogGen() {
   const gen = crypto.randomUUID();
   await withTx(['device'], (tx) => {
     const store = tx.objectStore('device');
+    // The first one: the shell's log may be that of lost records. Here, since a
+    // start after a stop before the begin finds a generation. Not `true`: this
+    // store was not restored, and its loss is still to be told.
+    const had = store.get(LOG_GEN_KEY);
+    const keep = store.get(LOG_KEEP_KEY);
+    keep.onsuccess = () => { if (had.result === undefined && keep.result === undefined) store.put('first', LOG_KEEP_KEY); };
     store.delete(LOG_FILLED_KEY);
     store.put(gen, LOG_GEN_KEY);
   }, { durability: 'strict' });
@@ -2678,10 +2686,71 @@ export function confirmLogged(gen, rows) {
   });
 }
 
-// Set by the loss screen's restore, in the transaction that wrote its records
-// (rule S12): a store that carries it holds that whole file, whatever the
-// shell's state still says. Not a record, so never exported. A lost database
-// takes it along.
+// The rebuild of a lost store from the app's log `gen` (bd med-4kmt.14.5): all
+// of `rows` (one per id) or nothing, in one transaction. False, and nothing is
+// written, over a store with a generation or the keep mark: it lost nothing, or
+// was rebuilt or restored already, maybe by another page.
+// A store without a generation began empty after the loss, so its row under an
+// id of the log is a default or a setting changed since: the log's wins,
+// whatever the stamps. A row the log does not know was entered since: it stays,
+// and waits to be sent. Nothing is cleared, so a save of another page cannot
+// get lost in between.
+// From here on the store belongs to that log: no begin and no fill follows.
+// note: false for an app nobody had entered anything in.
+export function rebuildFromLog(gen, rows, { partial = false, behind = false, note = true } = {}) {
+  return withRecordsLock(async () => {
+    const byId = new Map(rows.map((r) => [r.recordId, r]));
+    let done;
+    let thrown;
+    await withTx(['records', 'device', 'sync_meta'], (tx) => {
+      done = false;
+      const records = tx.objectStore('records');
+      const device = tx.objectStore('device');
+      const own = device.get(LOG_GEN_KEY);
+      const keep = device.get(LOG_KEEP_KEY);
+      const here = records.getAll();
+      here.onsuccess = () => {
+        if (own.result !== undefined || keep.result !== undefined) return;
+        try {
+          let changed = false;
+          for (const r of here.result) {
+            const kept = byId.get(r.recordId);
+            if (!kept) device.put(r.clientTs, logWaitKey(r.recordId));
+            else if (r.clientTs > FLOOR_MAX_CLIENT_TS && (!sameBody(r, kept) || !r.deleted !== !kept.deleted)) changed = true;
+          }
+          for (const r of rows) records.put(r);
+          device.put(gen, LOG_GEN_KEY);
+          if (note) device.put({ partial, ...(behind && { behind }), changed }, RECORDS_BACK_KEY);
+          const meta = tx.objectStore('sync_meta');
+          meta.put(true, RESTORED_KEY);
+          meta.put(crypto.randomUUID(), IMPORT_GEN_KEY); // the store holds data, also without an entry (probeLocalRecords)
+          done = true;
+        } catch (err) { // a full phone can throw here
+          thrown = err;
+          abortFor(tx, err);
+        }
+      };
+    }).catch((err) => { throw thrown || err; });
+    if (done) {
+      invalidateRecords();
+      announce({ reset: true });
+    }
+    return done;
+  });
+}
+
+// For Today's note after a rebuild, until the person closes it:
+//   partial  the log was damaged
+//   behind   the log can lack saves (local-log.js logIsBehind)
+//   changed  a row the person saved over the empty store gave way to the log's
+const RECORDS_BACK_KEY = 'recordsBack';
+export const readRecordsBack = () => readDeviceValue(RECORDS_BACK_KEY);
+export const clearRecordsBack = () => deleteDeviceValue(RECORDS_BACK_KEY);
+
+// Set by the loss screen's restore and by a rebuild, in the transaction that
+// wrote the records (rule S12): a store that carries it holds all of them,
+// whatever the shell's state still says. Not a record, so never exported. A
+// lost database takes it along.
 const RESTORED_KEY = 'restoredAfterLoss';
 export function clearRestoredMark() {
   return withStore('sync_meta', 'readwrite', (store) => { store.delete(RESTORED_KEY); });
@@ -2696,16 +2765,18 @@ export function clearRestoredMark() {
 //             Every start writes rows of its own, the ledger cut, so `any`
 //             alone is also true over a store that lost everything.
 //   content   a live row of `types`; not looked for when `live` is false
-//   restored  the mark above
+//   restored  the mark above, or 'logKeep' as true, which every replace over a
+//             store without a generation leaves: that store is no loss either
 // pageOpen: the app runs, so a closed connection is reported like any other
 // read's, and the store is not reopened behind its back.
 export function probeLocalRecords(types, { live = true, pageOpen = false } = {}) {
   return withDb((db) => new Promise((resolve, reject) => {
-    const tx = db.transaction(['records', 'sync_meta'], 'readonly');
+    const tx = db.transaction(['records', 'sync_meta', 'device'], 'readonly');
     const store = tx.objectStore('records');
     const found = { any: false, kept: false, content: false, restored: false };
     const mark = tx.objectStore('sync_meta').get(RESTORED_KEY);
-    mark.onsuccess = () => { found.restored = mark.result === true; };
+    const keep = tx.objectStore('device').get(LOG_KEEP_KEY);
+    keep.onsuccess = () => { found.restored = mark.result === true || keep.result === true; };
     const gen = tx.objectStore('sync_meta').get(IMPORT_GEN_KEY);
     const left = [...types];
     const nextType = () => {

@@ -198,6 +198,13 @@ class NotificationsTest {
         assertEquals("an old page cancels nothing", 5, active().size)
         Notifications.schedule(c, "qa.test", rows, JSONArray().put("s:3"))
         assertEquals(setOf("s:2" to 0, "s:3" to 0, "dry-queue" to 0, null to 5), active())
+        // Built before s:3 was due, arriving after its ring (bd med-yrpo): the past item keeps it in the shade, and stores nothing.
+        val past = JSONObject().put("fireAtUnix", future - 3605).put("body", "b").put("tag", "s:3")
+        Notifications.schedule(c, "qa.test", JSONArray().put(past), JSONArray())
+        assertEquals("s:2 is named nowhere", setOf("s:3" to 0, "dry-queue" to 0, null to 5), active())
+        assertEquals(0, JSONArray(c.createDeviceProtectedStorageContext().getSharedPreferences("reminders", Context.MODE_PRIVATE).getString("rows", "[]")).length())
+        Notifications.schedule(c, "qa.test", JSONArray(), JSONArray())
+        assertEquals("the next list doesn't name it any more", setOf("dry-queue" to 0, null to 5), active())
     }
 
     @Test
@@ -443,6 +450,87 @@ class NotificationsTest {
             assertEquals("$name: the next alarm", (after + listOf(now + 7200)).min() * 1000, alarms.peekNextScheduledAlarm()!!.triggerAtTime)
         }
         prefs.edit().remove("qa").commit()
+        Notifications.clear(c)
+    }
+
+    /** bd med-9chj: a dose that came due and has not rung stays in the list a page sends before the alarm goes off. */
+    @Test
+    fun scheduleCarriesADueDoseThatHasNotRungWhileThePageHasItOpen() {
+        val c = RuntimeEnvironment.getApplication()
+        val nm = c.getSystemService(NotificationManager::class.java)
+        shadowOf(nm).setNotificationsEnabled(true)
+        ShadowAlarmManager.setCanScheduleExactAlarms(true)
+        val prefs = c.createDeviceProtectedStorageContext().getSharedPreferences("reminders", Context.MODE_PRIVATE)
+        val alarms = shadowOf(c.getSystemService(AlarmManager::class.java))
+        val now = System.currentTimeMillis() / 1000
+        val due = now - 3
+        val open = JSONArray(listOf("s:100"))
+        val next = med(now + 7200, tag = "s:900")
+        /** The rows due by now, after the stored [row] and a list of the page. */
+        fun after(row: JSONObject, posted: Long = 0, openTags: JSONArray? = open, host: String = "a.test", items: List<JSONObject> = listOf(next)): List<Long> {
+            Notifications.clear(c)
+            prefs.edit().putString("host", "a.test").putString("rows", JSONArray(listOf(row)).toString()).putLong("postedThrough", posted).commit()
+            Notifications.schedule(c, host, JSONArray(items), openTags)
+            val rows = JSONArray(prefs.getString("rows", "[]"))
+            return (0 until rows.length()).map { rows.getJSONObject(it).getLong("fireAtUnix") }.filter { it <= now }
+        }
+        val none = emptyList<Long>()
+        assertEquals("taken, skipped or deleted: not open", none, after(med(due), openTags = JSONArray()))
+        assertEquals("moved: open under its new time only", none, after(med(due), openTags = JSONArray(listOf("s:200")), items = listOf(med(now + 600, tag = "s:200"), next)))
+        assertEquals("rang already", none, after(med(due), posted = due))
+        // 4 and 6 minutes: also what a new process sees on a full phone that refused the "has rung" mark.
+        assertEquals("inside the 5 minutes", listOf(now - 240), after(med(now - 240)))
+        assertEquals("too long ago", none, after(med(now - 360)))
+        assertEquals("a page without openTags: as before", none, after(med(due), openTags = null))
+        assertEquals("another vault's row", none, after(med(due), host = "b.test"))
+        assertEquals("a row without a tag", none, after(med(due).apply { remove("tag") }))
+        assertEquals("the page built its list before the time", listOf(due), after(med(due), openTags = JSONArray(), items = listOf(med(due), next)))
+        assertEquals("open", listOf(due), after(med(due)))
+        /** The rows of the pressed tag once a list came while the press waits in the queue. */
+        fun pressed(row: JSONObject, a: JSONObject, items: List<JSONObject> = listOf(next)): List<Long> {
+            val tag = row.getString("tag")
+            assertEquals("open before the press", listOf(due), after(row, openTags = JSONArray(listOf(tag))))
+            prefs.edit().putString("actions@a.test", JSONArray(listOf(a)).toString()).commit()
+            Notifications.schedule(c, "a.test", JSONArray(items), JSONArray(listOf(tag)))
+            assertEquals("a list posts nothing", 0, nm.activeNotifications.size)
+            return times(JSONArray(prefs.getString("rows", "[]")), tag)
+        }
+        assertEquals("a Take not yet replayed removes it", none, pressed(med(due), press("take", now)))
+        assertEquals("so does a Skip", none, pressed(measure(due), measurePress("skip", now)))
+        assertEquals("a Snooze brings it back in 30 minutes, not now", listOf(now + Notifications.SNOOZE), pressed(med(due), press("snooze", now)))
+        // The same when the list was built before the dose was due and has it as a past item (bd med-yrpo).
+        assertEquals("a Take", none, pressed(med(due), press("take", now), listOf(med(due), next)))
+        assertEquals("a Snooze", listOf(now + Notifications.SNOOZE), pressed(med(due), press("snooze", now), listOf(med(due), next)))
+
+        // Snoozed in the app while the late ring waits: the dose stays open, so it rings; the snooze end comes too.
+        val snoozeEnd = med(now + 600)
+        assertEquals("open", listOf(due), after(med(due), items = listOf(snoozeEnd, next)))
+        Notifications.Fire().onReceive(c, android.content.Intent())
+        Notifications.schedule(c, "a.test", JSONArray(listOf(snoozeEnd, next)), open)
+        assertEquals("the snooze end stays, once", listOf(now + 600), times(JSONArray(prefs.getString("rows", "[]"))))
+        assertEquals("and has the alarm", (now + 600) * 1000, alarms.peekNextScheduledAlarm()!!.triggerAtTime)
+        nm.cancelAll()
+
+        Notifications.clear(c)
+        prefs.edit().putString("host", "a.test").putString("rows", JSONArray(listOf(med(due), med(due, tag = "s:200"), med(due, tag = "s:300"))).toString()).commit()
+        Notifications.schedule(c, "a.test", JSONArray(listOf(next)), JSONArray(listOf("s:100", "s:200")))
+        Notifications.Fire().onReceive(c, android.content.Intent())
+        assertEquals("doses due together: each open one rings", setOf("s:100", "s:200"), nm.activeNotifications.map { it.tag }.toSet())
+
+        val repeat = med(due + 3600)
+        assertEquals("open again", listOf(due), after(med(due)))
+        Notifications.schedule(c, "a.test", JSONArray(listOf(repeat, next)), open)
+        Notifications.schedule(c, "a.test", JSONArray(listOf(repeat, next)), open)
+        assertEquals("more lists before the alarm: one row, the repeat as planned", listOf(due + 3600, due), times(JSONArray(prefs.getString("rows", "[]"))))
+        assertEquals("the alarm is set for it", due * 1000, alarms.peekNextScheduledAlarm()!!.triggerAtTime)
+        Notifications.Fire().onReceive(c, android.content.Intent())
+        assertEquals("rings", listOf("s:100"), nm.activeNotifications.map { it.tag })
+        assertEquals("then the repeat", (due + 3600) * 1000, alarms.peekNextScheduledAlarm()!!.triggerAtTime)
+        nm.cancelAll()
+        Notifications.schedule(c, "a.test", JSONArray(listOf(repeat, next)), open)
+        assertEquals("still one repeat", listOf(due + 3600), times(JSONArray(prefs.getString("rows", "[]"))))
+        Notifications.Fire().onReceive(c, android.content.Intent())
+        assertEquals("not twice", 0, nm.activeNotifications.size)
         Notifications.clear(c)
     }
 

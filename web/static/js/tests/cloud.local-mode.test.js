@@ -1546,6 +1546,9 @@ describe('local-only mode native integration (med-o7zq.9)', () => {
         schedule.mockRejectedValueOnce(new Error('The operation couldn’t be completed'));
         front();
         await vi.waitFor(() => expect(state.textContent).toContain("Reminders couldn't be scheduled: The operation couldn’t be completed"));
+        // What the loss screen would say of the reminders already set.
+        const gone = () => window.localStorage.getItem('wg-reminders-gone');
+        expect(gone()).toBe('maybe');
         const chip = document.getElementById('local-notify-chip');
         expect(chip.textContent).toBe('Off');
         expect(chip.classList.contains('wg-chip--warn')).toBe(true);
@@ -1558,10 +1561,12 @@ describe('local-only mode native integration (med-o7zq.9)', () => {
         schedule.mockResolvedValueOnce(0);
         front();
         await vi.waitFor(() => expect(state.textContent).toContain('iOS accepted none of them'));
+        expect(gone()).toBe('yes');
 
         // The next schedule takes: now it is on.
         front();
         await vi.waitFor(() => expect(state.textContent).toBe('Reminders are on for this iPhone.'));
+        expect(gone()).toBeNull();
         expect(chip.textContent).toBe('On');
         expect(chip.classList.contains('wg-chip--ok')).toBe(true);
         expect(chip.classList.contains('wg-chip--warn')).toBe(false);
@@ -4686,7 +4691,13 @@ describe('local-only mode feedback (med-ta2n.20)', () => {
 
         // The key goes with the first try that reaches the shell, also when it answers "write failed" (MainActivity.kt,
         // Shell.swift local.reset; AppRestartTest.kt); a locked phone drops nothing, so the next try says it again.
-        it.each(['write failed', 'locked'])('204, then the shell answers "%s": the next try asks our server nothing and says dropAttest again', async (answer) => {
+        // Locked, the app runs on and may enroll again: our server is asked again, and its "unknown" is our own delete.
+        it.each([
+            ['write failed', 'asks our server nothing', 1, 'The erase did not finish: some of your data may still be on this phone.',
+                () => new Response('404 page not found\n', { status: 404 })], // would ask "Erase anyway?"
+            ['locked', 'asks our server again', 2, 'The erase did not finish. Your records are still on this phone',
+                () => new Response(JSON.stringify({ error: 'install_unknown' }), { status: 401 })],
+        ])('204, then the shell answers "%s": the next try %s and says dropAttest again', async (answer, _, asked, said, next) => {
             await bootSettled(attestedInstall());
             reply.erase = () => new Response(null, { status: 204 });
             const real = bridge.getMockImplementation();
@@ -4694,15 +4705,15 @@ describe('local-only mode feedback (med-ta2n.20)', () => {
                 if (op === 'local.reset') throw new Error(answer);
                 return real(op, args);
             });
-            await expect(env.window.CloudVault.eraseDevice({ win: eraseWin(true) })).rejects.toThrow('The erase did not finish: some of your data may still be on this phone.');
+            await expect(env.window.CloudVault.eraseDevice({ win: eraseWin(true) })).rejects.toThrow(said);
             expect(replace).not.toHaveBeenCalled();
             bridge.mockImplementation(real);
-            reply.erase = () => new Response('404 page not found\n', { status: 404 }); // would ask "Erase anyway?"
+            reply.erase = next;
             const win = eraseWin(false);
             expect(await env.window.CloudVault.eraseDevice({ win })).toEqual({ erased: true, installRecord: 'deleted' });
             expect(win.safeConfirm).not.toHaveBeenCalled();
             expect(replace).toHaveBeenCalledWith('/');
-            expect(paths().filter((p) => p === '/api/attest/delete')).toHaveLength(1);
+            expect(paths().filter((p) => p === '/api/attest/delete')).toHaveLength(asked);
             expect(resets()).toEqual([['local.reset', { dropAttest: true }], ['local.reset', { dropAttest: true }]]);
         });
 
@@ -4745,6 +4756,37 @@ describe('local-only mode feedback (med-ta2n.20)', () => {
             expect(await env.window.CloudVault.eraseDevice({ win: eraseWin(true) })).toEqual({ erased: true, installRecord: 'failed' });
             expect(env.window.localStorage.getItem('wg.marker')).toBeNull();
             expect(resets()).toEqual([['local.reset']]);
+            expect(replace).toHaveBeenCalledWith('/');
+        });
+
+        // The app's own log (bd med-4kmt.14.5) goes only after our server's part.
+        it('the phone keeps the log at first: the record is gone, everything on the phone stays, and a second erase goes through without a question', async () => {
+            await bootSettled(attestedInstall());
+            const answers = [
+                new Response(null, { status: 204, headers: { 'X-Attest-Challenge': 'c9' } }),
+                new Response(JSON.stringify({ error: 'install_unknown' }), { status: 401 }),
+            ];
+            reply.erase = () => answers.shift();
+            env.window.localStorage.setItem('wg.marker', '1');
+            const native = env.window.LocalNotifications.__native;
+            const { call } = native;
+            const erases = [];
+            native.call = async (op, ...args) => {
+                if (op === 'shell.ops') return ['shell.ops', 'log.erase'];
+                if (op !== 'log.erase') return call(op, ...args);
+                if (erases.push(answers.length) === 1) throw new Error('erase failed');
+                return {};
+            };
+            const win = eraseWin(true);
+            await expect(env.window.CloudVault.eraseDevice({ win })).rejects.toThrow('Your records are still on this phone');
+            expect(env.window.localStorage.getItem('wg.marker')).toBe('1');
+            expect(resets()).toEqual([]);
+            expect(replace).not.toHaveBeenCalled();
+            // "unknown" to our server because the first try deleted it: the key goes too.
+            expect(await env.window.CloudVault.eraseDevice({ win })).toEqual({ erased: true, installRecord: 'deleted' });
+            expect(resets()).toEqual([['local.reset', { dropAttest: true }]]);
+            expect(erases).toEqual([1, 0]); // each after the server's answer
+            expect(win.safeConfirm).not.toHaveBeenCalled();
             expect(replace).toHaveBeenCalledWith('/');
         });
 

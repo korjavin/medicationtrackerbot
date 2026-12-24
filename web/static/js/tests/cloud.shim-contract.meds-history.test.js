@@ -1171,6 +1171,18 @@ describe('cloud shim contract — intake state machine (web/domain/medintake.js)
             expect(await near(tied, at(11, 1))).toBe(slotId(at(14)));
         });
 
+        it('another medicine\'s dose does not count, however near', async () => {
+            const window = openEnv(daily('08:00'), [slot(at(8))]);
+            await env.records.put('medication', seedMedication({
+                recordId: 2, name: 'Metformin', schedule: JSON.stringify(daily('10:00')), created_at: iso(D - 30 * DAY_MS), clientTs: 1
+            }));
+            const other = `intake-2-${at(10) / 1000}`;
+            await env.records.put('intake', slot(at(10), { recordId: other, medication_id: 2 }));
+            const nearOf = async (med) => (await window.apiCall(`/api/doses/open-near?med=${med}&at=${encodeURIComponent(iso(at(10)))}`))?.occId;
+            expect(await nearOf(1)).toBe(slotId(at(8)));
+            expect(await nearOf(2)).toBe(other);
+        });
+
         it('weekly keeps to the two caps; an as-needed medicine never asks', async () => {
             const window = openEnv({ type: 'weekly', days: [1], times: ['08:00'] }, [slot(at(8))], at(23));
             expect(await near(window, at(3))).toBeNull();
@@ -1220,13 +1232,12 @@ describe('cloud shim contract — intake state machine (web/domain/medintake.js)
             expect((await window.apiCall(`/api/doses?from=${iso(at(0))}&to=${iso(at(21))}&status=due,snoozed`))).toEqual([]);
         });
 
-        // A look-up that never answers: the intake reads of openPlannedNear hang.
+        // A look-up that never answers: openPlannedNear's read of the intakes
+        // (listRaw) hangs. It must not throw, or the 2 s limit is never reached.
         const hangLookup = () => {
-            const real = env.records.changesSince;
-            env.records.changesSince = () => { throw new Error('no cache'); };
-            const list = env.records.list;
-            env.records.list = (type) => (type === 'intake' ? new Promise(() => {}) : list(type));
-            return () => { env.records.changesSince = real; env.records.list = list; };
+            const real = env.records.listRaw;
+            env.records.listRaw = (type) => (type === 'intake' ? new Promise(() => {}) : real(type));
+            return () => { env.records.listRaw = real; };
         };
 
         it('a look-up that never answers counts as none after 2 s, on the page\'s route', async () => {
@@ -1234,7 +1245,9 @@ describe('cloud shim contract — intake state machine (web/domain/medintake.js)
             hangLookup();
             const started = Date.now();
             expect(await window.apiCall(`/api/doses/open-near?med=1&at=${encodeURIComponent(iso(at(9)))}`)).toBeNull();
-            expect(Date.now() - started).toBeLessThan(4000);
+            const waited = Date.now() - started;
+            expect(waited).toBeGreaterThan(1900); // it hung, it did not fail
+            expect(waited).toBeLessThan(4000);
         });
 
         it('after an assistant\'s log a look-up that never answers still gives the answer, without the field', async () => {
@@ -1405,6 +1418,18 @@ describe('cloud shim contract — intake state machine (web/domain/medintake.js)
                 expect(rows[0].taken_at).toBe(elsewhere);
                 expect(await stockOf(window)).toBe(4);
                 expect(sheetOpen(window)).toBe(false);
+            });
+
+            it('skipped elsewhere while the question was open: Yes is refused, nothing is saved and the sheet stays', async () => {
+                const planned = localAt(0, 8);
+                const window = openSheet(planned, localAt(0, 9, 10));
+                const { done, modal } = await ask(window);
+                await window.apiCall('/api/doses/act', 'POST', { action: 'skip', occ_ids: [slotId(planned.getTime())] });
+                pick(modal, `Yes, the ${clockOf(planned)} dose`);
+                await done;
+                expect(window.safeToast.mock.calls).toEqual([[expect.stringContaining('Couldn\'t update'), 'error']]);
+                expect((await intakes()).map((r) => r.status)).toEqual(['SKIPPED']);
+                expect(sheetOpen(window)).toBe(true);
             });
 
             it.each([['with', 0, 8], ['without', -3, 8]])('sheet closed during a slow look-up, %s a dose near: no question, nothing saved, a sheet opened since stays', async (_, day, hour) => {

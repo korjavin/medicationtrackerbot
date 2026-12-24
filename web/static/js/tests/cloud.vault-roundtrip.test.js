@@ -579,6 +579,8 @@ describe('cloud vault round-trip (web/domain/vault.js)', () => {
       // Library aliases are cloud-only too (med-l5yr.1).
       for (const row of d.workouts?.library || []) { delete row.equipment_id; delete row.aliases; }
       for (const row of d.workouts?.exercises || []) delete row.equipment_id;
+      // The sessions that moved the plan on are cloud-only (med-909d).
+      for (const r of d.workouts?.rotations || []) delete r.moved_by_session_ids;
       // Food product match key + learnt aliases are cloud-only (med-5jq.3).
       for (const p of d.food?.products || []) { delete p.name_key; delete p.aliases; }
       // scheduled_date / last_session_date are DATE columns: the bot re-emits them

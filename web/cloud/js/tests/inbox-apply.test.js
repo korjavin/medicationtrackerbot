@@ -3249,7 +3249,7 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
         vi.resetModules();
         const { createInboxApplier: applier } = await import('../inbox-apply.js');
         const { drainInbox, startInboxPolling } = await import('../inbox.js');
-        const p = { records, model, online: true, asked: 0, requests: [], editReply: vi.fn(async () => {}) };
+        const p = { records, model, online: true, uploads: true, wiped: false, asked: 0, requests: [], editReply: vi.fn(async () => {}) };
         const request = async (url, init = {}) => {
             p.requests.push(`${init.method || 'GET'} ${url}`);
             if (/^\/api\/(inbox|version)/.test(url)) {
@@ -3264,8 +3264,9 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
             p.asked += 1;
             return answer({ role: 'assistant', ...(await p.model()) });
         };
-        const apply = applier({ accountId: 'a' }, { records, now: () => Date.now(), editReply: p.editReply, rearmRefire: vi.fn(), cancelRefire: vi.fn() });
-        const ports = { apply, records, fetchImpl: request, flush: async () => true, wedged: async () => false, watch: async () => async () => false };
+        const store = { records, flush: async () => p.uploads, watch: async () => async () => p.wiped };
+        const apply = applier({ accountId: 'a' }, { ...store, now: () => Date.now(), editReply: p.editReply, rearmRefire: vi.fn(), cancelRefire: vi.fn() });
+        const ports = { ...store, apply, fetchImpl: request, wedged: async () => false };
         p.drain = () => pageFetch.run(request, () => drainInbox({ accountId: 'a' }, ports));
         p.poll = () => startInboxPolling({ accountId: 'a' }, { ...ports, doc: null, drain: p.drain });
         p.count = async (type) => (await records.list(type)).filter((r) => !r.deleted).length;
@@ -3781,6 +3782,310 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
         expect((await records.list('medication')).find((m) => m.recordId === 'med-a').inventory_count).toBe(29);
         expect(b.replies().at(-1)).toBe(action === 'confirm' ? ALREADY_TEXT : DONE_TEXT);
         expect(box.rows).toEqual([]);
+    });
+
+    // bd med-r30u — one planned dose, told in two ways, is stored once; and
+    // "Not saved. Try again" is never said about a dose that is there.
+    describe('a planned dose is stored once', () => {
+        const TIMES = '{"type":"daily","times":["00:00"]}';
+        const ONCE_TEXT = `${DONE_TEXT} One dose came up twice and was recorded once. If you meant another dose, log it in the app.`;
+        const PLANNED = `intake-med-a-${SLOT_UNIX}`;
+        const iso = (sec) => new Date(sec * 1000).toISOString();
+        const logPast = (extra = {}, sec = MSG_UNIX) => call('medications.log_past', { medication_id: 'med-a', taken_at: iso(sec), ...extra });
+        const act = (id = PLANNED) => call('medications.doses.act', { action: 'take', occ_ids: [id] });
+        const both = (...turns) => ({ content: null, tool_calls: turns.flatMap((t) => t.tool_calls) });
+        const wrong = () => act('intake-med-a-1');
+        const button = (sec = MSG_UNIX + 1, action = 'confirm') => ({ ...confirmEvent, medication_ids: ['med-a'], action, at_unix: sec });
+
+        // The dose has no row yet, like most: the app plans it from the schedule.
+        async function planned({ verbosity = 'generic', times = TIMES, ownKey = false } = {}) {
+            const records = vault();
+            const put = (type, record) => records.put(type, { deleted: false, clientTs: 1, ...record });
+            await put('medication', { recordId: 'med-a', name: 'Lisinopril', dosage: '10mg', schedule: times, inventory_count: 30, created_at: '2025-12-01T00:00:00Z' });
+            await put('ledgercut', { recordId: 'ledgercut', clientTs: 0, at: iso(SLOT_UNIX - 86400) });
+            await put('reminderdeliverypref', { recordId: 'reminderdeliverypref', delivery: 'telegram', verbosity });
+            if (ownKey) {
+                await put('trialconsent', { recordId: 'trialconsent', ai: null, voice: null, tg: null, anon: null, updated_at: 1 });
+                await put('integrations', { recordId: 'integrations', openai: { api_key: 'test-key' } });
+            }
+            return records;
+        }
+        async function run(script, { events = [], records, now: sec = 5, text = free('took my pill') } = {}) {
+            const vaultRecords = records || await planned();
+            const box = mailbox(...events, text);
+            const p = await page(box, slowModel(1, ...script, done()), { records: vaultRecords });
+            const draining = p.drain();
+            await wait(sec);
+            await draining;
+            expect(box.rows).toEqual([]);
+            p.replies = () => p.editReply.mock.calls.filter(([id]) => id === text.reply_message_id).map(([, said]) => said); // not the button's
+            p.taken = async () => (await doseA(p)).filter((r) => r.status === 'TAKEN');
+            p.stock = async () => (await vaultRecords.list('medication')).find((m) => m.recordId === 'med-a').inventory_count;
+            return p;
+        }
+        async function expectOnce(p, text) {
+            expect((await p.taken()).map((r) => r.recordId)).toEqual([PLANNED]);
+            expect(await p.stock()).toBe(29);
+            expect(p.replies()).toEqual([text]);
+        }
+
+        it.each([['trial', false], ['own key', true]])('log_past is refused, the planned dose is taken instead: Done (%s)', async (_name, ownKey) => {
+            const p = await run([logPast(), act()], { records: await planned({ ownKey }) });
+            await expectOnce(p, DONE_TEXT);
+            expect(p.asked).toBe(3);
+            expect(p.requests.some((r) => r.includes('/api/trial/openai/'))).toBe(!ownKey);
+        });
+
+        it('under detailed the refusal does not show either', async () => {
+            const p = await run([logPast(), act()], { records: await planned({ verbosity: 'detailed' }) });
+            await expectOnce(p, `Noted\n\n${SAVED_LINE}`);
+        });
+
+        it.each([
+            ['the button first, then the text', button(MSG_UNIX - 60), [logPast(), act()], ALREADY_TEXT],
+            ['the text first, then the button', button(), [logPast(), act()], DONE_TEXT],
+            ['the button first, the model stops after the refusal', button(MSG_UNIX - 60), [logPast()], UNSURE_TEXT],
+            ['the button half an hour before, the same', button(MSG_UNIX - 1800), [logPast()], UNSURE_TEXT],
+            ['the text first, the button waits, the model stops after the refusal', button(), [logPast()], UNSURE_TEXT],
+            ['doses.act, then log_past as well', button(), [act(), logPast()], UNSURE_TEXT],
+        ])('one dose, whichever way comes first: %s', async (_name, event, script, text) => {
+            await expectOnce(await run(script, { events: [event] }), text);
+        });
+
+        it('"took another one" is stored next to the planned dose, also while that one is still due', async () => {
+            const due = await run([logPast({ extra: true })]);
+            expect(await due.taken()).toMatchObject([{ recordId: expect.stringMatching(/^intake-manual-/) }]);
+            expect(due.replies()).toEqual([DONE_TEXT]);
+
+            const corrected = await run([logPast(), logPast({ extra: 'true' })], { events: [button(MSG_UNIX - 60)] });
+            expect(await corrected.taken()).toHaveLength(2);
+            expect(await corrected.stock()).toBe(28);
+            expect(corrected.replies()).toEqual([DONE_TEXT]);
+        });
+
+        it('a model that only repeats the refused call stops at the round limit and stores nothing', async () => {
+            const p = await run(Array.from({ length: 8 }, () => logPast()), { now: 15 });
+            expect(p.asked).toBe(9);
+            expect(await p.taken()).toEqual([]);
+            expect(p.replies()).toEqual([NOT_SAVED_TEXT]);
+        });
+
+        it.each([
+            ['the same call repeated, then the dose', [logPast(), logPast(), act()], ONCE_TEXT],
+            ['the same call repeated, then one extra dose', [logPast(), logPast(), logPast({ extra: true })], ONCE_TEXT],
+            ['the same call three times, then the dose', [logPast(), logPast(), logPast(), act()], UNSURE_TEXT],
+            ['two doses refused in one step, one taken', [both(logPast(), logPast({}, SLOT_UNIX + 43200)), act()], UNSURE_TEXT],
+            ['two doses refused one after the other, one taken', [logPast(), logPast({}, SLOT_UNIX + 43200), act()], UNSURE_TEXT],
+            ['refused, then skipped instead', [logPast(), call('medications.doses.act', { action: 'skip', occ_ids: [PLANNED] })], UNSURE_TEXT],
+            ['refused, then another medicine taken', [logPast(), ibuprofen()], UNSURE_TEXT],
+        ])('only as many doses as were refused make it good: %s', async (_name, script, text) => {
+            expect((await run(script)).replies()).toEqual([text]);
+        });
+
+        it('two planned doses, refused and then both taken: Done', async () => {
+            const evening = SLOT_UNIX + 3 * 3600;
+            const records = await planned({ times: '{"type":"daily","times":["00:00","03:00"]}' });
+            const p = await run([logPast({}, SLOT_UNIX), act(), logPast({}, evening), act(`intake-med-a-${evening}`)], { records });
+            expect(await p.taken()).toHaveLength(2);
+            expect(p.replies()).toEqual([DONE_TEXT]);
+        });
+
+        // "BP 120/80 and took another one", the planned dose taken with the button.
+        const pressure = () => call('health.bp.create', { measured_at: iso(MSG_UNIX), systolic: 120, diastolic: 80 });
+        it.each([
+            ['the taken dose stood in for the other one', [pressure(), logPast(), act()], 1, ONCE_TEXT],
+            ['the same, the reading last', [logPast(), act(), pressure()], 1, ONCE_TEXT],
+            ['the taken dose looked at, then the extra one stored', [pressure(), logPast(), act(), logPast({ extra: true })], 2, DONE_TEXT],
+        ])('another saved entry does not hide a dose that was not stored: %s', async (_name, script, doses, text) => {
+            for (const verbosity of ['generic', 'detailed']) {
+                const p = await run(script, { records: await planned({ verbosity }), events: [button(MSG_UNIX - 60)] });
+                expect(await p.taken()).toHaveLength(doses);
+                expect(await p.stock()).toBe(30 - doses);
+                expect(p.replies()).toEqual([verbosity === 'generic' ? text : `Noted\n\n${text.replace(DONE_TEXT, SAVED_LINE)}`]);
+            }
+        });
+
+        it('the taken doses of two medicines stood in: check the app', async () => {
+            const records = await planned();
+            await records.put('medication', { recordId: 'med-b', name: 'Amlodipine', dosage: '5mg', schedule: TIMES, created_at: '2025-12-01T00:00:00Z', deleted: false, clientTs: 1 });
+            const other = call('medications.log_past', { medication_id: 'med-b', taken_at: iso(MSG_UNIX) });
+            const p = await run([pressure(), both(logPast(), other), both(act(), act(`intake-med-b-${SLOT_UNIX}`))], {
+                records, events: [{ ...button(MSG_UNIX - 60), medication_ids: ['med-a', 'med-b'] }],
+            });
+            expect(p.replies()).toEqual([UNSURE_TEXT]);
+        });
+
+        it('one dose saved and named twice, another one there already: check the app', async () => {
+            const evening = SLOT_UNIX + 3 * 3600;
+            const records = await planned({ times: '{"type":"daily","times":["00:00","03:00"]}' });
+            await createIntakeDomain({ records, now: () => evening * 1000, timeZone: 'UTC', via: 'app' }).act({ occIds: [`intake-med-a-${evening}`], action: 'take' });
+            const p = await run([logPast(), act(), act(), logPast({}, evening), act(`intake-med-a-${evening}`)], { records, now: 10 });
+            expect(await p.taken()).toHaveLength(2);
+            expect(p.replies()).toEqual([UNSURE_TEXT]);
+        });
+
+        it('the refusal tells the model to keep the time the person named', async () => {
+            const router = createInboxRouter({ accountId: 'a' }, { records: await planned(), now: () => DRAIN_MS, timeZone: 'UTC' });
+            await expect(router('/api/medications/log-past', 'POST', { medication_id: 'med-a', taken_at: SLOT_ISO })).rejects.toThrow('and the same taken_at');
+        });
+
+        // The ways to "Not saved": a failed call, a failed model, an empty answer
+        // (detailed), and a run cut short twice.
+        const failing = {
+            'a call failed': [[wrong()]],
+            'the model failed': [[new Error('offline')]],
+            'an empty answer': [[{ content: '' }], 'detailed'],
+            'cut short twice': [[], 'generic', true],
+        };
+        const cases = Object.entries(failing).map(([name, args]) => [name, ...args]);
+        async function fail([script, verbosity = 'generic', cut = false], setup = async () => {}, events = []) {
+            const records = await planned({ verbosity });
+            if (cut) await records.put('tgagentrun', { recordId: `tgtext-${events.length + 1}`, clientTs: 1, deleted: false, startedAt: DRAIN_MS - 3600_000, attempts: 1 });
+            await setup(records);
+            return (await run(script, { records, events })).replies();
+        }
+        const inApp = (atMs, action = 'take') => (records) => createIntakeDomain({ records, now: () => atMs, timeZone: 'UTC', via: 'app' })
+            .act({ occIds: [PLANNED], action, takenAt: SLOT_ISO });
+
+        it.each(cases)('"Not saved" gives way when the dose was taken since the message: %s', async (_name, ...args) => {
+            expect(await fail(args, inApp((MSG_UNIX + 30) * 1000))).toEqual([UNSURE_TEXT]); // in the app, for an earlier time
+            expect(await fail(args, undefined, [button()])).toEqual([UNSURE_TEXT]); // the button, still in the mailbox
+        });
+
+        it.each(cases)('"Not saved" stays when nothing was taken since: %s', async (_name, ...args) => {
+            expect(await fail(args)).toEqual([NOT_SAVED_TEXT]);
+            expect(await fail(args, inApp((MSG_UNIX - 1800) * 1000))).toEqual([NOT_SAVED_TEXT]); // long before
+            expect(await fail(args, undefined, [button(MSG_UNIX - 1800)])).toEqual([NOT_SAVED_TEXT]); // long before, applied only now
+            expect(await fail(args, inApp((MSG_UNIX + 30) * 1000, 'skip'))).toEqual([NOT_SAVED_TEXT]);
+            expect(await fail(args, undefined, [button(MSG_UNIX + 1, 'snooze')])).toEqual([NOT_SAVED_TEXT]);
+        });
+
+        it('the first message saved the dose for an earlier time, the same message sent again fails: check the app', async () => {
+            const records = await planned();
+            const early = call('medications.doses.act', { action: 'take', occ_ids: [PLANNED], taken_at: SLOT_ISO });
+            const p = await run([early, done(), new Error('offline')], { records, events: [free('took my pill')], text: free('took my pill', 600), now: 10 });
+            expect(await p.taken()).toMatchObject([{ recordId: PLANNED, taken_at: SLOT_ISO }]);
+            expect(p.replies()).toEqual([UNSURE_TEXT]);
+        });
+
+        it('the assistant saved the dose, it was undone and tapped long before a message that fails: Not saved', async () => {
+            const records = await planned();
+            const early = call('medications.doses.act', { action: 'take', occ_ids: [PLANNED], taken_at: SLOT_ISO });
+            await run([early], { records });
+            const row = (await records.list('intake')).find((r) => r.recordId === PLANNED);
+            await records.put('intake', { ...row, status: 'PENDING', taken_at: null, via: 'app', rev: row.rev + 1, acted_at: iso(MSG_UNIX + 60) });
+            const p = await run([new Error('offline')], { records, events: [button(MSG_UNIX + 1800)], text: free('BP 120 over 80', 3600), now: 10 });
+            expect(await p.taken()).toMatchObject([{ recordId: PLANNED, taken_at: iso(MSG_UNIX + 1800) }]);
+            expect(p.replies()).toEqual([NOT_SAVED_TEXT]);
+        });
+
+        it.each([`${PLANNED}-tz_step`, 'intake-med-a-step'])('a stored dose with another id makes the refusal good as well (%s)', async (id) => {
+            const stepped = async () => {
+                const records = await planned();
+                await records.put('intake', { ...seed().intake[0], recordId: id, source: 'tz_step' });
+                return records;
+            };
+            const p = await run([logPast(), act(id)], { records: await stepped() });
+            expect((await p.taken()).map((r) => r.recordId)).toEqual([id]);
+            expect(p.replies()).toEqual([DONE_TEXT]);
+            // Two doses told, one dose taken under both its names: one is missing.
+            const two = await run([both(logPast(), logPast()), act(id), act()], { records: await stepped() });
+            expect((await two.taken()).map((r) => r.recordId)).toEqual([id]);
+            expect(two.replies()).toEqual([UNSURE_TEXT]);
+        });
+
+        // With bd med-rxhu: the answer waits until what the run saved is uploaded.
+        describe('while nothing can be uploaded', () => {
+            const note = () => call('health.notes.create', { content: 'dizzy' });
+            async function offline(script, { events = [] } = {}) {
+                const box = mailbox(free('took my pill'), ...events);
+                const p = await page(box, slowModel(1, ...script, done()), { records: await planned() });
+                p.pass = async () => {
+                    const draining = p.drain();
+                    await wait(10);
+                    return draining;
+                };
+                p.replies = () => p.editReply.mock.calls.filter(([id]) => id === 500).map(([, said]) => said);
+                p.taken = async () => (await doseA(p)).filter((r) => r.status === 'TAKEN').map((r) => r.recordId);
+                p.uploads = false;
+                p.box = box;
+                return p;
+            }
+
+            it.each([
+                ['the planned dose', [act()], [PLANNED], DONE_TEXT],
+                ['refused, then the planned dose', [logPast(), act()], [PLANNED], DONE_TEXT],
+                ['refused, then an extra dose', [logPast(), logPast({ extra: true })], [expect.stringMatching(/^intake-manual-/)], DONE_TEXT],
+                ['a note, and a dose that stays refused', [note(), logPast()], [], UNSURE_TEXT],
+            ])('something was saved: no answer before the upload, then one (%s)', async (_name, script, doses, text) => {
+                const p = await offline(script);
+                for (let i = 0; i < 2; i += 1) {
+                    expect(await p.pass()).toEqual(PAUSED);
+                    expect(p.replies()).toEqual([]);
+                }
+                expect((await p.records.list('tgagentrun'))[0].reply).toBeUndefined();
+                const { asked } = p;
+                p.uploads = true;
+                expect(await p.pass()).toEqual({ applied: 1, failed: 0 });
+                expect(p.replies()).toEqual([text]);
+                expect(await p.taken()).toEqual(doses);
+                expect(p.asked).toBe(asked);
+                expect(p.box.rows).toEqual([]);
+            });
+
+            it.each([
+                ['nothing else', [], NOT_SAVED_TEXT, 0],
+                ['the button for that dose waits behind it', [button()], UNSURE_TEXT, 1],
+            ])('a refused extra dose saved nothing, so its answer does not wait: %s', async (_name, events, text, doses) => {
+                const p = await offline([logPast()], { events });
+                await p.pass();
+                expect(p.replies()).toEqual([text]);
+                expect(p.box.rows).toHaveLength(1 + events.length); // nothing is acked without an upload
+                p.uploads = true;
+                await p.pass();
+                expect(new Set(p.replies())).toEqual(new Set([text]));
+                expect(await p.taken()).toHaveLength(doses);
+                expect(p.asked).toBe(2);
+                expect(p.box.rows).toEqual([]);
+            });
+
+            it('a reset while "Not saved" looks for waiting buttons: no answer, and the next pass runs the message', async () => {
+                const p = await offline([logPast(), done(), act()]);
+                p.uploads = true;
+                const { serve } = p.box;
+                let lists = 0;
+                p.box.serve = (url, init = {}) => {
+                    if (url === '/api/inbox' && !init.method && (lists += 1) === 2) p.wiped = true;
+                    return serve(url, init);
+                };
+                expect(await p.pass()).toEqual(HELD);
+                expect(lists).toBe(2);
+                expect(p.replies()).toEqual([]);
+                expect((await p.records.list('tgagentrun'))[0].reply).toBeUndefined();
+
+                p.wiped = false;
+                (await p.records.list('tgagentrun')).forEach((r) => p.records.del('tgagentrun', r.recordId)); // the reset took it
+                expect(await p.pass()).toEqual({ applied: 1, failed: 0 });
+                expect(p.replies()).toEqual([DONE_TEXT]);
+                expect(await p.taken()).toEqual([PLANNED]);
+            });
+        });
+
+        it('a mailbox that cannot be read may hold a button: check the app', async () => {
+            const box = mailbox(free('took my pill'));
+            const p = await page(box, slowModel(1, wrong(), done()), { records: await planned() });
+            const { serve } = box;
+            let lists = 0;
+            box.serve = (url, init = {}) => {
+                if (url === '/api/inbox' && !init.method && (lists += 1) === 2) throw new TypeError('Failed to fetch');
+                return serve(url, init);
+            };
+            const draining = p.drain();
+            await wait(5);
+            await draining;
+            expect(p.replies()).toEqual([UNSURE_TEXT]);
+            expect(lists).toBe(2);
+        });
     });
 
     it('commands, photos and reminder buttons are never claimed', async () => {
