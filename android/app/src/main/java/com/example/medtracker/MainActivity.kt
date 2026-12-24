@@ -455,6 +455,7 @@ class MainActivity : Activity() {
      */
     override fun onStop() {
         super.onStop()
+        AppRestart.keepNote(this)
         if (!getSystemService(PowerManager::class.java).isInteractive || !(outbound || prompting)) {
             lock.background()
             applyLock()

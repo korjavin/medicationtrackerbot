@@ -200,6 +200,7 @@ describe('Meds timeline v2 (TL1–TL4)', () => {
     beforeEach(() => {
         env = loadFrontendEnv();
         env.window.Date.now = () => NOW;
+        env.loadMeds = env.window.loadMeds;
         env.window.loadMeds = async () => {};
     });
 
@@ -1584,6 +1585,30 @@ describe('Meds timeline v2 (TL1–TL4)', () => {
         expect(list.querySelector('.wg-section')).toBeNull();
         expect(list.querySelector('.wg-tl-focus')).toBeNull();
         expect(document.getElementById('add-btn').hidden).toBe(true);
+    });
+
+    it('the medicines could not be read: an error with Retry, never "No medications yet"; Retry reads them again', async () => {
+        const { document, window } = env;
+        document.documentElement.classList.add('wg-local-vault');
+        window.loadMeds = env.loadMeds;
+        window.medications = [];
+        let fails = true;
+        const reads = [];
+        window.apiCall = vi.fn(async (path) => {
+            if (String(path).startsWith('/api/doses')) return [];
+            if (!String(path).startsWith('/api/medications')) return null;
+            reads.push(path);
+            return fails ? null : MEDS;
+        });
+        await window.loadTimeline();
+        const list = document.getElementById('med-timeline-list');
+        expect(text(list)).toBe('Couldn’t load this.Retry');
+        fails = false;
+        const before = reads.length;
+        await window.loadTimeline();
+        expect(reads.length).toBe(before + 1);
+        expect(text(list)).not.toContain('Couldn’t load this.');
+        document.documentElement.classList.remove('wg-local-vault');
     });
 
     it('a route that does not answer leaves no blank pane', async () => {

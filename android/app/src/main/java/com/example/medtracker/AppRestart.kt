@@ -23,6 +23,7 @@ object AppRestart {
     private const val AT = "wgRestartAt"
     private const val NOTE = "wgRestartNote"
     private const val FULL = "wgRestartFull"
+    private const val RANG = "wgRestartRang"
     /** A process younger than this at the call continues the row, an older one starts it again. */
     private const val ROW_MS = 60_000L
     private const val STAMP_MS = 10_000L
@@ -32,7 +33,7 @@ object AppRestart {
     val count get() = carried ?: 0
     /** The launch says the message is still owed: a full phone may not have stored it ([LocalState.owed]). */
     internal var note = false
-    /** What the owed message may add: the page said the phone had no room. Only in the launch, so false after a mere end. */
+    /** What the owed message may add: its own restart said the phone had no room. Only in the launch, so false after a mere end. */
     internal var full = false
 
     /** Every MainActivity.onCreate, before the page loads. [rebuilt]: Android made the activity again from its saved state. */
@@ -44,7 +45,15 @@ object AppRestart {
         full = note && intent?.getBooleanExtra(FULL, false) == true
         // An alarm that went off while the last process ended is lost, and with it the next one. Here, not in
         // local.state: the app may stay locked, or stop at "can't be opened", where no page sends a new list.
-        if (count > 0 || LocalState.owed(c)) runCatching { Notifications.arm(c) }
+        if (count > 0 || LocalState.owed(c)) runCatching {
+            Notifications.armAfterRestart(c, intent?.getLongExtra(RANG, 0L).takeIf { n != null })
+        }
+        keepNote(c)
+    }
+
+    /** Only the launch may hold the message (the disk refused it), and it ends with this process: tried again here and in onStop. */
+    fun keepNote(c: Context) {
+        if (note) runCatching { LocalState.owe(c) }
     }
 
     /**
@@ -83,14 +92,18 @@ object AppRestart {
         runCatching {
             // An empty commit() writes what apply() left waiting. Best effort: the phone is full.
             if (!shell.edit().commit()) diag("shell restart settings not stored")
-            if (owes && !LocalState.owe(a)) diag("shell restart message not stored")
+            if ((owes || note) && !LocalState.owe(a)) diag("shell restart message not stored")
             diag("shell restart ${if (start) "n=$n" else "end only"}")
             if (!log.edit().commit()) Log.w("AppRestart", "diagnostics not stored")
         }
+        val t0 = SystemClock.elapsedRealtime()
+        runCatching { Notifications.beforeEnd(a, last = !start) }
+        Log.i("AppRestart", "reminders ms=${SystemClock.elapsedRealtime() - t0}")
+        val rang = runCatching { Notifications.posted(a) }.getOrDefault(0L)
         if (start) runCatching {
             a.startActivity(
                 Intent.makeRestartActivityTask(a.componentName).putExtra(COUNT, n)
-                    .putExtra(NOTE, owes || LocalState.owed(a)).putExtra(FULL, full || this.full).putExtra(AT, SystemClock.elapsedRealtime())
+                    .putExtra(NOTE, owes || LocalState.owed(a)).putExtra(FULL, full && owes || this.full).putExtra(RANG, rang).putExtra(AT, SystemClock.elapsedRealtime())
             )
         }.onFailure { Log.w("AppRestart", "not started again: ${it.javaClass.simpleName}") }
         // The app disappears in front of the person. Android itself draws this, also once our process is gone.

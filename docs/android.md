@@ -1278,8 +1278,10 @@ a forced throw and a forced out-of-memory do not stop the start;
 **`app-restart`** (bd med-4kmt.19; dispatch alone, on API 34 = WebView 113 and API
 35 = WebView 124): [the restart](#the-restart-on-a-full-phone-bd-med-4kmt19) called on
 the plain document. In front: a new process, the cut's line before its first WebView
-line, never "in-use", 1, 2, 3 in a row, 2 with `fresh`, a message sent behind the
-call unanswered. In the background: nothing starts; opened by hand 0 and the message
+line, never "in-use" at its end, 1, 2, 3 in a row, also with `quiet` (no message, an owed
+one stays), 2 with `fresh`, a message sent behind the call unanswered. A fourth within a
+minute: ended, not started, the system message on the screen, also without the
+notification permission. In the background: nothing starts; opened by hand 0 and the message
 owed. Ended by hand after a restart, opened from the launcher and from Recents: 0.
 
 **`lock-prompt`** (bd med-5yht; dispatch alone, on API 34 and 35, ~30 min): the
@@ -1292,6 +1294,12 @@ window before the PIN. `results.lockPrompt.count` holds the numbers,
 `lock-prompt-events.txt` the resume, focus and prompt times of each return. A
 try in which Android killed the app as not responding (the software GPU can need
 6 s for one page frame) is listed in `killed` and made again, at most 5 in all.
+
+**`reminder-press-full`** (bd med-5zu8; dispatch alone): Take, Skip and Snooze
+30 min pressed on a completely full disk ([`full-disk.mjs`](../android/qa/full-disk.mjs)).
+The reminder stays and nothing is stored, also after the process ended; with room
+the same press counts once (Take: one dose, stock down by one, also one open later;
+Snooze: one alarm, 30 min after the second press).
 
 **`reminder-restricted`** (bd med-nt9p.78; dispatch alone, it opens the run's
 invite without claiming it): `notifications.restriction` follows the app's
@@ -1696,7 +1704,8 @@ WebView 113.
   bytes=<n>` (with `unsynced <class>` if only the sync failed), `clean`, `bad`, `no-folder`, `no-log`, `not-needed` (the WebView is
   new enough), `changed` (the file grew while it was read) or `error <class>`;
   for the MANIFEST also `no-current`, `no-name` and `no-file`. `no-folder`,
-  `not-needed`, `no-lock`, `in-use` (another process has the database open) and an
+  `not-needed`, `no-lock`, `in-use` (another process has the database open; tried again
+  for about a second [after a restart](#the-restart-on-a-full-phone-bd-med-4kmt19)) and an
   error while taking the lock stand for both files, in the log's line.
   The two times add up to all that the check adds to a start, but for storing the
   last line. No path, no content. `clean`, `not-needed` and `no-folder` say that nothing was
@@ -1741,7 +1750,8 @@ opened it again; Android 15, WebView 124). So the page opens nothing, calls
 `app.restart`, and the new process makes the cut before the first WebView
 ([`AppRestart.kt`](../android/app/src/main/java/com/example/medtracker/AppRestart.kt)).
 
-- **Order:** the page's process is ended (`WebViewRenderProcess.terminate()`;
+- **Order:** the page's process is ended (`WebViewRenderProcess.terminate()`, where the
+  WebView has a process of its own;
   `destroy()` alone only queues its work on the thread that ends here), the `shell`
   and `diag` settings still waiting in `apply()` are written, the owed message is
   noted, the app is started again, its process ends. Nothing after the first step
@@ -1763,19 +1773,40 @@ opened it again; Android 15, WebView 124). So the page opens nothing, calls
 - **`note`**: the app restarted by itself and the page has not told the person yet. In
   `wg_local_state`, set by a restart without `fresh` or `quiet`; cleared by
   `local.state {noted: true}`, `local.reset` and `LocalWipe.run`. A full phone may
-  refuse it, so the launch carries it too, under the number's rule. It is missing only
-  when it could not be stored and the app was not started again.
+  refuse it, so the launch carries it too, under the number's rule, and each start, stop
+  and restart tries to store it again. It is missing only when the disk refused it up to
+  the end of a process that no restart followed.
 - **`quiet`**: `app.restart {quiet: true}` counts like any other, but sets no new `note`
   and keeps an owed one: the start's first reading failed, no save was lost.
 - **`full`**: `app.restart {full: true}` said that the phone had no room, for the
   message's extra line. Only in the launch, never stored: `false` after a restart that
-  only ended the app. It ends with the message.
+  only ended the app. It ends with the message. Only a restart that sets a message counts:
+  with `quiet` or `fresh` it is ignored, and an owed message keeps what it said.
 - **Reminders:** an alarm that goes off while the process ends is lost, and with it the
   next one. The first start after a restart sets it again from the stored rows, also
-  behind the app lock and at "can't be opened".
+  behind the app lock and at "can't be opened". On a full
+  phone a past row on the disk may have rung already, and the dose been taken. So a past
+  row rings only if it came due in the last minute, or while the phone was off or
+  starting (up to an hour ago, as after every boot), and never if the old process knew
+  that it was posted: the launch carries that. Without the exact-alarm grant any past row
+  of the last hour rings that the old process didn't know as posted: its late alarm may
+  still have been to come. Before the end the shell writes the list again, if the disk
+  takes it now, and an end without a start sets the alarm again too.
+  Limits, all on a phone that stays full: a later repeat of a dose already taken can ring
+  while no page starts (app lock, "can't be opened"), because the old list still names it;
+  a reminder that rang while the disk refused the mark can ring once more after Android
+  ended the app by itself; one that came due later than 2 minutes after the phone started,
+  before Android told the app of the start or while its first alarm was still inexact,
+  doesn't ring if the app is opened first and restarts. Today shows the dose. Take on a
+  reminder shown twice records one dose.
+- **The old process still has the database open** (`in-use`): the cut is tried again for
+  about a second, only in a process a restart started and before its first WebView. If
+  it is still held then, `local.state` answers `restarts: 3`: the page opens nothing and
+  shows "can't be opened". The first `in-use` line stays in the log also when a later try
+  worked: the last line of a start counts.
 - **A save picker answered after the process ended:** the file to save is gone. The
-  empty document the picker has just made is deleted, and the app says that the file
-  could not be saved. A file with content, or an older one, is never deleted.
+  app says that the file could not be saved. Limit: the document the picker made stays,
+  empty. It is not deleted, because nothing proves that it isn't the person's own file.
 
 Limits: another app can start the activity with a forged number, which shows one
 "can't be opened" screen and touches no record. A running rest timer, an opening

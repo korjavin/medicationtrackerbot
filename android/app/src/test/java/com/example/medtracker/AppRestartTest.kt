@@ -275,6 +275,20 @@ class AppRestartTest {
         assertFalse("shown", full(JSONObject().put("noted", true)))
         nextProcess(restart(args = fresh)!!)
         assertFalse(full())
+        // full belongs to the message its own restart sets: quiet and fresh set none, and an older one keeps what it said.
+        AppRestart.carried = 0
+        nextProcess(restart()!!)
+        for (other in listOf("fresh", "quiet")) {
+            nextProcess(restart(args = JSONObject().put(other, true).put("full", true))!!)
+            assertTrue(LocalState.owed(c))
+            assertFalse("$other adds nothing to an older message", full())
+        }
+        AppRestart.carried = 0
+        nextProcess(restart(args = JSONObject().put("full", true))!!)
+        for (other in listOf("fresh", "quiet")) {
+            nextProcess(restart(args = JSONObject().put(other, true))!!)
+            assertTrue("$other takes nothing from it", full())
+        }
         restart(activity(resumed = false), JSONObject().put("full", true))
         nextProcess(Intent())
         assertTrue(LocalState.owed(c))
@@ -300,6 +314,129 @@ class AppRestartTest {
         LocalState.shown(c)
         assertNull("no restart before", next { nextProcess(Intent()) })
         Notifications.clear(c)
+    }
+
+    /** Rows as an earlier process left them on the disk, and what rings after a restart. The phone has run for two hours. */
+    private fun afterRestart(sent: Intent, posted: Long, vararg rows: Pair<String, Long>, exact: Boolean = true, more: () -> Unit = {}): List<String> {
+        val nm = c.getSystemService(NotificationManager::class.java)
+        shadowOf(nm).setNotificationsEnabled(true)
+        ShadowAlarmManager.setCanScheduleExactAlarms(exact)
+        val alarms = c.getSystemService(AlarmManager::class.java)
+        val now = System.currentTimeMillis() / 1000
+        nm.cancelAll()
+        val list = (rows.toList() + ("later" to now + 600)).map { (tag, at) -> JSONObject().put("fireAtUnix", at).put("body", "b").put("tag", "s:$tag") }
+        c.createDeviceProtectedStorageContext().getSharedPreferences("reminders", Context.MODE_PRIVATE)
+            .edit().clear().putString("host", LocalOrigin.HOST).putString("rows", JSONArray(list).toString()).putLong("postedThrough", posted).commit()
+        nextProcess(sent)
+        more()
+        // The alarm goes off only for what is due.
+        while (shadowOf(alarms).peekNextScheduledAlarm()!!.triggerAtTime / 1000 < now + 600) Notifications.Fire().onReceive(c, Intent())
+        return nm.activeNotifications.map { it.tag }.also { Notifications.clear(c) }
+    }
+
+    /** The disk of a full phone may still hold a row that rang and was taken; one that fell into the restart must come. */
+    @Test
+    fun afterARestartNothingRingsASecondTime() {
+        val sent = restart()!!
+        ShadowSystemClock.advanceBy(Duration.ofHours(2))
+        val now = System.currentTimeMillis() / 1000
+        assertEquals("a stale row, also by a later arm", emptyList<String>(), afterRestart(sent, 0, "old" to now - 300) { Notifications.arm(c) })
+        assertEquals("one that fell into the restart", listOf("s:new"), afterRestart(sent, 0, "old" to now - 300, "new" to now - 10))
+        assertEquals("the old process knew that it rang", emptyList<String>(),
+            afterRestart(Intent(sent).putExtra("wgRestartRang", now - 5), 0, "new" to now - 10))
+        assertEquals("a forged mark silences nothing to come", now + 600, run {
+            var next = 0L
+            afterRestart(Intent(sent).putExtra("wgRestartRang", Long.MAX_VALUE), 0) {
+                next = shadowOf(c.getSystemService(AlarmManager::class.java)).peekNextScheduledAlarm()!!.triggerAtTime / 1000
+            }
+            next
+        })
+    }
+
+    /** The phone was off when it was due, switched on 5 minutes ago; the app restarts before or after the boot receiver ran. */
+    @Test
+    fun aReminderMissedWhileThePhoneWasOffStillRingsOnce() {
+        val sent = restart(args = JSONObject().put("quiet", true))!!
+        ShadowSystemClock.advanceBy(Duration.ofMinutes(5))
+        val now = System.currentTimeMillis() / 1000
+        val missed = "missed" to now - 1200
+        assertEquals("opened before the boot receiver ran", listOf("s:missed"), afterRestart(sent, 0, missed))
+        assertEquals("the receiver comes later: nothing new to post", listOf("s:missed"), afterRestart(sent, 0, missed) { Notifications.arm(c) })
+        assertEquals("due while the phone started", listOf("s:starting"), afterRestart(sent, 0, "starting" to now - 200))
+        assertEquals("due since, so it rang", emptyList<String>(), afterRestart(sent, 0, "since" to now - 100))
+        assertEquals("over an hour late, as after every boot", emptyList<String>(), afterRestart(sent, 0, "stale" to now - 3700))
+        // It rang after the boot and the disk refused the mark: the old process carries it in the launch.
+        assertEquals("the mark not stored", emptyList<String>(), afterRestart(Intent(sent).putExtra("wgRestartRang", missed.second), 0, missed))
+        assertEquals("the mark stored", emptyList<String>(), afterRestart(sent, missed.second, missed))
+    }
+
+    /** Without the grant the alarm of a due row may still be to come; the old process's mark tells which rang. */
+    @Test
+    fun withoutExactAlarmsAReminderThatIsLateStillRings() {
+        val sent = restart()!!
+        ShadowSystemClock.advanceBy(Duration.ofHours(2))
+        val now = System.currentTimeMillis() / 1000
+        val rang = Intent(sent).putExtra("wgRestartRang", now - 300)
+        assertEquals(listOf("s:late"), afterRestart(rang, 0, "rang" to now - 300, "late" to now - 200, exact = false))
+        assertEquals("with the grant it was on time", emptyList<String>(), afterRestart(rang, 0, "rang" to now - 300, "late" to now - 200))
+        assertEquals("opened by hand: no mark to tell", emptyList<String>(), afterRestart(Intent().putExtra("wgRestarts", -1), 0, "rang" to now - 300, exact = false))
+    }
+
+    /** Ended without a start: an alarm lost in that moment is set again, and what the disk refused earlier is written. */
+    @Test
+    fun theEndKeepsTheReminders() {
+        shadowOf(c.getSystemService(NotificationManager::class.java)).setNotificationsEnabled(true)
+        ShadowAlarmManager.setCanScheduleExactAlarms(true)
+        val alarms = c.getSystemService(AlarmManager::class.java)
+        val at = System.currentTimeMillis() / 1000 + 3600
+        dir.deleteRecursively()
+        assertTrue(dir.createNewFile()) // every write fails
+        Notifications.schedule(c, LocalOrigin.HOST, JSONArray().put(JSONObject().put("fireAtUnix", at).put("body", "b")))
+        assertTrue(dir.delete())
+        shadowOf(alarms).scheduledAlarms.toList().forEach { a -> a.operation?.let { alarms.cancel(it) } }
+        assertNull(restart(activity(resumed = false)))
+        assertEquals(at * 1000, shadowOf(alarms).peekNextScheduledAlarm()?.triggerAtTime)
+        assertTrue(File(dir, "reminders.xml").readText().contains("$at"))
+        Notifications.clear(c)
+    }
+
+    /** What the launch carries is the old process's own knowledge, also where a write failed. */
+    @Test
+    fun theLaunchCarriesTheLastPostedReminder() {
+        val prefs = c.createDeviceProtectedStorageContext().getSharedPreferences("reminders", Context.MODE_PRIVATE)
+        prefs.edit().putLong("postedThrough", 1234).apply()
+        assertEquals(1234, restart()!!.getLongExtra("wgRestartRang", 0))
+        Notifications.clear(c)
+    }
+
+    /** "Start new" opens without a message about records that are gone. */
+    @Test
+    fun aResetForgetsTheMessageAlsoOneOnlyTheLaunchHolds() {
+        nextProcess(restart(args = JSONObject().put("full", true))!!)
+        assertTrue(LocalState.owed(c))
+        assertTrue(bridge(activity(), "local.reset")!!.getBoolean("result"))
+        assertFalse(LocalState.owed(c))
+        val after = state().getJSONObject("result")
+        assertFalse(after.getBoolean("note") || after.getBoolean("full"))
+    }
+
+    /** The disk refused the message, so only the launch brought it: stored as soon as there is room. */
+    @Test
+    fun aCarriedMessageIsStoredAtTheNextChance() {
+        val sent = restart()!!
+        for ((name, chance) in listOf<Pair<String, () -> Unit>>(
+            "the next start" to {},
+            "onStop" to { AppRestart.keepNote(c) },
+            "a quiet restart" to { restart(args = JSONObject().put("quiet", true)) },
+            "Try again" to { restart(args = fresh) },
+        )) {
+            c.getSharedPreferences(LocalState.FILE, Context.MODE_PRIVATE).edit().clear().commit()
+            nextProcess(sent)
+            if (name != "the next start") c.getSharedPreferences(LocalState.FILE, Context.MODE_PRIVATE).edit().clear().commit()
+            chance()
+            nextProcess(Intent()) // Android ended the app, opened by hand
+            assertTrue(name, LocalState.owed(c))
+        }
     }
 
     @Test

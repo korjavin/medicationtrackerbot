@@ -17,7 +17,6 @@ import android.print.PageRange
 import android.print.PrintAttributes
 import android.print.PrintDocumentAdapter
 import android.print.PrintManager
-import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.util.Base64
 import android.util.Log
@@ -290,9 +289,9 @@ class Files(
             REQ_SAVE -> {
                 val uri = data?.data
                 val file = pendingSave ?: run {
-                    // The app's process ended behind the picker (bd med-4kmt.19), and the file to save with it.
+                    // The app's process ended behind the picker (bd med-4kmt.19), and the file to save with it. The
+                    // document stays, maybe empty: nothing proves that the picker made it, not the person's own file.
                     if (resultCode == Activity.RESULT_OK && uri != null) {
-                        dropEmpty(uri)
                         Toast.makeText(activity, "The file could not be saved.", Toast.LENGTH_LONG).show()
                     }
                     return true
@@ -340,24 +339,6 @@ class Files(
             else -> return false
         }
         return true
-    }
-
-    /**
-     * The document the picker has just made for a save that can't happen: empty, it would pass for a backup.
-     * Only when it is surely that one: it says 0 bytes, holds none and is newer than a minute. An older one is
-     * a file the person chose to overwrite; one that does not say stays.
-     */
-    private fun dropEmpty(uri: Uri) {
-        runCatching {
-            val columns = arrayOf(DocumentsContract.Document.COLUMN_SIZE, DocumentsContract.Document.COLUMN_LAST_MODIFIED)
-            val made = activity.contentResolver.query(uri, columns, null, null, null)!!.use {
-                it.moveToFirst() && !it.isNull(0) && it.getLong(0) == 0L && !it.isNull(1) &&
-                    Math.abs(System.currentTimeMillis() - it.getLong(1)) < 60_000
-            }
-            if (made && activity.contentResolver.openInputStream(uri)!!.use { it.read() } == -1) {
-                DocumentsContract.deleteDocument(activity.contentResolver, uri)
-            }
-        }.onFailure { Log.w("Files", "an empty document stays: ${it.javaClass.simpleName}") }
     }
 
     private fun copyPickerUri(uri: Uri): Uri {

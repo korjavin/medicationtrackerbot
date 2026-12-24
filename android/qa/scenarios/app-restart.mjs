@@ -1,10 +1,12 @@
 // app.restart on the emulator (bd med-4kmt.19, docs/android.md → The restart on a full phone). Dispatch
 // alone, on API 34 (WebView 113) and 35 (WebView 124). The disk is not full: only the restart itself.
 // 1. In front: a new process, the cut before its first WebView line, never "in-use"; 1, 2, 3 in a row,
-//    2 with fresh; neither the call nor a message right behind it is answered.
-// 2. In the background: the process ends, nothing starts; opened by hand 0, the message owed until {noted}.
-// 3. After a restart the process ended by hand, opened from the launcher and from Recents: 0.
-// 4. Only measured (results.appRestart.permission): the op under Android's permission window. What is in front
+//    also with quiet (which sets no message, but keeps an owed one), 2 with fresh; neither the call nor a message right behind it is answered.
+// 2. At 3 within a minute: ended, not started, Android's own message on the screen, also without the permission
+//    to send notifications.
+// 3. In the background: the process ends, nothing starts; opened by hand 0, the message owed until {noted}.
+// 4. After a restart the process ended by hand, opened from the launcher and from Recents: 0.
+// 5. Only measured (results.appRestart.permission): the op under Android's permission window. What is in front
 //    then, and after the window is answered?
 import { PLAIN, call, expect, makePhone } from '../local-state-lib.mjs';
 
@@ -44,24 +46,25 @@ export default async function appRestart(ctx) {
     await until(async () => (await pid()) !== old, `process ${old} still runs`);
     return old;
   };
-  /** The new process: when its cut ran and when it loaded the WebView, both on the device's clock. */
-  const cutFirst = async (now) => {
+  /** The new process: when its cut ran (after [since], so not the old one's line) and when it loaded the WebView, on the device's clock. */
+  const cutFirst = async (now, since) => {
     let cut = [];
     let web;
     await until(async () => {
       const log = await shell(`logcat -d -v epoch --pid=${now} | grep -E "WebViewFactory|chromium|cr_"; true`);
       web = Number((log.split('\n').find((l) => /^\s*\d+\.\d+/.test(l)) || '').trim().split(/\s+/)[0]);
       cut = (await shell(`cat /data/data/${pkg}/shared_prefs/diag.xml`)).split(/\n|&#10;/)
-        .map((l) => l.match(/([\dT:.-]+Z) shell (?:log|manifest) cut (.*)/)).filter(Boolean).slice(-2);
+        .map((l) => l.match(/([\dT:.-]+Z) shell (?:log|manifest) cut (.*)/)).filter((l) => l && Date.parse(l[1]) >= since);
       return web && cut.length;
     }, 'no cut line or no WebView line');
     const last = cut.at(-1);
-    expect(!cut.some((l) => l[2].startsWith('in-use')), `the old process still held the lock: ${last[0]}`);
+    expect(!last[2].startsWith('in-use'), `the old process still held the lock: ${last[0]}`);
     const ahead = Math.round(web * 1000 - Date.parse(last[1]));
     expect(ahead >= 0 && ahead < 30_000, `the cut ${last[1]}, the first WebView line ${web}`);
     return { cut: last[2], aheadMs: ahead };
   };
   const inFront = async (page, args, want, note) => {
+    const since = Number(await shell('date +%s%3N'));
     const old = await restart(page, args);
     await until(async () => (await pid()) && (await ctx.inForeground()), 'not started again');
     const now = await pid();
@@ -69,35 +72,49 @@ export default async function appRestart(ctx) {
     const next = await attach();
     is(await state(next), want, note, `after ${JSON.stringify(args)}`);
     expect((await pid()) === now, 'the process changed on the way');
-    r.restarts.push({ want, ...(await cutFirst(now)) });
+    r.restarts.push({ want, ...(await cutFirst(now, since)) });
     return next;
   };
   const byHand = () => shell(`am start -W -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n ${pkg}/com.example.medtracker.MainActivity`);
 
-  await shell(`pm clear ${pkg}`);
-  await phone.grant();
-  let page = await phone.open();
+  const freshInstall = async () => {
+    await shell(`pm clear ${pkg}`);
+    await phone.grant();
+    return phone.open();
+  };
+  let page = await freshInstall();
+
+  await ctx.step('quiet: 1, 2, 3 in a row, no message', async () => {
+    for (const n of [1, 2, 3]) page = await inFront(page, { quiet: true }, n, false);
+  });
+  page = await freshInstall();
 
   await ctx.step('in front: 1, 2, 3 in a row, 2 with fresh, the cut first, no answer', async () => {
     is(await state(page), 0, false, 'a fresh install');
     for (const n of [1, 2, 3]) page = await inFront(page, {}, n, true);
     page = await inFront(page, { fresh: true }, 2, true);
+    page = await inFront(page, { quiet: true }, 3, true); // the owed message stays
+    page = await inFront(page, { fresh: true }, 2, true);
     is(await state(page, { noted: true }), 2, false, 'noted');
     page = await inFront(page, { fresh: true }, 2, false);
   });
 
+  /** At 3: ended, not started again, Android's own message on the screen. */
+  const endsAtThree = async (page, name) => {
+    await restart(page, {});
+    await sleep(700);
+    const toast = await shell('dumpsys window windows | grep -iE "Window\\{.*Toast|ty=TOAST"; true');
+    await ctx.device.screenshot({ path: `${ctx.out}/${name}.png` });
+    r[name] = { window: toast.slice(0, 400), pid: (await pid()) || 'none' };
+    await sleep(5000);
+    expect(!(await ctx.inForeground()), 'started a fourth time');
+    expect(/toast/i.test(toast), 'no system message on the screen');
+  };
   // By hand within a minute, so the row goes on from the 2 above: 3, then the end with Android's own message.
   await ctx.step('a fourth within a minute: ended, not started, the system message is still shown', async () => {
     page = await inFront(page, { full: true }, 3, true);
     expect((await state(page)).full === true, 'full did not come back');
-    await restart(page, {});
-    await sleep(700);
-    const toast = await shell('dumpsys window windows | grep -iE "Window\\{.*Toast|ty=TOAST"; true');
-    await ctx.device.screenshot({ path: `${ctx.out}/toast.png` });
-    r.toast = { window: toast.slice(0, 400), pid: (await pid()) || 'none' };
-    await sleep(5000);
-    expect(!(await ctx.inForeground()), 'started a fourth time');
-    expect(/toast/i.test(toast), 'no system message on the screen');
+    await endsAtThree(page, 'toast');
     await byHand();
     page = await attach();
     is(await state(page), 0, true, 'opened by hand after the end at 3');
@@ -114,6 +131,13 @@ export default async function appRestart(ctx) {
     page = await attach();
     is(await state(page), 0, true, 'opened by hand');
   });
+
+  /** What storing and setting the reminders adds to the end. */
+  const reminders = async () => {
+    r.remindersMs = [...(await shell('logcat -d -s AppRestart:I')).matchAll(/reminders ms=(\d+)/g)].map((m) => Number(m[1]));
+    expect(r.remindersMs.length && Math.max(...r.remindersMs) < 1000, `reminders before the end: ${r.remindersMs} ms`);
+  };
+  await ctx.step('the reminders hold up the end by less than a second', reminders);
 
   await ctx.step('ended by hand after a restart: 0 from the launcher and from Recents', async () => {
     for (const [how, open] of [['launcher', byHand], ['Recents', async () => {
@@ -133,6 +157,14 @@ export default async function appRestart(ctx) {
       is(await state(page), 0, true, how);
     }
   });
+  await ctx.step('the same without the notification permission', async () => {
+    await shell(`pm revoke ${pkg} android.permission.POST_NOTIFICATIONS`); // ends the app
+    page = await phone.open();
+    is(await state(page, { noted: true }), 0, false, 'opened without the permission');
+    for (const n of [1, 2, 3]) page = await inFront(page, {}, n, true);
+    await endsAtThree(page, 'toast-denied');
+  });
+
   await ctx.step('measured: under a permission window', async () => {
     const p = (r.permission = {});
     const top = async () => (await shell('dumpsys activity activities')).split('\n').filter((l) => /ResumedActivity/.test(l)).map((l) => l.trim().slice(0, 160));
