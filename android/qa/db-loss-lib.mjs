@@ -148,9 +148,14 @@ export async function makeLab(ctx) {
       return out;
     },
     /** Keep the directory as it is now, inside the app's data (its user, its label). */
-    async keep(s, slot) { await as(`rm -rf ${root}/dbl/${s.name}-${slot}; mkdir -p ${root}/dbl; cp -r ${s.dir} ${root}/dbl/${s.name}-${slot}`); },
-    async putBack(s, slot) { await as(`rm -rf ${s.dir}; cp -r ${root}/dbl/${s.name}-${slot} ${s.dir}`); },
-    pull(s, slot, to) {
+    async keep(s, name) { const slot = name.replace(/ /g, '_'); await as(`rm -rf ${root}/dbl/${s.name}-${slot}; mkdir -p ${root}/dbl; cp -r ${s.dir} ${root}/dbl/${s.name}-${slot}`); },
+    async putBack(s, name) {
+      const slot = name.replace(/ /g, '_');
+      await as(`rm -rf ${s.dir}; cp -r ${root}/dbl/${s.name}-${slot} ${s.dir}`);
+      if (!(await lab.files(s)).some((f) => f.name === 'CURRENT')) throw new Error(`the store "${name}" was not put back`);
+    },
+    pull(s, name, to) {
+      const slot = name.replace(/ /g, '_');
       const dest = join(ctx.out, 'damaged');
       mkdirSync(dest, { recursive: true });
       adb('pull', `${root}/dbl/${s.name}-${slot}`, join(dest, to));
@@ -364,7 +369,8 @@ export async function makeLab(ctx) {
     },
     async seedOnce() {
       await lab.stop();
-      await as(`rm -rf ${subjects.app.dir}`);
+      // The shell's memory goes with it: an app that remembers data and finds none shows the loss screen.
+      await as(`rm -rf ${root}/app_webview ${root}/shared_prefs ${root}/files/wgQALogCut`);
       await ctx.launchLocal('today');
       await sleep(3000);
       await lab.stop();
