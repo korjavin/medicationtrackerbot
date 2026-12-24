@@ -2078,7 +2078,10 @@ export async function healMarkedStore(ctx) {
   const before = tailPulls;
   if (!(await bootstrap(ctx))) return false;
   await pullTail(ctx);
-  return tailPulls !== before;
+  if (tailPulls !== before) return true;
+  // Refused with the store reloaded: repaint, the next pull brings the tail.
+  invalidateAndRefresh(allRecordTags());
+  return false;
 }
 
 // med-deq.2 — session-expiry recovery. Re-runs the passkey login (unlock.js

@@ -1642,9 +1642,9 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
   // The same with the real sync.js: B's saved state holds the mailbox key, which
   // no backup file carries, and this device could not read that saved state.
   describe('a replace on a device that could not read the saved state', () => {
-    afterEach(() => { vi.unstubAllGlobals(); vi.resetModules(); });
+    afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.resetModules(); });
 
-    async function markedDevice() {
+    async function markedDevice({ opened = true } = {}) {
       const server = syncServer();
       const ctx = await fixtureAccount();
       const b = await device(server, ctx);
@@ -1655,6 +1655,7 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
       expect(await b.sync.forceSnapshot(ctx)).toBe('synced');
       server.snapshotGarbled = true;
       const a = await device(server, ctx);
+      if (!opened) vi.stubGlobal('fetch', async () => { throw new TypeError('offline'); }); // the app starts offline
       const { window } = await runBoot({
         modules: {
           'unlock.js': { warmUnlock: async () => ctx },
@@ -1665,8 +1666,10 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
           'mcp-responder.js': { refreshResponder: () => {} },
         },
       });
-      await a.sync.pullOnOpen(ctx);
-      expect((await a.sync.getSyncStatus(ctx)).integrityErrors).toBe(1);
+      if (opened) await a.sync.pullOnOpen(ctx);
+      else await vi.waitFor(async () => expect((await a.sync.getSyncStatus(ctx)).offline).toBe(true));
+      expect((await a.sync.getSyncStatus(ctx)).integrityErrors).toBe(opened ? 1 : 0);
+      vi.stubGlobal('fetch', server.fetch);
       const idb = indexedDB;
       return { server, ctx, a: { ...a, use: () => vi.stubGlobal('indexedDB', idb) }, b, importAll: (opts) => window.CloudVault.importAll(VAULT_JSON, opts) };
     }
@@ -1691,6 +1694,15 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
       await expect(importAll()).rejects.toMatchObject({ alertTitle: 'Backup not restored' });
       expect(await a.ids(/^bp-/)).toEqual(['bp-2']);
       expect(await a.sync.getSyncStatus(ctx)).toMatchObject({ integrityErrors: 1, importPending: false });
+      expect(server.snapshots).toEqual(before);
+    });
+
+    it('a merge that is the first to load the account, unreadable: refused', async () => {
+      const { server, importAll } = await markedDevice({ opened: false });
+      const later = Date.now() + 3600_000; // past the bootstrap backoff
+      vi.spyOn(Date, 'now').mockImplementation(() => later);
+      const before = [...server.snapshots];
+      await expect(importAll({ mode: 'merge' })).rejects.toThrow(/so nothing was merged/);
       expect(server.snapshots).toEqual(before);
     });
 
