@@ -1,7 +1,7 @@
 // The app lock's switch is on or off only once it is stored (bd med-frxn). The preferences directory made
 // read-only stands for a full phone: every write fails. After a refusal the page's message, the switch, a return
 // from Home, a new activity in the same process (each start believes the stored value) and a restart must agree.
-// Then once each way with a really full disk, and again with room.
+// Then the PIN cancelled or left, a yes handled after the return, and once each way a really full disk, then room.
 import { CREDENTIAL_FIELD } from './local-lock.mjs';
 import { makeDisk } from '../full-disk.mjs';
 
@@ -127,6 +127,56 @@ export default async function lockStore(ctx) {
         });
         if ((await status()).on !== on) await set(on);
       }
+    });
+    await ctx.step('the PIN cancelled, or the app left during it: no message, nothing changed', async () => {
+      for (const on of [true, false]) {
+        const before = !on;
+        if ((await status()).on !== before) await set(before);
+        for (const how of ['cancelled', 'left']) {
+          await check(`turn ${on ? 'on' : 'off'}, ${how}`, { asked: how === 'left' && before, message: false, shown: before, on: before }, async () => {
+            await page.evaluate(() => document.querySelector('#settings-local-lock-toggle').click());
+            await ctx.waitFor(CREDENTIAL_FIELD, 20_000);
+            await sleep(1000);
+            const row = {};
+            if (how === 'left') {
+              await shell('input keyevent KEYCODE_HOME');
+              await sleep(3000);
+              row.asked = await start();
+            } else {
+              // The first Back may only close the keyboard.
+              for (let i = 0; i < 3 && await has(CREDENTIAL_FIELD, 500); i++) { await shell('input keyevent KEYCODE_BACK'); await sleep(1500); }
+              row.asked = await has(CREDENTIAL_FIELD, 2000);
+            }
+            await page.waitForFunction(() => !document.querySelector('#settings-local-lock-toggle').disabled, null, { timeout: 20_000 });
+            await sleep(1500);
+            return { ...row, message: await page.locator('.mt-confirm-modal').count() > 0, shown: await shown(), on: (await status()).on };
+          });
+        }
+      }
+    });
+    await ctx.step('turned on by a yes handled after the return: asked without pressing Unlock', async () => {
+      if ((await status()).on) await set(false);
+      const fresh = async (extras) => { await shell(`am force-stop ${pkg}`); await sleep(1500); const asked = await start(extras); await attach(); return asked; };
+      // Both hooks: the yes arrives 0.5 s after the stop and is handled 6 s later, long after the return got the focus.
+      await fresh('--ez wgQALateAnswer true --ez wgQALateHandling true');
+      await check('turn on, handled after the return', { askedBefore: false, askedByItself: true, askedAfterRestart: true }, async () => {
+        await page.evaluate(() => document.querySelector('#settings-local-lock-toggle').click());
+        await ctx.waitFor(CREDENTIAL_FIELD, 20_000);
+        await sleep(1000);
+        await type();
+        await sleep(1200);
+        await shell('input keyevent KEYCODE_HOME');
+        await sleep(2500);
+        await shell(`am start -W -n ${main}`);
+        const row = { askedBefore: await has(CREDENTIAL_FIELD, 1000) };
+        row.askedByItself = await has(CREDENTIAL_FIELD, 12_000);
+        row.unlockButton = await has({ text: 'Unlock' }, 500);
+        await ctx.shot('handled-after-return');
+        row.answers = (await shell('logcat -d -s WGLOCK:I | grep answer | tail -2')).split('\n').map((l) => l.replace(/.*WGLOCK *: /, ''));
+        row.askedAfterRestart = await fresh('');
+        return row;
+      });
+      if ((await status()).on) await set(false);
     });
     await ctx.step('a really full disk, then room again', async () => {
       for (const on of [true, false]) {

@@ -1286,8 +1286,10 @@ the app, so there it checks the unlock prompt only.
 **`lock-store`** (bd med-frxn): the lock turned on and off while every preferences
 write fails: the page's message, the switch, a return from Home, a new activity in
 the same process and a restart must all agree. Where the build has `app.restart`,
-one restart goes through it. Then a kill right after a stored change, and once
-each way a really full disk (`full-disk.mjs`), then room again.
+one restart goes through it. Then a kill right after a stored change, the PIN
+cancelled or left (no message), a switch-on yes handled after the return (both
+`lock-race` hooks: it must ask by itself), and once each way a really full disk
+(`full-disk.mjs`), then room again.
 
 **`lock-prompt`** (bd med-5yht; dispatch alone, on API 34 and 35, ~30 min): the
 app lock's prompt opens by itself once and is still up 4 s later, on 30 returns
