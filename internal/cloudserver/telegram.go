@@ -62,7 +62,7 @@ Log by message:
 
 Reminders arrive in this chat; tap Confirm or Snooze right on the notification.
 
-This server cannot read what you send: your message is sealed the moment it arrives and only your unlocked app can open it. That is why logging replies "Queued" first, then updates itself once your app records it.`
+Your message reaches this server in the clear and is sealed the moment it arrives. After that, only your unlocked app can open it. That is why logging replies "Queued" first, then updates itself once your app records it. A Mi Band backup is the exception: the server opens it to import it.`
 
 	// queuedMessage answers every sealed command. It is deliberately content-
 	// free: the relay sealed the text without parsing it, so it genuinely does
