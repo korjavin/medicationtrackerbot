@@ -10,8 +10,9 @@ invariants:
   - The plan's next day is Pull after Push, never Legs
   - Marked done after a Skip, the workout reads as completed; a late Skip in Telegram does not undo a completed one
   - Another day's workout and a workout of a second plan on the same day still move their plan on
+  - After a skip that was cut short (the app closed while saving), today's card still shows Push until it is skipped or done; Next day on it shows Pull
 covered_by:
   web: web/static/js/tests/cloud.shim-contract.workout-sessions.test.js#one workout, one step of the plan
   android: manual  # data/logic shared by every shell: the web test above
   ios: manual  # data/logic shared by every shell: the web test above
-source: [bd med-909d]
+source: [bd med-909d, bd med-ulqa]

@@ -9,7 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createInMemoryRecordsPort, createStampingRecordsPort, installApiCache, loadCloudShimFrontendEnv } from './helpers/cloud-shim-harness.js';
 import { idle } from './helpers/settle.js';
 import { createWorkoutDomain } from '../../../domain/workout.js';
-import { computeReminderHorizon } from '../../../domain/reminders.js';
+import { computeReminderHorizon, workoutScheduleOccurrences } from '../../../domain/reminders.js';
 
 // Every day matches, so "today" always resolves in the P2 scan regardless of
 // which weekday the suite happens to run on.
@@ -2253,6 +2253,117 @@ describe('cloud shim contract — workout next-workout, rotation, session lifecy
             expect(await cursor(group)).toBe(variants[1].id);
         });
 
+        // bd med-ulqa: the plan has moved, the closing itself was not stored.
+        const cutShort = async (step) => {
+            const put = env.records.put;
+            env.records.put = async (type, r) => {
+                if (type === 'workoutsession' && ['skipped', 'completed'].includes(r.status)) throw new Error('stopped');
+                return put(type, r);
+            };
+            await expect(step()).rejects.toThrow('stopped');
+            env.records.put = put;
+        };
+        const card = () => env.window.apiCallDirect('/api/workout/sessions/next');
+        const tapSkipToday = (group) => domain().skipScheduledSession({
+            groupId: group.id, date: new Intl.DateTimeFormat('en-CA', { timeZone: zone }).format(new Date())
+        });
+
+        it.each(['tap again', 'done'])('a Telegram Skip cut short before the day has a row: the card keeps the day, then %s closes it', async (then) => {
+            const { group, variants } = await makeRotatingGroup(env.window, ['Push', 'Pull', 'Legs']);
+            await cutShort(() => tapSkipToday(group));
+            expect(await cursor(group)).toBe(variants[1].id);
+            const shown = await card();
+            expect(shown).toMatchObject({ variant_id: variants[0].id, variant_name: 'Push', session: { is_today: true } });
+            await (then === 'done' ? act.done(shown.session) : tapSkipToday(group));
+            const row = (await env.records.list('workoutsession')).find((s) => s.id === shown.session.id);
+            expect(row).toMatchObject({ status: then === 'done' ? 'completed' : 'skipped', variant_id: variants[0].id });
+            expect(await cursor(group)).toBe(variants[1].id);
+            expect((await card()).variant_id).toBe(variants[1].id);
+        });
+
+        it('a skip of an open card cut short: card, plans page and row keep the day, and Next day goes to the one after it', async () => {
+            const { group, variants } = await makeRotatingGroup(env.window, ['Push', 'Pull', 'Legs']);
+            const session = await today();
+            await cutShort(() => domain().skipSession(session.id));
+            expect(await today()).toMatchObject({ id: session.id, status: 'pending', variant_id: variants[0].id });
+            expect((await card()).variant_name).toBe('Push');
+            expect((await domain().listPlans()).plans.find((p) => p.id === group.id).next.variant_id).toBe(variants[0].id);
+            const { groupOccurrences } = workoutScheduleOccurrences({
+                workoutGroups: await env.records.list('workoutgroup'),
+                workoutVariants: await env.records.list('workoutvariant'),
+                workoutRotations: await env.records.list('workoutrotation'),
+                workoutSessions: await env.records.list('workoutsession'),
+                timeZone: zone, now: Date.now()
+            });
+            // The reminder names the same day; the days after it are the plan's.
+            expect(groupOccurrences.slice(0, 2).map((o) => o.variant.name)).toEqual(['Push', 'Pull']);
+
+            await domain().nextVariant(session.id);
+            expect(await cursor(group)).toBe(variants[1].id);
+            expect((await rotation(group)).moved_by_session_ids).toEqual([]);
+            expect((await card()).variant_name).toBe('Pull');
+            await act.done(session); // the new day counts
+            expect(await cursor(group)).toBe(variants[2].id);
+        });
+
+        it('Next day on it after another workout moved the plan further: the plan does not go back', async () => {
+            const { group, variants } = await makeRotatingGroup(env.window, ['Push', 'Pull', 'Legs']);
+            const session = await today();
+            await cutShort(() => domain().skipSession(session.id));
+            await domain().skipScheduledSession({ groupId: group.id, date: '2020-01-01' });
+            expect(await cursor(group)).toBe(variants[2].id);
+            await domain().nextVariant(session.id);
+            expect(await cursor(group)).toBe(variants[2].id);
+            expect((await card()).variant_name).toBe('Legs');
+        });
+
+        // A snoozed reminder leaves its row 'notified', which the card finds another way.
+        it.each(['pending', 'notified'])('the day of a skip cut short (%s) is deleted from the plan: card and row take the plan\'s position', async (status) => {
+            const { variants } = await makeRotatingGroup(env.window, ['Push', 'Pull', 'Legs']);
+            const session = await today();
+            await env.records.put('workoutsession', { ...session, status });
+            await cutShort(() => domain().skipSession(session.id));
+            await domain().deleteVariant(variants[0].id);
+            expect((await card()).variant_name).toBe('Pull');
+            expect((await today()).variant_id).toBe(variants[1].id);
+        });
+
+        it.each(['completed', 'deleted'])('a Telegram Skip does not write over a day another tab just %s', async (how) => {
+            const { group, variants } = await makeRotatingGroup(env.window, ['Push', 'Pull', 'Legs']);
+            const { listRaw } = env.records;
+            const session = await today();
+            if (how === 'completed') await act.done(session);
+            else await domain().deleteSession(session.id);
+            const at = (await rotation(group))?.current_variant_id;
+            // The tap looked at the slot before the other tab's write.
+            env.records.listRaw = async (type) => (type === 'workoutsession' ? [] : listRaw(type));
+            await tapSkipToday(group);
+            env.records.listRaw = listRaw;
+            expect((await listRaw('workoutsession')).find((s) => s.recordId === session.recordId))
+                .toMatchObject(how === 'completed' ? { status: 'completed', variant_id: variants[0].id } : { deleted: true });
+            expect((await rotation(group))?.current_variant_id).toBe(at);
+        });
+
+        it('a plan without days left still closes its session', async () => {
+            const { group, variants } = await makeRotatingGroup(env.window, ['Push']);
+            const session = await today();
+            await domain().deleteVariant(variants[0].id);
+            await act.done(session);
+            expect((await env.records.list('workoutsession')).find((s) => s.id === session.id).status).toBe('completed');
+            expect((await rotation(group))?.moved_by_session_ids ?? []).toEqual([]);
+        });
+
+        it('a workout finished in an older app and opened again is not counted again', async () => {
+            const { group, variants } = await makeRotatingGroup(env.window, ['Push', 'Pull', 'Legs']);
+            const session = await today();
+            await act.done(session);
+            const { moved_by_session_ids: _mark, ...old } = await rotation(group);
+            await env.records.put('workoutrotation', old);
+            await act.reopen(session);
+            await act.done(session);
+            expect(await cursor(group)).toBe(variants[1].id);
+        });
+
         it('a second device that has the new plan position but not yet the closed session does not move it again', async () => {
             const { group, variants } = await makeRotatingGroup(env.window, ['Push', 'Pull', 'Legs']);
             const session = await today();
@@ -3538,6 +3649,119 @@ describe('cloud shim contract — a workout keeps its planned sets (med-puzn)', 
             await LEAVE.Back();
             const { logs } = await env.window.apiCallDirect(`/api/workout/sessions/details?id=${session}`);
             expect(logs.filter((l) => l.exercise_name === 'Dip').map((l) => l.notes)).toEqual(['left knee']);
+        });
+
+        // bd med-h4m1: the first request to `path` waits, then runs, fails or gets no answer.
+        const NOTE = '.wg-workouts-session-exercise__field--notes input';
+        function hold(path) {
+            vi.spyOn(console, 'error').mockImplementation(() => {}); // the failure is logged
+            const real = env.window.apiCall;
+            let answer;
+            const held = new Promise((r) => { answer = r; });
+            let calls = 0;
+            env.window.apiCall = async (p, ...rest) => {
+                if (!p.startsWith(path) || calls++) return real(p, ...rest);
+                const how = await held;
+                if (how === 'throws') throw new Error('storage failed');
+                return how === 'null' ? null : real(p, ...rest);
+            };
+            return { answer, sent: () => vi.waitFor(() => expect(calls).toBeGreaterThan(0), { interval: 1 }) };
+        }
+        const dips = async (session) => (await env.window.apiCallDirect(`/api/workout/sessions/details?id=${session}`))
+            .logs.filter((l) => l.exercise_name === 'Dip').map((l) => l.notes || '');
+
+        it.each(['throws', 'null'])('deleting another exercise fails (%s) and puts it back: the note is still in the field and stored', async (how) => {
+            const { session } = await startWorkout();
+            await open(session);
+            const request = hold('/api/workout/sessions/planned-exercise/delete');
+            const deleting = env.window.deleteExerciseLog(1);
+            env.document.querySelector('.mt-confirm-modal__confirm').click();
+            await request.sent();
+            type('left knee');
+            request.answer(how);
+            await deleting;
+            expect(env.window.WorkoutSessionsState.logs.map((l) => l.exercise_name)).toEqual(['Bench', 'Squat']);
+            expect(field().value).toBe('left knee');
+            await LEAVE.Back();
+            expect((await stored(session)).notes).toBe('left knee');
+        });
+
+        it.each(['throws', 'null'])('adding an exercise fails (%s) and takes it back: the note typed on another one is still in the field and stored', async (how) => {
+            const { session } = await startWorkout();
+            await open(session);
+            const request = hold('/api/workout/sessions/logs/create');
+            const adding = env.window.saveNewSessionExercise({ name: 'Dip' });
+            await request.sent();
+            env.window._showSessionExercise(0);
+            type('left knee');
+            request.answer(how);
+            await adding;
+            expect(env.window.WorkoutSessionsState.logs.map((l) => l.exercise_name)).toEqual(['Bench', 'Squat']);
+            expect(field().value).toBe('left knee');
+            await LEAVE.Back();
+            expect((await stored(session)).notes).toBe('left knee');
+            expect(await dips(session)).toEqual([]);
+        });
+
+        it('typed on an exercise whose add fails, the same one is already there: that one does not get the note', async () => {
+            const { session } = await startWorkout();
+            await open(session);
+            await env.window.saveNewSessionExercise({ name: 'Dip' });
+            const request = hold('/api/workout/sessions/logs/create');
+            const adding = env.window.saveNewSessionExercise({ name: 'Dip' });
+            await request.sent();
+            const input = env.document.querySelector(`#exercise-log-3 ${NOTE}`);
+            input.focus();
+            input.value = 'left knee';
+            request.answer('throws');
+            await adding;
+            input.dispatchEvent(new env.window.Event('change')); // Chromium: when a focused field leaves the page
+            await LEAVE.Back();
+            expect(await dips(session)).toEqual(['']);
+        });
+
+        it.each(['Back', 'hide', 'left'])('typed on an exercise just added, %s before its create has returned: one log, with the note', async (how) => {
+            const { session } = await startWorkout();
+            await open(session);
+            const request = hold('/api/workout/sessions/logs/create');
+            const adding = env.window.saveNewSessionExercise({ name: 'Dip' });
+            await request.sent();
+            const input = env.document.querySelector(`#exercise-log-2 ${NOTE}`);
+            input.focus();
+            input.value = 'left knee';
+            let leaving;
+            if (how === 'left') {
+                input.dispatchEvent(new env.window.Event('change'));
+                input.blur();
+            } else leaving = LEAVE[how]();
+            await idle();
+            request.answer('runs');
+            await Promise.all([adding, leaving]);
+            await env.window.flushPendingAutosave();
+            expect(await dips(session)).toEqual(['left knee']);
+        });
+
+        it('typed on an exercise just added, Back before its create is even sent: one log, with the note', async () => {
+            const { session } = await startWorkout();
+            await open(session);
+            const store = env.window.DataStore;
+            const real = store.applyOptimistic.bind(store);
+            let go;
+            const held = new Promise((r) => { go = r; });
+            vi.spyOn(store, 'applyOptimistic').mockImplementationOnce(async (...args) => { await held; return real(...args); });
+            const adding = env.window.saveNewSessionExercise({ name: 'Dip' });
+            const input = await vi.waitFor(() => {
+                const el = env.document.querySelector(`#exercise-log-2 ${NOTE}`);
+                expect(el).not.toBeNull();
+                return el;
+            });
+            input.focus();
+            input.value = 'left knee';
+            const leaving = LEAVE.Back();
+            await idle();
+            go();
+            await Promise.all([adding, leaving]);
+            expect(await dips(session)).toEqual(['left knee']);
         });
 
         it('a note changed elsewhere, the field focused but not typed in: the re-read one stays', async () => {
