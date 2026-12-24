@@ -158,6 +158,10 @@ jobs:
         working-directory: android
         run: gradle --no-daemon assembleDebug testDebugUnitTest lintDebug
 
+      # Gradle prints no counts: a suite that never ran looks the same as one that passed.
+      - name: Unit test counts
+        run: grep -oh '<testsuite name="[^"]*" tests="[0-9]*" skipped="[0-9]*" failures="[0-9]*"' android/app/build/test-results/testDebugUnitTest/*.xml
+
       # The bundle reached the APK (it is never committed: only the step above makes it), its
       # document loads the local entry, and no QA driver or test suite came along.
       - name: Check local-mode bundle in the debug APK

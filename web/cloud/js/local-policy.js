@@ -1269,14 +1269,23 @@ export async function restoreLost(json, { win = globalThis.window } = {}) {
 // The Health bookmarks go first: they describe the lost records, and a stop
 // after the reset would leave them. The rest of local storage only once the
 // shell has answered: after a failed reset its marks still hold.
+// Rejected with "no answer" the shell can still do it: `openLater` on the error
+// resolves then, to what is left to do here.
 export async function startNewAfterLoss({ win = globalThis.window } = {}) {
   const native = shellNative(win);
   const args = { keep: true, ...await resetArgs(native) };
   try { resetHealthAnchors(win.localStorage); } catch { /* storage blocked: nothing kept there */ }
-  await answered(native, 'local.reset', args);
-  try { win.localStorage.clear(); } catch { /* same */ }
-  try { win.sessionStorage.clear(); } catch { /* same */ }
-  win.location.replace('/');
+  const open = () => {
+    try { win.localStorage.clear(); } catch { /* same */ }
+    try { win.sessionStorage.clear(); } catch { /* same */ }
+    win.location.replace('/');
+  };
+  try {
+    await answered(native, 'local.reset', args);
+  } catch (e) {
+    throw e?.late ? Object.assign(e, { openLater: e.late.then(() => open) }) : e;
+  }
+  open();
 }
 
 // `whole` on their errors: settings.js shows them as they are. A phone that

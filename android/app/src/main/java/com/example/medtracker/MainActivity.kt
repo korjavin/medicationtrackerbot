@@ -261,6 +261,7 @@ class MainActivity : Activity() {
         pushAllowed = Push.allowed(this)
         holdSplash()
         publishShortcut()
+        TodayWidget.refresh(this) // a missed removal broadcast: no widget, no list on the phone
 
         if (savedInstanceState == null) qaFailLoads = DebugHooks.qaFailLoads(this)
         if (intent?.action == ACTION_DIAG && savedInstanceState == null) copyDiagnostics()
@@ -1183,6 +1184,11 @@ class MainActivity : Activity() {
                 health.handle(op, msg.optJSONObject("args")) { r, e -> answer(r, e) }
             "attest.status", "attest.enroll", "attest.setPass", "attest.assert" ->
                 attest.handle(op, msg.optJSONObject("args")) { r, e -> answer(r, e) }
+            // The Today widget's list (bd med-3p2h.2, TodayWidget.kt). A refusal carries nothing of the list.
+            "widget.set" -> when (val stored = vaultHost?.let { TodayWidget.set(this, it, msg.optJSONObject("args")) }) {
+                null -> answer(null, "refused")
+                else -> answer(JSONObject().put("stored", stored))
+            }
             // Local mode's invite request + feedback POST (BasePost.kt): off the main thread, answered on it.
             "base.post" -> {
                 val args = msg.optJSONObject("args") ?: JSONObject()
