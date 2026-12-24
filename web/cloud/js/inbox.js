@@ -115,15 +115,17 @@ export async function listInboxEvents(ctx, privateKey, { fetchImpl = fetch } = {
   const { events = [] } = await res.json();
 
   const out = [];
-  for (const e of events) {
-    try {
-      const plaintext = await openInboxEvent(privateKey, ctx.accountId, fromBase64(e.ct));
-      out.push({ id: e.id, event: JSON.parse(new TextDecoder().decode(plaintext)) });
-    } catch (error) {
-      out.push({ id: e.id, error });
-    }
-  }
+  for (const e of events) out.push(await openSealed(ctx, privateKey, e));
   return out;
+}
+
+async function openSealed(ctx, privateKey, { id, ct }) {
+  try {
+    const plaintext = await openInboxEvent(privateKey, ctx.accountId, fromBase64(ct));
+    return { id, event: JSON.parse(new TextDecoder().decode(plaintext)) };
+  } catch (error) {
+    return { id, error, ct };
+  }
 }
 
 // ackInboxEvent deletes one event. Only ever call this once the ops the event
@@ -193,7 +195,16 @@ const PASSES_HELD = new Set(['intake_slot_action', 'measure_reminder_action', 'v
 // One drain at a time per account. Two overlapping drains in the SAME tab would
 // both apply every event and race on the ack; across tabs/devices that is fine
 // (deletes are idempotent, applies converge) but within a tab it is pure waste.
-const draining = new Set();
+// deleteUnopenable takes the same place, so it never sees a message that a drain
+// is applying, and no older listing overwrites a newer one. Account → a promise
+// that settles when the place is free.
+const draining = new Map();
+function holdMailbox(key) {
+  let done;
+  draining.set(key, new Promise((resolve) => { done = resolve; }));
+  return () => { draining.delete(key); done(); };
+}
+const mailboxOf = (ctx) => (ctx && ctx.accountId) || ctx;
 
 // Ids of the sealed events this device could not open (med-0tp), as of the last
 // listing. Settings reads them so a "Queued" command stuck on a superseded
@@ -202,41 +213,49 @@ const draining = new Set();
 // skipped, no key) leaves them untouched — unknown, not none.
 export const INBOX_UNOPENABLE = 'inbox:unopenable';
 let unopenableIds = [];
-// Opened or deleted by this page: a slower listing, made with an older key or
-// before the delete, must not bring them back.
-const settledIds = new Set();
 export function getUnopenableIds() {
   return unopenableIds.slice();
 }
 function noteListing(pending) {
-  for (const p of pending) if (!p.error) settledIds.add(p.id);
   setUnopenable(pending.filter((p) => p.error).map((p) => p.id));
 }
 function setUnopenable(ids) {
-  const next = ids.filter((id) => !settledIds.has(id));
-  if (next.join() === unopenableIds.join()) return;
-  unopenableIds = next;
+  if (ids.join() === unopenableIds.join()) return;
+  unopenableIds = ids;
   globalThis.document?.dispatchEvent?.(new CustomEvent(INBOX_UNOPENABLE));
 }
 
 // deleteUnopenable deletes the given events for good, on the user's word
-// (Settings, bd med-rxhu), and returns how many it deleted. It lists the mailbox
-// again first: an event that was handled meanwhile, or that this device can open
-// now (its key arrived; a drain may be applying it), is skipped. Throws at the
-// first one the server does not delete; getUnopenableIds then says what is left.
+// (Settings, bd med-rxhu), and returns how many it deleted. It waits for a
+// running drain and lists the mailbox again: an event that was handled meanwhile
+// is skipped, and so is one this device can open now. The key is read again
+// before each delete, because it can arrive at any time. Throws at the first one
+// the server does not delete; getUnopenableIds then says what is left.
 export async function deleteUnopenable(ctx, ids, { records, fetchImpl = fetch } = {}) {
-  const privateKey = await readInboxKey(ctx, { records });
-  if (!privateKey) throw new Error('no inbox key on this device yet');
-  noteListing(await listInboxEvents(ctx, privateKey, { fetchImpl }));
-  let deleted = 0;
-  for (const id of ids) {
-    if (!unopenableIds.includes(id)) continue;
-    await ackInboxEvent(id, { fetchImpl });
-    deleted++;
-    settledIds.add(id);
-    setUnopenable(unopenableIds);
+  const key = mailboxOf(ctx);
+  while (draining.has(key)) await draining.get(key);
+  const release = holdMailbox(key);
+  try {
+    const currentKey = async () => {
+      const privateKey = await readInboxKey(ctx, { records });
+      if (!privateKey) throw new Error('no inbox key on this device yet');
+      return privateKey;
+    };
+    const pending = await listInboxEvents(ctx, await currentKey(), { fetchImpl });
+    noteListing(pending);
+    let deleted = 0;
+    for (const p of pending) {
+      if (!p.error || !ids.includes(p.id)) continue;
+      if ((await openSealed(ctx, await currentKey(), p)).error) {
+        await ackInboxEvent(p.id, { fetchImpl });
+        deleted++;
+      }
+      setUnopenable(unopenableIds.filter((id) => id !== p.id));
+    }
+    return deleted;
+  } finally {
+    release();
   }
-  return deleted;
 }
 
 // drainInbox applies every pending event, then acks it. The binding rules
@@ -269,9 +288,9 @@ export async function deleteUnopenable(ctx, ids, { records, fetchImpl = fetch } 
 // queued, and stepped over, never allowed to abort the page. Returns a small
 // report for tests/logs.
 export async function drainInbox(ctx, { apply, records, fetchImpl = fetch, flush = flushConfirmed, wedged = isSyncWedged, watch = watchReset } = {}) {
-  const key = (ctx && ctx.accountId) || ctx;
+  const key = mailboxOf(ctx);
   if (draining.has(key)) return { applied: 0, failed: 0, skipped: true };
-  draining.add(key);
+  const release = holdMailbox(key);
   try {
     // Sync wedged (med-eas.51): flushConfirmed can never resolve true, so no
     // event could ever ack. Skip the fetch entirely — the backlog can be ~160MB
@@ -364,7 +383,7 @@ export async function drainInbox(ctx, { apply, records, fetchImpl = fetch, flush
     if (held) report.held = true;
     return report;
   } finally {
-    draining.delete(key);
+    release();
   }
 }
 
