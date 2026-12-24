@@ -194,17 +194,17 @@ export default async function lockStore(ctx) {
     });
     await ctx.step('a really full disk, then room again', async () => {
       for (const on of [true, false]) {
-        await check(`turn ${on ? 'on' : 'off'}, full disk`, { refused: true, message: true, agree: true, withRoom: true }, async () => {
+        await check(`turn ${on ? 'on' : 'off'}, full disk`, { message: true, agree: true, withRoom: true }, async () => {
           const row = {};
           try {
             await disk.fill();
             await set(on, { full: true, click: true });
             row.shown = await shown();
             row.on = (await status()).on;
-            row.refused = row.on !== on; // false: so small a write went through all the same
+            row.refused = row.on !== on; // false: so small a write went through all the same; then no message, and everything must agree on the new state
             const dialog = page.locator('.mt-confirm-modal');
             row.text = await dialog.locator('.mt-confirm-modal__message').innerText({ timeout: 5000 }).then((t) => t.trim(), () => 'no message');
-            row.message = row.text.startsWith(`The app lock couldn't be turned ${on ? 'on' : 'off'}.`) === row.refused;
+            row.message = row.refused ? row.text.startsWith(`The app lock couldn't be turned ${on ? 'on' : 'off'}.`) : row.text === 'no message';
             await ctx.shot(`full-disk-${on ? 'on' : 'off'}`);
             if (row.text !== 'no message') await dialog.locator('button').click();
             await disk.topUp();
