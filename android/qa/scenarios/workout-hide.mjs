@@ -1,6 +1,6 @@
 // Tick a set, leave the app at once, kill it as soon as the page is hidden, reopen: is the set done
 // (bd med-zn77)? Rounds with Home and with the screen going off. Then coming back without a kill,
-// and what a note still being typed does. Local mode; the session is flow-workout-swipe's.
+// and a note still being typed: Home, screen off and Back (bd med-3i4z). Local mode; the session is flow-workout-swipe's.
 // results.workoutHide: every round with its times in ms from the tick (hidden, the write into
 // IndexedDB and its commit, the kill), read from the page's own events. Android tells the page late:
 // ~0.65-0.85 s after the tick on API 34, 1.2-1.6 s on API 35. Only an `early` round, hidden before
@@ -14,7 +14,7 @@ const SCREEN_OFF = 'input keyevent KEYCODE_SLEEP';
 
 export default async function workoutHide(ctx) {
   const { shell, sleep, pkg } = ctx;
-  const r = (ctx.results.workoutHide = { rounds: [], back: [], storeLost: [] });
+  const r = (ctx.results.workoutHide = { rounds: [], back: [], notes: [], storeLost: [] });
   const stop = `am force-stop ${pkg}`;
   let events = [];
 
@@ -146,19 +146,41 @@ export default async function workoutHide(ctx) {
     ctx.log('back', JSON.stringify(back));
   }
 
-  // Recorded only: a note whose field still has the focus when the app leaves.
-  await open();
-  await prepare();
-  await shell(`input tap ${await at('#exercise-log-0 .wg-workouts-session-exercise__field--notes input')}`);
-  await sleep(2000);
-  await shell(`input text zn77note; ${HOME}`);
-  await sleep(3000);
-  const typed = await page.evaluate(() => document.querySelector('#exercise-log-0 .wg-workouts-session-exercise__field--notes input').value);
-  await shell(stop);
-  r.note = { typed, events: events.map((e) => e.what) };
-  await open();
-  r.note.storedAfterKill = (await stored()).notes;
-  ctx.log('note', JSON.stringify(r.note));
+  // A note whose field still has the focus when the person leaves (bd med-3i4z): the home screen,
+  // the screen off, and the phone's Back, whose first press only closes the keyboard.
+  const NOTE = '#exercise-log-0 .wg-workouts-session-exercise__field--notes input';
+  for (const [name, leave] of [['home', HOME], ['screen off', SCREEN_OFF], ['back', null]]) {
+    await open();
+    await prepare();
+    await shell(`input tap ${await at(NOTE)}`);
+    await sleep(2000);
+    await shell('input text zn77note');
+    await sleep(500);
+    const look = () => page.evaluate((sel) => ({
+      typed: document.querySelector(sel)?.value, focus: document.activeElement === document.querySelector(sel),
+      open: !document.getElementById('workout-session-modal').classList.contains('hidden'),
+    }), NOTE);
+    const note = { name, before: await look(), presses: 0 };
+    if (leave) await shell(leave);
+    else {
+      for (let s = note.before; s.open && note.presses < 4;) {
+        note.atPress = s; // what the press that closes the workout found
+        await shell('input keyevent KEYCODE_BACK');
+        note.presses++;
+        await sleep(1500);
+        s = await look();
+        note.closed = !s.open;
+      }
+    }
+    await sleep(3000);
+    note.events = events.map((e) => (e.what === 'put' || e.what === 'stored' ? `${e.what}:${e.log}:${e.notes}` : e.what));
+    await shell(stop);
+    await open();
+    note.stored = (await stored()).notes;
+    note.ok = note.before.typed === 'zn77note' && note.before.focus && (leave !== null || (note.closed && note.atPress.focus)) && note.stored === 'zn77note';
+    r.notes.push(note);
+    ctx.log('note', JSON.stringify(note));
+  }
 
   await ctx.step('tick, leave, killed: the set is done', async () => {
     const counted = r.rounds.filter((x) => x.counted);
@@ -169,6 +191,10 @@ export default async function workoutHide(ctx) {
   });
   await ctx.step('straight back: one write per tick, no error', async () => {
     const bad = r.back.filter((b) => !b.ok);
+    if (bad.length) throw new Error(JSON.stringify(bad));
+  });
+  await ctx.step('a note still being typed is stored', async () => {
+    const bad = r.notes.filter((n) => !n.ok);
     if (bad.length) throw new Error(JSON.stringify(bad));
   });
   await ctx.step('every start found the store the last one left', async () => {

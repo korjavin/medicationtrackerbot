@@ -88,11 +88,20 @@ function runAutosave() {
     return runSerializedSave({ fromAutosave: true });
 }
 
+// The Notes field reports a change only once it is left; Back, the lock button
+// and a redraw don't wait for that (med-3i4z). Takes over what is typed so far;
+// the field keeps the focus. Weight and reps count only once Set is tapped.
+function _takeTypedNote() {
+    const el = document.activeElement;
+    if (el && el._takeNote) el._takeNote();
+}
+
 // Returns true when it's safe to dismiss the modal (nothing pending, or the
 // pending/in-flight save succeeded) and false when a pending save FAILED — the
 // close path uses this so an offline/5xx flush keeps the modal open with the
 // inline error instead of tearing it down and dropping the unsaved edit.
 async function flushPendingAutosave() {
+    _takeTypedNote();
     // A log still dirty (or a status not stored) with no timer is an edit whose save
     // failed: try it again. Not while a save is in flight: that one covers it, or fails and says so.
     const st = window.WorkoutSessionsState;
@@ -1376,9 +1385,12 @@ function _buildSessionExerciseCard(log, index) {
     notesInput.value = log.notes || '';
     notesInput.placeholder = 'Add notes...';
     notesInput.maxLength = 200;
-    notesInput.addEventListener('change', () => {
-        updateLocalLog(index, 'notes', notesInput.value);
-    });
+    notesInput._takeNote = () => {
+        // By the log itself: an exercise deleted above moves the index.
+        const at = window.WorkoutSessionsState.logs.indexOf(log);
+        if (at >= 0 && notesInput.value !== (log.notes || '')) updateLocalLog(at, 'notes', notesInput.value);
+    };
+    notesInput.addEventListener('change', notesInput._takeNote);
 
     notesGroup.appendChild(notesLabel);
     notesGroup.appendChild(notesInput);
@@ -2358,6 +2370,7 @@ function _formatLogMono(log) {
 }
 
 function _rerenderSessionLogs() {
+    _takeTypedNote();
     const c = document.getElementById('workout-session-logs');
     if (c) renderWorkoutSessionLogs(c);
 }

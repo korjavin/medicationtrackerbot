@@ -1093,7 +1093,9 @@ the same way.
   WebView 113 and 124. Twins of the iOS `food-swipe` and `food-entries` parts.
 - **`workout-hide`** (on its own; bd med-zn77): tick a set, leave the app at
   once (Home, screen off), kill it when the page is hidden, reopen: the set must
-  be done, 10-20 rounds each; then coming straight back without a kill.
+  be done, 10-20 rounds each; then coming straight back without a kill; then a
+  note still being typed must be stored after Home, screen off and the phone's
+  Back (bd med-3i4z, `results.workoutHide.notes`).
   `results.workoutHide.rounds` holds each round's times from the tick; only the
   `early` ones (hidden before the 0.8 s autosave timer) tell the save on hide
   from the timer, and API 35 rarely gives one.
