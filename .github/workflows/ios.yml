@@ -697,17 +697,19 @@ jobs:
           QA_REMINDER_PROBE: ${{ (matrix.part == 'reminders' || matrix.part == 'reminders-denied') && '1' || '0' }}
         run: QA=1 ios/bundle-web.sh "${{ github.run_number }}"
 
-      # Throwaway (med-25pa): the current build beside the candidate.
+      # Throwaway (med-25pa): TestFlight build 2557 beside the candidate.
       - uses: actions/checkout@v4
         if: matrix.part == 'upgrade'
         with:
-          ref: 15428f2c16d9dfbabcd0b887fda5505293b554ca
+          ref: 77d3a80637b357028715f9baa3032e5356fed8c9
           path: old
 
       - name: Bundle both builds with the read-only record probe, build the old one
         if: matrix.part == 'upgrade'
         env:
           RUN: ${{ github.run_number }}
+          OLD_SHA: 77d3a80637b357028715f9baa3032e5356fed8c9 # TestFlight build 2557; also the checkout above
+          NEW_SHA: 403a662a663b8d041a233f79f570f347a33d90e9 # the candidate; the only place to change it
         run: |
           cat > "$RUNNER_TEMP/upgrade-probe.js" <<'JS'
 
@@ -759,15 +761,15 @@ jobs:
           command -v xcodegen >/dev/null || brew install xcodegen
           cp ios/UITests/FlowQAUpgradeTests.swift old/ios/UITests/
           # The candidate is this branch minus the workflow and the test file.
-          git fetch -q --depth=1 origin 403a662a663b8d041a233f79f570f347a33d90e9
-          git diff --exit-code --stat 403a662a663b8d041a233f79f570f347a33d90e9 HEAD -- . ':!.github/workflows/ios.yml' ':!ios/UITests/FlowQAUpgradeTests.swift'
-          [ "$(git -C old rev-parse HEAD)" = 15428f2c16d9dfbabcd0b887fda5505293b554ca ]
+          git fetch -q --depth=1 origin "$NEW_SHA"
+          git diff --exit-code --stat "$NEW_SHA" HEAD -- . ':!.github/workflows/ios.yml' ':!ios/UITests/FlowQAUpgradeTests.swift'
+          [ "$(git -C old rev-parse HEAD)" = "$OLD_SHA" ]
           echo "QA_BUILD_NUMBER=${RUN}2" >> "$GITHUB_ENV"
           QA=1 old/ios/bundle-web.sh "${RUN}1"
           QA=1 ios/bundle-web.sh "${RUN}2"
           for r in old .; do cat "$RUNNER_TEMP/upgrade-probe.js" >> "$r/ios/LocalApp/cloud/qa/driver.js"; done
-          echo 15428f2c16d9dfbabcd0b887fda5505293b554ca > old/ios/LocalApp/cloud/qa/sha.txt
-          echo 403a662a663b8d041a233f79f570f347a33d90e9 > ios/LocalApp/cloud/qa/sha.txt
+          echo "$OLD_SHA" > old/ios/LocalApp/cloud/qa/sha.txt
+          echo "$NEW_SHA" > ios/LocalApp/cloud/qa/sha.txt
           cd old/ios
           xcodegen generate
           xcodebuild build-for-testing -project MedTracker.xcodeproj -scheme MedTracker \
@@ -864,7 +866,7 @@ jobs:
               | tee "$RUNNER_TEMP/$3.log" | grep --line-buffered -E ' error: |UPGRADE|Test Case|Executed|\*\* TEST'
           }
           keep() {
-            for r in a b c; do
+            for r in a b c x; do
               [ -d "$RUNNER_TEMP/$r.xcresult" ] || continue
               xcrun xcresulttool export attachments --path "$RUNNER_TEMP/$r.xcresult" --output-path "$shots/xcresult-$r" || true
               tail -n 400 "$RUNNER_TEMP/$r.log" > "$shots/xcodebuild-$r.log" || true
@@ -880,6 +882,7 @@ jobs:
           status=0
           phase ios testBNewBuildKeepsRecords b || status=1
           info 'new build, after phase B' | tee -a "$shots/install-log.txt"
+          phase ios testExtraDoseNotTaken x || status=1 # its own test: the records' verdict is B's alone
           xcrun simctl uninstall "$udid" $id
           if xcrun simctl get_app_container "$udid" $id data; then echo "::error::still installed"; exit 1; fi
           xcrun simctl install "$udid" "$new"

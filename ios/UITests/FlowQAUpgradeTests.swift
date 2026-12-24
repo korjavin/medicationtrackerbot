@@ -1,9 +1,9 @@
 import XCTest
 
 /// Throwaway probe (bd med-25pa), never merged: the records of a local-mode
-/// person across an install of the 1.0 candidate over the current build.
+/// person across an install of the 1.0 candidate over TestFlight build 2557.
 /// ios.yml's `upgrade` part runs A in the old build, installs the new one over
-/// it, runs B, then uninstalls and runs C as the control. No QA.reset() after
+/// it, runs B and the extra dose, then uninstalls and runs C as the control. No QA.reset() after
 /// the seed. The page half (a read-only dump of every stored record, on plain
 /// starts too) is in that step of ios.yml.
 @MainActor
@@ -14,9 +14,9 @@ final class FlowQAUpgradeTests: XCTestCase {
     /// type, id, live|deleted, clientTs, hash of the whole record; a dose also has status, taken_at.
     private typealias Row = [String]
     private struct Dump { let rows: [Row], digest: String, build: String, held: Bool }
-    private struct Diff { var missing: [String] = [], changed: [String] = [], added: [String] = [], derived = true
-        var clean: Bool { missing.isEmpty && changed.isEmpty && derived }
-        var json: [String: Any] { ["missing": missing, "changed": changed, "added": added, "addedAreDerived": derived] }
+    private struct Diff { var missing: [String] = [], changed: [String] = [], added: [String] = []
+        var clean: Bool { missing.isEmpty && changed.isEmpty && added.isEmpty }
+        var json: [String: Any] { ["missing": missing, "changed": changed, "added": added] }
     }
     private struct Failed: Error, CustomStringConvertible { let description: String }
 
@@ -34,7 +34,6 @@ final class FlowQAUpgradeTests: XCTestCase {
         app.launchArguments = ["-wgAccountHost", "", "-wgLocalLockOn", "NO", "-wgLocalLock", "NO", "-wgQAScene", "settings-backup"]
         app.launch()
         try need(QA.readyNode(app).waitForExistence(timeout: 180), "the fake vault was not imported")
-        try need(waitUntil(60) { state() == "has-data" }, "the state is \(state() ?? "none")")
         stop()
         plainStart()
         let first = try dump("first")
@@ -49,6 +48,7 @@ final class FlowQAUpgradeTests: XCTestCase {
         try need(a.rows.filter { $0[0] == "intake" }.count >= 4 && a.rows.count > 50, "too little seeded: \(a.rows.count)")
         try showsDoses()
         stop()
+        try need(state() == nil, "build 2557 has no local-state file, found \(state() ?? "")")
         try Data("left by \(a.build)".utf8).write(to: container().appendingPathComponent("Library/upgrade-marker"))
     }
 
@@ -57,7 +57,8 @@ final class FlowQAUpgradeTests: XCTestCase {
         let a = try saved("A-records")
         // Before the first start: the old build's container, nothing seeded or wiped here.
         try need(marker() == "left by \(env("OLD"))", "not an install over: marker \(marker() ?? "none")")
-        try need(state() == "has-data", "the state before the first start is \(state() ?? "none")")
+        // 2557 predates the native has-data note (med-4kmt.6): the new build must take the records as they are and write it.
+        try need(state() == nil, "the state before the first start is \(state() ?? "none")")
 
         for start in ["1", "2"] {
             flow = "B\(start)"
@@ -69,23 +70,22 @@ final class FlowQAUpgradeTests: XCTestCase {
             check(b.build == env("NEW"), "\(flow) runs \(b.build)")
             check(!b.held, "\(flow): a loss or can't-open screen holds the app")
             check(d.clean, "\(flow): records differ from A: \(QA.json(d.json))")
-            check(d.added.isEmpty == (a.digest == b.digest) || !d.clean, "\(flow): the digest and the row comparison disagree")
+            check(d.clean == (a.digest == b.digest), "\(flow): the digest and the row comparison disagree")
             check(!QA.w1Shows(app, timeout: 2), "\(flow): the first run shows")
             try showsDoses()
             check(state() == "has-data", "\(flow): the state is \(state() ?? "none")")
-            if start == "1" { stop() }
+            stop()
 
-            // The comparison can fail: one dose dropped, one dose's status changed.
+            // The comparison can fail: one dose dropped, one dose's status changed, one dose more.
             guard let i = b.rows.firstIndex(where: { $0[0] == "intake" && $0[5] == "TAKEN" }) else { return XCTFail("no taken dose") }
             var fewer = b.rows, other = b.rows
             fewer.remove(at: i)
             other[i][5] = "PENDING"
             let lost = diff(a, Dump(rows: fewer, digest: "", build: "", held: false)), edited = diff(a, Dump(rows: other, digest: "", build: "", held: false))
-            save(["dropped": lost.json, "edited": edited.json], "self-check")
-            check(!lost.clean && lost.missing.count == 1 && !edited.clean && edited.changed.count == 1, "the comparison missed a manipulated dump")
+            let extra = diff(Dump(rows: fewer, digest: "", build: "", held: false), b) // one record more
+            save(["dropped": lost.json, "edited": edited.json, "extra": extra.json], "self-check")
+            check(!lost.clean && lost.missing.count == 1 && !edited.clean && edited.changed.count == 1 && !extra.clean && extra.added.count == 1, "the comparison missed a manipulated dump")
         }
-        try extraDose()
-        stop()
     }
 
     /// Control: the same start and comparison after an uninstall must find the loss.
@@ -119,10 +119,10 @@ final class FlowQAUpgradeTests: XCTestCase {
         Thread.sleep(forTimeInterval: 2)
     }
 
-    /// Today, then Meds → Timeline with the seed's two doses of yesterday, then My meds.
+    /// The screen it opens on, then Meds → Timeline with the seed's two doses of yesterday, then My meds.
     private func showsDoses() throws {
         try need(QA.tabBarShows(app, timeout: 60), "no tab bar")
-        shot("today")
+        shot("start") // where the app reopens, not always Today
         let timeline = QA.control(app, "Timeline"), mine = QA.control(app, "My meds")
         try need(QA.tapUntil(meds, shows: timeline), "no Meds tab")
         timeline.tap()
@@ -136,13 +136,17 @@ final class FlowQAUpgradeTests: XCTestCase {
     }
 
     /// A dose logged by hand, then "Not taken": in the timeline, not due (the candidate's one change).
-    private func extraDose() throws {
+    func testExtraDoseNotTaken() throws {
         flow = "extra"
+        plainStart()
         let before = try dump("before")
         let due = meds.label
-        QA.control(app, "My meds").tap()
-        let more = QA.control(app, "More actions for Lisinopril"), action = QA.control(app, "Log"), save = QA.control(app, "Update")
-        let item = app.webViews.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Log a dose")).firstMatch
+        let mine = QA.control(app, "My meds")
+        try need(QA.tapUntil(meds, shows: mine), "no Meds tab")
+        mine.tap()
+        // aria-haspopup: XCUITest reports this button as Other, so any type (run 51645243604).
+        let more = labelled("More actions for Lisinopril"), item = labelled("Log a dose")
+        let action = QA.control(app, "Log"), save = QA.control(app, "Update")
         try need(QA.tapUntil(more, shows: item), "no More menu")
         try need(QA.tapUntil(item, shows: action), "no Log sheet")
         shot("log-sheet")
@@ -181,6 +185,7 @@ final class FlowQAUpgradeTests: XCTestCase {
         today.tap()
         Thread.sleep(forTimeInterval: 3)
         shot("undone-today")
+        stop()
     }
 
     private var meds: XCUIElement { app.webViews.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Meds'")).firstMatch }
@@ -190,6 +195,10 @@ final class FlowQAUpgradeTests: XCTestCase {
         let words = ["Lisinopril", state]
         return app.webViews.buttons.matching(NSCompoundPredicate(andPredicateWithSubpredicates:
             [NSPredicate(format: "label BEGINSWITH %@", time)] + words.map { NSPredicate(format: "label CONTAINS %@", $0) })).firstMatch
+    }
+
+    private func labelled(_ label: String) -> XCUIElement {
+        app.webViews.descendants(matching: .any).matching(NSPredicate(format: "label == %@", label)).firstMatch
     }
 
     private func webText(_ text: String) -> XCUIElement {
@@ -244,7 +253,8 @@ final class FlowQAUpgradeTests: XCTestCase {
         return Dump(rows: rows, digest: digest, build: head["build"] as? String ?? "none", held: head["held"] as? Bool ?? true)
     }
 
-    /// `derived`: every added record is one a start may write itself (clientTs 0).
+    /// Nothing is excused, an added record neither: the Chromium rehearsal 2557 → candidate
+    /// showed no difference at all. One that shows here is named, and explained before it is allowed.
     private func diff(_ a: Dump, _ b: Dump) -> Diff {
         let key = { (r: Row) in "\(r[0]) \(r[1])" }
         let old = Dictionary(a.rows.map { (key($0), $0) }, uniquingKeysWith: { x, _ in x })
@@ -254,7 +264,6 @@ final class FlowQAUpgradeTests: XCTestCase {
         d.changed = old.keys.filter { new[$0] != nil && new[$0] != old[$0] }.sorted().map { "\(old[$0] ?? []) -> \(new[$0] ?? [])" }
         let added = new.keys.filter { old[$0] == nil }.sorted()
         d.added = added.map { "\(new[$0] ?? [])" }
-        d.derived = added.allSatisfy { new[$0]?[3] == "0" }
         return d
     }
 
