@@ -76,7 +76,7 @@ A self-hosted **encrypted cloud** serves one installable PWA per user, on their 
 
 - **Passkey-only unlock** — WebAuthn PRF unwraps a random 256-bit data key. No passwords, no server-side secret to crack.
 - **On the vault path, the server sees only ciphertext + timing metadata** — health data, provider keys, and reminder content are all encrypted. Opt-in integrations are the documented exception.
-- **Encrypted sync + blind push relay** — an encrypted oplog syncs your devices; a blind relay delivers reminders it can't read.
+- **Encrypted sync + blind push relay** — an encrypted oplog syncs your devices; a blind relay delivers push reminders it can't read (Telegram reminders it can).
 - **Emergency Kit** — a high-entropy recovery code re-enrolls a new device if you lose all your others.
 - **Bring your own keys** — AI, vision, voice, and food-DB keys live inside your vault and are called from your browser.
 - **Optional Telegram** — bring your own bot token; inbound messages land in a sealed mailbox. Off by default.

@@ -234,8 +234,8 @@ export function renderRegenerateKit(app, ctx, onDone) {
     <section class="wizard-step">
       <h1>Regenerate Emergency Kit</h1>
       <p>We cannot show you your current recovery code. It was created on your
-         device and never sent to the server — that is what makes your data
-         unreadable to us.</p>
+         device and never sent to the server — that is why we cannot open
+         your vault.</p>
       <p>We can issue you a <strong>new</strong> kit. Doing so
          <strong>permanently invalidates your old recovery code</strong>. If you
          have one saved or printed somewhere, it will stop working the moment

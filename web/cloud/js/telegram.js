@@ -269,8 +269,9 @@ export async function mountTelegram(container, opts = {}) {
           <p><strong>Messages you send transit the relay.</strong> Telegram sees
              them, and because a bot cannot be end-to-end encrypted they pass
              through this server in the clear — but the server seals each one the
-             moment it arrives and never reads what it means: no parsing, no AI,
-             no logs. A Mi Band backup (.nxk) is the exception: the server opens
+             moment it arrives. It reads only a command at the start, such as /help,
+             runs no AI on the text and doesn't log it. If your app then uses the
+             free trial's AI, the text goes through our server to the AI. A Mi Band backup (.nxk) is the exception: the server opens
              it, then seals the result. Only your unlocked app opens and acts on
              your messages, which is why
              the bot replies "Queued" first and fills in the result once your app
@@ -278,7 +279,7 @@ export async function mountTelegram(container, opts = {}) {
              there.</p>
           <p>Your vault stays encrypted on our server. What crosses this
              channel: the reminder text, the messages you send to the bot, and the
-             assistant's answers with any health data in them. The text of a coming
+             answers of the bot and the assistant with any health data in them. The text of a coming
              reminder is stored on our server in a form we can read until its time
              has passed or you unlink Telegram.</p>
         </details>${BYO_DETAILS_HTML}
