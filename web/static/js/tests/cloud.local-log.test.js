@@ -597,6 +597,24 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             await expectLogEqualsStore();
         });
 
+        it('a second page creates the generation and fills the log, after shell.ops failed in the first: a save in the first waits', async () => {
+            shell.on['shell.ops'] = () => { throw new Error('bridge'); };
+            await boot();
+            await wait();
+            expect(await logKeys()).toEqual({});
+            const gen = await mintLogGen();
+            shell.log.answer('log.begin', { gen, old: 'drop' });
+            const rows = (await readAllLocalRecords()).map((r) => ({ id: JSON.stringify(r.recordId), type: r.recordType, ts: r.clientTs, del: r.deleted === true, body: JSON.stringify(r) }));
+            shell.log.answer('log.append', { gen, rows });
+            shell.log.answer('log.complete', { gen });
+            await put(80);
+            expect(await waitingIds()).toEqual(['w-80']);
+            shell.on = {};
+            await logged();
+            expect(logCalls('log.begin')).toEqual([]);
+            await expectLogEqualsStore();
+        });
+
         it('every begin has a generation of its own, also over a fill that was cut short', async () => {
             shell.on['log.append'] = () => DEAD;
             await boot();

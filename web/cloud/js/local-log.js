@@ -57,9 +57,8 @@ const costOf = (e) => e.body.length + e.id.length + e.type.length + ENTRY_CHARS;
 const STOPPED = Symbol('stopped'); // the page is erasing or leaving: no failure
 
 // Once per page, after the start check let the app go and before anything
-// writes. Resolves when the store said whether its saves must wait for the log;
-// the shell is not waited for.
-export async function startLog({ win }) {
+// writes. Neither the store nor the shell is waited for.
+export function startLog({ win }) {
   const native = win.LocalNotifications?.__native;
   if (typeof native?.has !== 'function') return;
 
@@ -136,8 +135,7 @@ export async function startLog({ win }) {
     marked = same && through;
     if (!complete && !marked) {
       if (!mayLog()) throw STOPPED;
-      const next = await mintLogGen();
-      onLogWaiting(pump); // before the fill reads: a save it misses waits
+      const next = await mintLogGen(); // from here on every save waits, so the fill misses none
       await call('log.begin', { gen: next, old: keep && !mayGo ? 'keep' : 'drop' });
       if (keep) await clearLogKeep(); // only now that the old log is safe
       filling = true;
@@ -241,9 +239,6 @@ export async function startLog({ win }) {
     locked = false;
     pump();
   });
-  // Also where the shell lists no op in this page: has() answers false for the
-  // whole page after one failed shell.ops, and a save left off the list then
-  // would be missing from a complete log for good.
-  if ((await readLogGen().catch(() => ({ gen: 'unread' }))).gen) onLogWaiting(pump);
+  onLogWaiting(pump);
   pump();
 }

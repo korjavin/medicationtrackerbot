@@ -2339,10 +2339,8 @@ async function stampAndPut(recordType, record, { ifAbsent, ifMatchTs, update, sk
   // followed by two re-points is a derived row at clientTs 2 (bd med-qsq3).
   const derived = ifAbsent || ifMatchTs !== undefined;
   await withRecordsLock(async () => {
-    const waits = !pending && logWaiting !== null; // the app's own log, below
-    const stores = ['records'];
-    if (pending) stores.push('pending');
-    if (waits) stores.push('device');
+    // The other store: without an account it is the app's own log, below.
+    const stores = ['records', pending ? 'pending' : 'device'];
     // Compare, put and pending row in ONE readwrite transaction (bd med-q6l3,
     // med-ynmd, med-hw4s): the module lock serializes this tab only, and
     // IndexedDB's readwrite transactions are what serialize tabs, so another
@@ -2352,6 +2350,9 @@ async function stampAndPut(recordType, record, { ifAbsent, ifMatchTs, update, sk
     let thrown;
     const next = await withTx(stores, (tx) => new Promise((resolve, reject) => {
       const store = tx.objectStore('records');
+      // Read here, never remembered: another page may have begun the log since.
+      // Asked for first, so it is answered when the row is.
+      const logGen = pending ? null : tx.objectStore('device').get(LOG_GEN_KEY);
       const req = store.get(record.recordId);
       req.onsuccess = () => {
         let row;
@@ -2365,7 +2366,7 @@ async function stampAndPut(recordType, record, { ifAbsent, ifMatchTs, update, sk
           try {
             store.put(row);
             if (pending) queuePending(tx.objectStore('pending'), record.recordId, recordType, derived);
-            if (waits) tx.objectStore('device').put(row.clientTs, logWaitKey(row.recordId));
+            if (logGen?.result !== undefined) tx.objectStore('device').put(row.clientTs, logWaitKey(row.recordId));
           } catch (err) {
             thrown = err;
             tx.abort();
@@ -2488,7 +2489,8 @@ export function onLocalCommit(fn) {
 //                    but is not complete, as some row is refused. Removed
 //                    before every begin and once the log is complete.
 //   ['logWait', id]  row `id` is not known to be in the log. Written in the
-//                    row's own transaction (stampAndPut); its value is the
+//                    row's own transaction (stampAndPut) whenever the store
+//                    has a generation, also in a page that sends nothing; its value is the
 //                    row's stamp. An array: some ids are numbers (a medicine
 //                    from a backup file), and 1 and '1' are two rows.
 const LOG_GEN_KEY = 'logGen';
@@ -2497,8 +2499,8 @@ const LOG_FILLED_KEY = 'logFilled';
 const logWaitKey = (id) => ['logWait', id];
 const logWaitRange = () => IDBKeyRange.bound(['logWait'], ['logWait', []]); // an array sorts after every number and string
 
-// Set while this store carries a generation: saves leave a waiting key, and
-// `fn` is called after each commit. It must be synchronous and must not throw.
+// `fn` is called after each local commit, to send what waits. It must be
+// synchronous and must not throw. Whether a save waits does not depend on it.
 let logWaiting = null;
 export function onLogWaiting(fn) {
   logWaiting = fn;
