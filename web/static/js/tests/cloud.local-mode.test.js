@@ -22,6 +22,7 @@ import { createApiRouter, installApiShim, materializationSettled } from '../../.
 import { LOCAL_EFFECTS, shellPost, BASE_POST_PATHS, registerLocalEgress, egressIdle } from '../../../cloud/js/local-policy.js';
 import { createInMemoryRecordsPort } from './helpers/cloud-shim-harness.js';
 import { allowConsoleNoise } from './helpers/setup.js';
+import { useShellLog } from './helpers/shell-log.js';
 import { recordsToVault, vaultToRecords } from '../../../domain/vault.js';
 import { TRIALCONSENT_VERSIONS } from '../../../domain/settings.js';
 
@@ -37,11 +38,12 @@ const VAULT_FIXTURE = JSON.parse(readFileSync(
     'utf8',
 ));
 
-const MODULES = {
+// Every boot runs with the app's own log, checked after each test.
+const MODULES = useShellLog().modules({
     '/js/apishim.js': () => import('../../../cloud/js/apishim.js'),
     '/js/sync.js': () => import('../../../cloud/js/sync.js'),
     '/js/local-policy.js': () => import('../../../cloud/js/local-policy.js'),
-};
+});
 
 // The last test's install-time ledger-cut write may still be running; let it
 // settle so it never lands in the fresh store (bd med-o7zq.40).

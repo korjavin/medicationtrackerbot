@@ -14,6 +14,7 @@ import { localRecordsPort, onLocalStoreGone, readAllLocalRecords } from '../../.
 import { cancelReminderRecompute } from '../../../cloud/js/reminders.js';
 import { materializationSettled } from '../../../cloud/js/apishim.js';
 import { allowConsoleNoise } from './helpers/setup.js';
+import { useShellLog } from './helpers/shell-log.js';
 import { vaultToRecords } from '../../../domain/vault.js';
 
 const LOCAL_BOOT_SRC = readFileSync(
@@ -28,12 +29,15 @@ const VAULT_FIXTURE = JSON.parse(readFileSync(
     'utf8',
 ));
 
-const MODULES = {
+// Every boot runs with the app's own log, checked after each test; its calls
+// are not in shell.calls.
+const appLog = useShellLog({ lost: true });
+const MODULES = appLog.modules({
     '/js/apishim.js': () => import('../../../cloud/js/apishim.js'),
     '/js/sync.js': () => import('../../../cloud/js/sync.js'),
     '/js/local-policy.js': () => import('../../../cloud/js/local-policy.js'),
     '/js/local-lost.js': () => import('../../../cloud/js/local-lost.js'),
-};
+});
 
 // The last test's install-time ledger-cut write may still be running; let it
 // settle so it never lands in the fresh store (bd med-o7zq.40).
@@ -157,6 +161,7 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
             onAction: (fn) => window.document.addEventListener('wg:notification-action', () => fn()),
             __native: { platform: 'android', call: shell.call, has: async (op) => (await (listed ??= shell.call('shell.ops').catch(() => []))).includes(op) },
         };
+        appLog.attach(notifications.__native);
         window.LocalNotifications = notifications;
         vi.stubGlobal('LocalNotifications', notifications);
         window.safeToast = safeToast;
@@ -211,6 +216,7 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
         await boot();
         await addWeight();
         await vi.waitFor(() => expect(shell.state).toBe('has-data'));
+        await appLog.sent(); // a write of this page must not land in the next one's `writes`
     }
     async function loseDatabase() {
         closePage();
@@ -1271,6 +1277,7 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
             shell.ops = ['shell.ops', 'local.reset'];
             await boot();
             await addWeight();
+            await appLog.sent(); // as in withRecords
             shell.locked = true;
             await boot();
             await expectWaiting();

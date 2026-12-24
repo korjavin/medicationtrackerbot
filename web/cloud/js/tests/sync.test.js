@@ -3097,6 +3097,39 @@ describe('derived writes are put-if-absent, not floor-then-hope (med-qhpu)', () 
     vi.unstubAllGlobals();
   });
 
+  // The app's own log is the local app's (bd med-4kmt.14.3): an account has its
+  // server. Also not where a generation got into its store somehow.
+  it.each([['', null], [', even next to a generation', 'left-behind']])('an account\'s store never gets a key of the app\'s log%s', async (_, gen) => {
+    await seed([]);
+    const device = async (run) => {
+      const db = await openDb();
+      try {
+        const tx = db.transaction('device', 'readwrite');
+        const req = run(tx.objectStore('device'));
+        await new Promise((resolve, reject) => { tx.oncomplete = resolve; tx.onerror = () => reject(tx.error); });
+        return req.result;
+      } finally {
+        db.close();
+      }
+    };
+    if (gen) await device((store) => store.put(gen, 'logGen'));
+    const port = recordsPort(ctx, ORIGIN_UI);
+    const saved = await port.put('weight', { recordId: 'w-1', clientTs: Date.now(), deleted: false, weight: 80 });
+    await port.put('weight', { ...saved, clientTs: saved.clientTs + 1, weight: 81 });
+    await port.del('weight', 'w-1');
+    const slot = await port.putIfAbsent('workoutsession', derived());
+    await port.putIfUnchanged('workoutsession', { ...slot, variant_id: 2 }, slot);
+    pulledOps = [];
+    await pullOnOpen(ctx);
+    await replaceAllRecords([{ recordId: 'w-2', recordType: 'weight', clientTs: 5, deleted: false, weight: 70 }]); // a restore
+    await port.put('weight', { recordId: 'w-3', clientTs: Date.now(), deleted: false, weight: 71 });
+    expect(await getRaw('w-3')).toMatchObject({ weight: 71 });
+
+    const keys = (await device((store) => store.getAllKeys())).filter((k) => String(k).startsWith('log'));
+    expect(keys).toEqual(gen ? ['logGen'] : []);
+    if (gen) expect(await device((store) => store.get('logGen'))).toBe(gen);
+  });
+
   it('writes an empty slot verbatim — the floor survives, un-skewed', async () => {
     // A learned clock skew must NOT shift a derived stamp: two devices deriving
     // the same slot have to produce byte-identical bodies (bd med-8j12), and
