@@ -334,7 +334,7 @@ class TodayWidgetTest {
     private fun at(sec: Long) { TodayWidget.clock = { (noon + sec) * 1000 } }
     /** One time, 12:00, with these doses to state. */
     private fun doses(made: Long, vararg doses: Pair<String, String>) = list(noon + made).apply {
-        getJSONArray("days").getJSONObject(0).getJSONArray("items").getJSONObject(0).put("slotUnix", noon).put("url", "/?section=today")
+        getJSONArray("days").getJSONObject(0).getJSONArray("items").getJSONObject(0).put("slotUnix", noon).put("url", "/?tab=meds")
             .put("doses", JSONArray(doses.map { (id, state) -> JSONObject().put("medId", id).put("name", "Med $id").put("state", state) }))
     }
     private fun put(made: Long, vararg doses: Pair<String, String>) = assertEquals(true, TodayWidget.set(c, "a.test", doses(made, *doses)))
@@ -555,7 +555,7 @@ class TodayWidgetTest {
             assertEquals("still open", Button.TAKE, row().button)
         }
         val app = shadowOf(RuntimeEnvironment.getApplication())
-        assertEquals("on the item's own page", "https://a.test/?section=today", app.nextStartedActivity.dataString)
+        assertEquals("on the item's own page", "https://a.test/?tab=meds", app.nextStartedActivity.dataString)
         at(60)
         TodayWidget.commit(c, all = true)
         assertTrue(queue().isEmpty() && !presses.exists())
@@ -574,7 +574,7 @@ class TodayWidgetTest {
         send(tap) // drawn before
         assertFalse(presses.exists())
         assertEquals(40, queue().size)
-        assertEquals("https://a.test/?section=today", shadowOf(RuntimeEnvironment.getApplication()).nextStartedActivity.dataString)
+        assertEquals("https://a.test/?tab=meds", shadowOf(RuntimeEnvironment.getApplication()).nextStartedActivity.dataString)
     }
 
     @Test
