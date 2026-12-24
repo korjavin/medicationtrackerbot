@@ -1949,6 +1949,15 @@ is, in the same place as the cut: under the engine's lock, before the first WebV
   Uninstalling removes it.
 - **Nothing reads it yet.** A repair is planned (bd med-4kmt.23).
 
+**Known limit in 1.0: the loss screen although the records are still on the phone.** After a save that a
+full phone refused, the engine's own mark "undo finished" can stand behind the half entry. The mark is
+harmless, but it is a write, so the repair above counts it as `behind` and the folder is set aside.
+The person sees the loss screen, and it stays after there is room again: nothing brings the folder back
+yet. Seen once in 75 tries on WebView 161, never in 180 on 113 and 124; every confirmed save was in the
+folder. It survives "Start new" and goes only with an erase (Settings, or "Join and erase"), with
+the app's data cleared in Android's settings, or with uninstalling. Planned for the first update: repair this shape
+(bd med-4kmt.28) and bring the folder back (bd med-4kmt.23).
+
 Limits: each further damage adds a folder of a few MB until an erase, also on a full phone,
 where the engine's deletion used to make room for a restore. A restore that such a phone refuses can
 itself end as a damaged database: it is set aside too, and each further try can take more room.
