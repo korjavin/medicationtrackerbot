@@ -707,20 +707,12 @@ function _tlPatchRows(patches) {
 }
 
 // The timeline's rows (window ∪ pending) for these occIds, as
-// {occId, medId, plannedAt, name}; unknown ids are left out.
+// {occId, medId, plannedAt, tz, name}; unknown ids are left out.
 function _tlDoses(occIds) {
     const state = _medsTimelineState;
     const byOcc = new Map([...(state.pending || []), ...(state.rows || [])].filter(Boolean).map((r) => [String(r.occId), r]));
     return occIds.map((id) => byOcc.get(String(id))).filter(Boolean)
-        .map((r) => ({ occId: String(r.occId), medId: r.medId, plannedAt: r.plannedAt, name: r.name }));
-}
-
-// A dose's medication name off the timeline's rows, or null.
-function _tlDoseName(occId) {
-    const [dose] = _tlDoses([occId]);
-    if (!dose) return null;
-    const med = Array.isArray(medications) ? medications.find((m) => String(m.id) === String(dose.medId)) : null;
-    return (med && med.name) || dose.name || null;
+        .map((r) => ({ occId: String(r.occId), medId: r.medId, plannedAt: r.plannedAt, tz: r.tz, name: r.name }));
 }
 
 // The optimistic row of a past log (no plan behind it) until the re-read.
@@ -825,9 +817,9 @@ async function _applyOptimisticTimeline(mutator) {
 // onResult?: gets the answer} — one taken_at each), then settle: the doses that landed stay, only refused
 // ones go back, named in a toast (bd med-2l38). Resolves the occIds (String)
 // that applied — a partial failure keeps the landed ones, so a caller's Undo
-// covers exactly those. doses ({occId, medId, plannedAt}): the caller's own rows for the
-// next-intake clear, for a caller (Today) whose doses the timeline may not
-// have read yet.
+// covers exactly those. doses ({occId, medId, plannedAt, name, tz?}): the caller's own rows for
+// the next-intake clear and the refusal's message, for a caller (Today, the
+// log sheet) whose doses the timeline may not have read yet.
 async function _tlAct(action, batches, doses = null) {
     const nowIso = new Date().toISOString();
     const patch = (takenAt) => ({
@@ -848,7 +840,7 @@ async function _tlAct(action, batches, doses = null) {
     for (const b of batches) {
         let refused;
         try {
-            refused = await _actOnDoses(action, b.occIds, b.takenAt, {}, b.onResult);
+            refused = await _actOnDoses(action, b.occIds, b.takenAt, {}, b.onResult, doses);
         } catch (_) {
             refused = b.occIds;
         }
@@ -885,7 +877,7 @@ async function _tlBulk(action, date) {
     const n = occIds.length;
     safeToast(`${n} dose${n === 1 ? '' : 's'} ${action === 'take' ? 'marked taken' : 'skipped'}`, 'success', {
         detail: _tlDayName(date),
-        action: { label: 'Undo', onClick: () => _tlAct('undo', [{ occIds }]) },
+        action: { label: 'Undo', onClick: () => _tlAct('undo', [{ occIds }], pending) },
         duration: 8000, tapPause: true,
     });
     return true;
