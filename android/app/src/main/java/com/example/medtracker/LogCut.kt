@@ -304,7 +304,7 @@ internal object LogCut {
             try { ch.force(true); "" } catch (e: Throwable) { " unsynced ${e.javaClass.simpleName}" }
         }
 
-    /** A whole entry behind a half one, [start] and [end] counted from the half one's start. */
+    /** A whole entry behind a half one (or in place of its second part), [start] and [end] counted from the half one's start. */
     class Entry(val start: Int, val end: Int, val cleanUp: Boolean)
 
     /** What stands behind the piece at which the reading of [file] ended. */
@@ -320,15 +320,18 @@ internal object LogCut {
             fun onGrid(e: Entry) = (scan.at + e.start) % GRID == 0L
             fun toTheEnd(from: List<Entry>) = from.indices.all { from[it].end == (from.getOrNull(it + 1)?.start ?: tail.size) }
             val p = entries[0].start
+            // Right at the start: a whole entry where an open record should go on. The refused entry lay across a block's
+            // border: its first part is whole up to there, the second is missing altogether.
+            val secondPart = p == 0
             return when {
                 manifestBad -> "manifest"
-                p < HEADER -> "header"
+                !secondPart && p < HEADER -> "header"
                 // A chain that starts right further on: what stands before it is not the half entry alone.
-                !onGrid(entries[0]) -> if (entries.indices.any { i ->
+                !(if (secondPart) scan.at % BLOCK == 0L else onGrid(entries[0])) -> if (entries.indices.any { i ->
                         val rest = entries.drop(i)
                         onGrid(rest[0]) && toTheEnd(rest) && rest.all { it.cleanUp }
                     }) "between" else "grid"
-                p >= HEADER + length(tail, 0) -> "whole"
+                !secondPart && p >= HEADER + length(tail, 0) -> "whole"
                 !toTheEnd(entries) -> "gap"
                 !entries.all { it.cleanUp } -> "other"
                 else -> null
@@ -341,11 +344,11 @@ internal object LogCut {
 
     private fun length(b: ByteArray, at: Int) = (b[at + 4].toInt() and 255) or ((b[at + 5].toInt() and 255) shl 8)
 
-    /** Every whole entry behind the piece that [b] starts with, found byte by byte (entriesBehind in leveldb-log.mjs). */
+    /** Every whole entry in [b], which starts at a damaged or half piece, found byte by byte (entriesBehind in leveldb-log.mjs). */
     fun entriesBehind(b: ByteArray): List<Entry> {
         val buf = ByteBuffer.wrap(b).order(ByteOrder.LITTLE_ENDIAN)
         val found = mutableListOf<Entry>()
-        var q = 1
+        var q = 0
         while (q + HEADER <= b.size) {
             val end = q + HEADER + length(b, q)
             // The content first: it costs a few bytes, the check number the whole length.

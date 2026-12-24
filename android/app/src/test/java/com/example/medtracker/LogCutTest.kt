@@ -178,7 +178,7 @@ class LogCutTest {
     /** bd med-4kmt.24: a write refused on a full phone with only the engine's clean-ups behind it costs nothing. */
     @Test
     fun aRefusedWriteWithOnlyCleanUpsBehindItIsCutAndItsEndKept() {
-        assertEquals("the real one is there", 1, refused().count { it.getString("file") == "real-log-repaired-1.bin" })
+        assertEquals("the real ones are there", 2, refused().count { it.getString("file").startsWith("real-log-repaired-") })
         for (case in refused()) {
             val file = case.getString("file")
             val bytes = res(file)

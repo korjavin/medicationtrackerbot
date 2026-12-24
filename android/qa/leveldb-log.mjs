@@ -92,10 +92,10 @@ function cleanUp(p) {
   return ops === p.readUInt32LE(8) ? only : null;
 }
 
-/** Every whole entry behind the piece at `at`, found byte by byte (med-4kmt.24, L1): where it starts and ends, and whether it is a clean-up. */
+/** Every whole entry from the piece at `at` on, found byte by byte (med-4kmt.24, L1): where it starts and ends, and whether it is a clean-up. A piece cut short is none: its check number is wrong. */
 export function entriesBehind(b, at) {
   const found = [];
-  for (let q = at + 1; q + 7 <= b.length;) {
+  for (let q = at; q + 7 <= b.length;) {
     const end = q + 7 + b.readUInt16LE(q + 4);
     // The content first: it costs a few bytes, the check number the whole length.
     const only = b[q + 6] === 1 && end <= b.length ? cleanUp(b.subarray(q + 7, end)) : null;
@@ -123,13 +123,16 @@ export function decide(b, manifestBad = false) {
   const toTheEnd = (from) => from.every((e, i) => e.end === (from[i + 1]?.start ?? b.length));
   const p = found[0].start;
   if (manifestBad) return as('bad', 'manifest');
-  if (p < r.at + 7) return as('bad', 'header');
-  if (p % GRID) {
+  // Right at `at`: a whole entry where an open record should go on. The refused entry lay across a block's border: its first
+  // part is whole up to there, the second is missing altogether (L3x). Anywhere else that is not the shape.
+  const secondPart = p === r.at;
+  if (!secondPart && p < r.at + 7) return as('bad', 'header');
+  if (p % (secondPart ? BLOCK : GRID)) {
     // A chain that starts right further on: what stands before it is not the half entry alone.
     const later = found.findIndex((e, i) => e.start % GRID === 0 && toTheEnd(found.slice(i)) && found.slice(i).every((x) => x.cleanUp));
     return as('bad', later > 0 ? 'between' : 'grid');
   }
-  if (p >= r.at + 7 + b.readUInt16LE(r.at + 4)) return as('bad', 'whole');
+  if (!secondPart && p >= r.at + 7 + b.readUInt16LE(r.at + 4)) return as('bad', 'whole');
   if (!toTheEnd(found)) return as('bad', 'gap');
   if (!found.every((e) => e.cleanUp)) return as('bad', 'other');
   return as('repaired', null, r.good);

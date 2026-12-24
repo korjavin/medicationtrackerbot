@@ -110,6 +110,13 @@ put('refused-bare-header', cat(refused(4089, 371, 4096), cleans(9), cleans(9), c
   const first = piece(BLOCK - 3000 - 7, FIRST, 0x62); const last = piece(4200, LAST, 0x62).subarray(0, 4096);
   put('refused-over-two-blocks', cat(piece(3000 - 7, FULL), first, last, cleans(5), cleans(3)), 'repaired', 3000, 'the half entry\'s first piece is whole: it goes too', { cleanUps: 2 });
 }
+{
+  const first = piece(BLOCK - 3000 - 7, FIRST, 0x62); const before = cat(piece(3000 - 7, FULL), first);
+  for (const n of [1, 2]) put(`refused-second-part-${n}`, cat(before, cleans(5), n > 1 ? cleans(3) : a.subarray(0, 0)), 'repaired', 3000, 'refused exactly at the border between two blocks: the first piece whole, the second missing', { cleanUps: n });
+  put('almost-other-second-part', cat(before, saved(300), cleans(5)), 'bad', BLOCK + saved(300).length + cleans(5).length, 'the same with a save behind the border', { why: 'other' });
+  const early = cat(piece(3000 - 7, FULL), piece(500, FIRST, 0x62), cleans(5));
+  put('almost-grid-second-part', early, 'bad', early.length, 'a first piece that ends before the border, a clean-up right behind it', { why: 'grid' });
+}
 const almost = (why, name, x, note) => put(name, x, 'bad', x.length, note, { why });
 almost('header', 'almost-header', cat(refused(4090, 371, 4096), cleans(9), cleans(9), cleans(9)), '6 of the half entry\'s 7 header bytes');
 almost('grid', 'almost-grid', cat(refused(3700, 371, 4000), cleans(5)), 'the half entry does not end at a multiple of 4,096');

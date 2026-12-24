@@ -132,7 +132,7 @@ export default async function badLog(ctx) {
     });
   }
 
-  for (const name of ['refused-clean-ups', 'refused-empty-clean-up', 'refused-bare-header', 'refused-over-two-blocks']) {
+  for (const name of ['refused-clean-ups', 'refused-empty-clean-up', 'refused-bare-header', 'refused-over-two-blocks', 'refused-second-part-1']) {
     await ctx.step(`log ${name}: repaired, opened with every record, the end kept`, async () => {
       const p = await place('log', name);
       expect(p.kind === 'repaired', `the rule says ${p.kind} ${p.why}`);

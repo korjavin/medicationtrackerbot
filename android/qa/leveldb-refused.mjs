@@ -129,7 +129,7 @@ if (process.argv[1]?.endsWith('leveldb-refused.mjs')) {
   say('refused writes');
 
   {
-    const done = { repaired: 0, behind: 0, unfinished: 0, clean: 0, bad: 0 }; const almost = {};
+    const done = { repaired: 0, behind: 0, unfinished: 0, clean: 0, bad: 0 }; const almost = {}; let secondParts = 0;
     const clean = () => batch(...Array.from({ length: below(30) ? below(7) : below(200) }, (_, i) => [noteKey(below(128), i)]));
     const save = () => batch(...Array.from({ length: 1 + below(3) }, () => [bytes(5 + below(30)), bytes(below(12) ? below(400) : below(9000))]));
     /** The zeros a block's end needs before an entry that is in one piece; null when it is split. */
@@ -166,12 +166,14 @@ if (process.argv[1]?.endsWith('leveldb-refused.mjs')) {
         assert.deepEqual(engine(left), { reports: [], records: before }, say);
         assert.equal(decide(left).kind, 'clean', say);
       } else if (bad && allClean && stop % 4096 === 0 && pad(refused) !== null && stop - size >= 7 + pad(refused)) assert.fail(`not repaired: ${say}`);
+      else if (bad && allClean && pad(refused) === null && stop % BLOCK === 0 && stop < size + refused.length) assert.fail(`the second part missing, not repaired: ${say}`);
+      if (d.kind === 'repaired' && at === stop) secondParts++;
       if (d.kind === 'behind') assert.ok(!bad && whole.some((k) => !k.cleanUp), say);
       // No whole save behind the half entry is ever cut off.
-      if (whole.some((k) => !k.cleanUp) && at < stop) assert.ok(d.kind === 'behind' || d.kind === 'bad', say);
+      if (whole.some((k) => !k.cleanUp) && at <= stop) assert.ok(d.kind === 'behind' || d.kind === 'bad', say);
     }
     say('refused saves and clean-ups');
-    console.log('what the shell does with them', done, 'almost', almost);
+    console.log('what the shell does with them', done, 'of the repaired, second part missing:', secondParts, 'almost', almost);
     assert.ok(done.repaired && done.behind && done.unfinished && done.bad);
   }
 

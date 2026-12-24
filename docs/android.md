@@ -1786,7 +1786,10 @@ batch with nothing left over).
   short, the first whole entry behind it starts at a multiple of 4,096, and from there clean-ups
   follow one another to the last byte. The bytes from the last complete record on go to
   `no_backup/wg-aside-<n>.end` first, then the log is cut there. The engine then undoes the refused
-  save, which the page was told had failed. On a phone without any room the end
+  save, which the page was told had failed.
+- **The same across a block's border:** a refused entry that lay across the border of two 32 KB blocks can have its first
+  piece whole up to the border and no second one. The first entry behind then starts exactly at the border, where the
+  open record should go on. From there the same holds. On a phone without any room the end
   can't be kept; the log is cut all the same, which needs no room.
 - **Behind:** the end is only unfinished, so the engine would open the database, but a whole entry
   that is no clean-up stands behind the half one: perhaps a confirmed save, which would be missing
