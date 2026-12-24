@@ -101,7 +101,7 @@
             else if (what === 'screen' && seen) back ??= t - saved;
         }
         const top = [...document.querySelectorAll('#food-list .wg-food-item-row')].map((r) => r.textContent.replace(/\s+/g, ' ').trim().slice(0, 60)).slice(0, 4);
-        const since = (list) => list.filter(([t]) => t > saved - 30000).map(([t, ...a]) => [t - saved, ...a]);
+        const since = (list) => list.filter(([t]) => t > saved - 120000).map(([t, ...a]) => [t - saved, ...a]);
         s.pending = { n, k, build, before, want, wantRows: before.rows + 1, shown, stored: inStore, back, closed: closed - saved, top,
             ok: shown.kcal === want && shown.rows === before.rows + 1 && inStore.length === 1,
             events: since(events), trace: since(trace).filter(([t]) => t >= -1000).slice(0, 60) };

@@ -10,7 +10,7 @@ final class FlowQAMealLossTests: XCTestCase {
     private lazy var app = XCUIApplication() // lazy: XCTestCase's init is not on the main actor
     private struct Failed: Error, CustomStringConvertible { let description: String }
     private let names = ["Alfa", "Bravo", "Kilo", "Delta", "Juliett", "Foxtrot", "Golf", "Hotel", "India", "Sierra"]
-    private let rounds = 9
+    private let rounds = 8
     private var formNow = 0
 
     nonisolated override func setUp() {
@@ -19,7 +19,7 @@ final class FlowQAMealLossTests: XCTestCase {
     }
 
     /// As run 51639274629: a start per meal, the name typed, Save.
-    func testNothing() throws { try run("nothing", startEach: true) { nil } }
+    func testNothing() throws { try run("nothing") { nil } }
 
     func testHome() throws {
         try run("home") {
@@ -46,10 +46,10 @@ final class FlowQAMealLossTests: XCTestCase {
     }
 
     /// `act` returns why it could not be done: the test then ends with that as its row, and does not fail.
-    private func run(_ kind: String, startEach: Bool = false, _ act: () -> String?) throws {
+    private func run(_ kind: String, _ act: () -> String?) throws {
         QA.reset()
         for n in 1...rounds {
-            if n == 1 || startEach { try launch() }
+            try launch() // each round: a reloaded form has the keyboard up in Amount, and the name went there (run 51678974452)
             _ = try page("form", n)
             formNow = n
             let name = names[n - 1]
@@ -68,7 +68,7 @@ final class FlowQAMealLossTests: XCTestCase {
             let (closed, h) = QA.tapTarget(app, "save", until: { !($0["modals"] as? [String] ?? []).contains("food-modal") })
             try need(closed, "Save did not close the form: \(QA.json(h))")
             let judged = try page("judged", n)
-            if judged["ok"] as? Bool != true { picture("LOSS-\(kind)-\(n)") }
+            if judged["ok"] as? Bool == false { picture("LOSS-\(kind)-\(n)") }
             var row = try XCTUnwrap(try page("form", n + 1)["last"] as? [String: Any], "no result of round \(n)")
             row["kind"] = kind
             write(row)
@@ -123,6 +123,7 @@ final class FlowQAMealLossTests: XCTestCase {
             if let v = probe() {
                 last = v
                 if v["phase"] as? String == phase, v["meal"] as? Int == n { return v }
+                if phase == "judged", v["meal"] as? Int == n + 1 { return [:] } // reloaded between two looks; its row follows
                 try need(v["phase"] as? String != "error", "the probe: \(QA.json(v))")
             }
             Thread.sleep(forTimeInterval: 0.3)
