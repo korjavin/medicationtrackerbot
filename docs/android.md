@@ -1650,8 +1650,8 @@ WebView 113.
   database. So the shell first takes the engine's lock on the existing `LOCK`
   file, without waiting, holds it over both cuts and lets it go before the first
   WebView. Held by another process, or any error while taking it: nothing is cut
-  in this start. No `LOCK` file means that no engine has opened this database:
-  nothing is cut either, and the file is not made. Its size and time don't change.
+  in this start. No `LOCK` file: nothing is cut either, and the file is not made;
+  without the lock, cutting nothing is the safe side. Its size and time don't change.
   It is in the backup, so a restored phone gets the cut in its first start (scenario
   `local-backup` checks). **No other code may ever open `LOCK`:** closing it
   while our own engine runs drops the engine's lock (`LogCutTest` checks).
@@ -1685,6 +1685,15 @@ Limits:
   person had seen as saved is gone without a message. The engine drops that save
   too, and without the cut everything is gone one start later. The same holds for
   the MANIFEST: a short entry behind a half one goes with it, as in the engine.
+- **A new start while Android 15 backs the app up** (C6; by reading, the damage
+  reproduced on a computer only). The backup runs inside the app's process and
+  opens and closes `LOCK`, which releases the engine's lock. A new start at that
+  very moment doesn't see that the old process still has the database open, and may
+  cut a file it is writing. Two outcomes. The cut hits the MANIFEST: the database is
+  deleted at the second start (loss screen). It hits the log: the app opens as usual,
+  but the saves of the next start are gone **without a message**. The shell can't
+  prevent it. Leaving `LOCK` out of the backup is no way out: a restored phone would
+  get no cut in its first start.
 - **Damage elsewhere** in the files is not covered; it can end on the loss screen
   or with part of the records.
 - **A full disk** when the app goes on saving in the same process is not covered:
