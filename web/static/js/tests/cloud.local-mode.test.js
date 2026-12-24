@@ -247,7 +247,10 @@ describe('local-only mode boot + records port (med-o7zq.2)', () => {
                 tx.oncomplete = resolve;
             });
             db.close();
-            env.window.offlineAwareApiCall = createApiRouter({ accountId: 'amber-falcon-8k3q9x' }, { timeZone: 'UTC', origin: 'ui' });
+            // No reminder recompute: it would outlive the test and fail in the next one (this ctx has no keys).
+            env.window.offlineAwareApiCall = createApiRouter({ accountId: 'amber-falcon-8k3q9x' }, {
+                timeZone: 'UTC', origin: 'ui', effects: { scheduleReminderRecompute: () => {} },
+            });
         });
 
         it('a weight: one message, the form stays with what was typed, and Save works again', async () => {
