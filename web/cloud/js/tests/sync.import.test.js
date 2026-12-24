@@ -511,3 +511,65 @@ it('a 426 is asked once per page load and loses nothing; the reloaded page uploa
   expect(await open(reloaded, ctx)).toEqual(['bp-1', 'bp-file', 'bp-mine']);
   expect(await fresh()).toEqual(['bp-1', 'bp-file', 'bp-mine']);
 });
+
+// Two tabs upload the same import. Tab 1's saved state is refused for good while
+// tab 2's announcement is on its way; tab 2 then can't upload either.
+it('keeps the refusal of an import when another tab announces it again', async () => {
+  const { server, ctx, a } = await setup();
+  await a.sync.pullOnOpen(ctx);
+  const tab2 = await device(server, ctx, a.idb);
+  let second;
+  let release;
+  let announced;
+  const isAnnounced = new Promise((resolve) => { announced = resolve; });
+  const refused = new Promise((resolve) => { release = resolve; });
+  vi.stubGlobal('fetch', async (url, init) => {
+    const post = init?.method === 'POST';
+    if (post && String(url).endsWith('/snapshot')) {
+      if (second) throw new TypeError('connection lost');
+      second = tab2.sync.forceSnapshot(ctx);
+      await isAnnounced;
+      return new Response('', { status: 413 });
+    }
+    const res = await server.fetch(url, init);
+    if (post && second) { announced(); await refused; }
+    return res;
+  });
+  expect(await restore(a, ctx, 'bp-file')).toBe('rejected');
+  release();
+  expect(await second).toBe('rejected');
+  expect(server.bumps).toBe(2); // one per tab
+  expect(server.snapshots).toHaveLength(1); // setup's
+  expect((await a.sync.getSyncStatus(ctx)).importRejected).toBe(true);
+});
+
+// bd med-thb4: the answer to an entry's push arrives after the import was
+// announced and stored. It must not pull the cursor back below that saved state.
+it('reports an upload that arrived when an entry was sent at the same moment', async () => {
+  const { server, ctx, a } = await setup();
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  let stored;
+  const isStored = new Promise((resolve) => { stored = resolve; });
+  let flush;
+  vi.stubGlobal('fetch', async (url, init) => {
+    const res = await server.fetch(url, init);
+    if (init?.method !== 'POST') return res;
+    if (String(url).endsWith('/snapshot')) {
+      release();
+      await flush;
+    } else if (!init.body.includes('importbump:')) {
+      stored();
+      await held;
+    }
+    return res;
+  });
+  await a.sync.replaceAllRecords((here) => ({ records: [...here, { ...bp('bp-file'), recordType: 'bp' }] }), { armImport: true });
+  await a.sync.writeRecord(ctx, 'bp', bp('bp-mine'), undefined, { flush: false });
+  flush = a.sync.flushConfirmed(ctx);
+  await isStored;
+  await a.sync.writeRecord(ctx, 'bp', bp('bp-next'), undefined, { flush: false });
+  expect(await a.sync.forceSnapshot(ctx)).toBe('synced');
+  expect(await flush).toBe(true);
+  expect(await open(a, ctx)).toEqual(['bp-1', 'bp-file', 'bp-mine', 'bp-next']);
+});

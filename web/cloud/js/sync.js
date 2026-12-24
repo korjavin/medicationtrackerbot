@@ -884,7 +884,8 @@ async function deleteDeviceValue(key) {
 // still there (a re-bootstrap in another flight may have lowered it meanwhile).
 // Anything else must pull. Every caller must check first that
 // assigned[0] === from + 1; `moved` says whether the cursor went forward, and
-// `patch` is meta written with it.
+// `patch` is meta about the waiting import written with it, unless another tab's
+// flight has ended that import meanwhile: its outcome (a refusal, say) stands.
 function ackPushIfEpoch(epoch, from, assigned, { sent = new Map(), patch = {} } = {}) {
   if (assigned[0] !== from + 1) throw new Error('sync: ack of a push that is not next to the cursor');
   return withTx(['records', 'pending', 'sync_meta'], (tx) => {
@@ -904,7 +905,10 @@ function ackPushIfEpoch(epoch, from, assigned, { sent = new Map(), patch = {} } 
         if (cursor.result !== from) return;
         held.moved = true;
         meta.put(assigned[assigned.length - 1], 'localLastSeq');
-        for (const [key, value] of Object.entries(patch)) meta.put(value, key);
+        const waits = meta.get('forceSnapshotPending');
+        waits.onsuccess = () => {
+          if (waits.result) for (const [key, value] of Object.entries(patch)) meta.put(value, key);
+        };
       };
     });
     return held;
