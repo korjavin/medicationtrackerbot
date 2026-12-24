@@ -70,14 +70,13 @@ object LocalWipe {
             // The state before the origin (bd med-4kmt.5): a kill mid-wipe must not leave has-data over an
             // emptied origin (the loss screen after a deliberate erase). If the wipe then fails, the next
             // local page finds its records and sets has-data again.
-            if (gone && LocalState.set(context, LocalState.NONE)) wipe(context, diag, done)
+            if (gone && LogCut.eraseAside(context) && LocalState.set(context, LocalState.NONE)) wipe(context, diag, done)
             else try { done(false) } finally { gate.end() }
         }
     }
 
     private fun wipe(context: Context, diag: (String) -> Unit, done: (Boolean) -> Unit) {
         if (!LocalState.shown(context)) diag("shell restart message not cleared")
-        LogCut.beforeWebView(context)
         val web = WebView(context)
         // After the cut, which may have set a damaged database aside just now (bd med-4kmt.22). The page can't reach those.
         val aside = LogCut.eraseAside(context)
