@@ -122,9 +122,12 @@
     // an inputmode change on the focused field makes WebKit reload the input
     // views, and iOS then announces the real frame. So once the height settles
     // the mode is flipped and put straight back.
-    // A height the answer does not shorten is right, and is not asked about
-    // again in this focus; a bad one is, each time it comes back. It cannot
-    // loop by itself: every ask settles a height or lands on a shorter one.
+    // A height that never got shorter after an ask is right, and is not asked
+    // about again in this focus; a bad one is, each time it comes back. One
+    // that got shorter and came back within the wait can be either (the bad
+    // frame again, or a blink over a right height): ask again, but wait twice
+    // as long each time. So it cannot loop fast: every other ask settles a
+    // height or lands on a shorter one.
     // Already right: iOS repeats the same frame; on a password field its
     // suggestions row can blink and move the sheet with it.
     const SETTLE_MS = 300;
@@ -133,6 +136,8 @@
     const ANSWER_MS = 2000;
     let timer = 0;
     let waiting = false;
+    let wait = ANSWER_MS;
+    let shortest = 0;
     let field = null;
     const right = new Set();
 
@@ -141,12 +146,16 @@
         if (!kb || el !== field) {
             right.clear();
             waiting = false;
+            wait = ANSWER_MS;
         }
         field = kb ? el : null;
-        if (waiting) return;
+        const height = kb ? Math.round(window.visualViewport.height) : 0;
+        if (waiting) {
+            shortest = Math.min(shortest, height);
+            return;
+        }
         clearTimeout(timer);
         if (!kb || !isIOS() || !el.matches('input, textarea') || !el.closest('.wg-sheet, .wg-page, .mt-confirm-modal')) return;
-        const height = Math.round(window.visualViewport.height);
         if (right.has(height)) return;
         timer = setTimeout(() => {
             if (document.activeElement !== el) return;
@@ -156,11 +165,15 @@
             if (mode === null) el.removeAttribute('inputmode');
             else el.setAttribute('inputmode', mode);
             waiting = true;
+            shortest = height;
             timer = setTimeout(() => {
+                dock(); // counts the height on screen now
+                if (!waiting) return;
                 waiting = false;
-                if (Math.round(window.visualViewport.height) >= height) right.add(height);
+                if (shortest >= height) right.add(height);
+                else wait = Math.round(window.visualViewport.height) >= height ? wait * 2 : ANSWER_MS;
                 dock();
-            }, ANSWER_MS);
+            }, wait);
         }, SETTLE_MS);
     }
 

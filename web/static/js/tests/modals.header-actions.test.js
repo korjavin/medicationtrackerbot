@@ -354,12 +354,19 @@ describe('flow sheets put their primary in .wg-sheet__foot', () => {
             const modes = [];
             const set = input.setAttribute.bind(input);
             // WebKit's answer to an ask: the bad height becomes the right one.
+            // `relapses`: how often the old height then comes back within the wait.
             let answer = null;
+            let relapses = 0;
             let count = 0;
             const flip = (n, v) => {
                 if (n !== 'inputmode') return;
                 modes.push(v);
-                if (modes.length === 1) { count += 1; if (answer) setTimeout(() => keyboard(answer), 500); }
+                if (modes.length !== 1) return;
+                count += 1;
+                if (!answer) return;
+                const old = window.visualViewport.height;
+                setTimeout(() => keyboard(answer), 500);
+                if (relapses > 0) { relapses -= 1; setTimeout(() => keyboard(old), 1000); }
             };
             input.setAttribute = (n, v) => { flip(n, v); set(n, v); };
             const asks = () => {
@@ -392,7 +399,23 @@ describe('flow sheets put their primary in .wg-sheet__foot', () => {
                 expect(asks()).toBe(1);
                 expect(window.visualViewport.height).toBe(401);
             }
+            // Back again within the wait: not taken as right, asked again.
+            relapses = 1;
+            keyboard(469);
+            expect(asks()).toBe(2);
+            expect(window.visualViewport.height).toBe(401);
+            // One that always comes back: each wait is twice the last.
+            relapses = Infinity;
+            keyboard(469);
+            asks();
+            asks();
+            asks();
+            expect(asks()).toBeLessThanOrEqual(1);
+            relapses = 0;
+            for (let i = 0; i < 10; i += 1) asks();
+            expect(window.visualViewport.height).toBe(401);
             // A height iOS insists on is right: one ask, no loop.
+            keyboard(763);
             answer = null;
             keyboard(500);
             expect(asks()).toBe(1);
