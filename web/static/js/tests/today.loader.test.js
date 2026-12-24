@@ -280,6 +280,28 @@ describe('Today loader — features/today-loader.js', () => {
             expect(root.textContent).toContain('Nothing scheduled');
         });
 
+        it('without an account, a next dose an invalidation threw away is read again: no error', async () => {
+            window.document.documentElement.classList.add('wg-local-vault');
+            window.offlineAwareApiCall = async () => null;
+            const rows = { settings_bundle: { data: { featureSettings: { ...FEATURES_MED_ONLY }, foodTargets: {}, tabOrder: ['today', 'meds'], weightUnitPreference: 'kg' }, timestamp: Date.now() } };
+            window.MedTrackerDB = makeApiCache(rows);
+            window.DataStore.fetchFresh = vi.fn(async () => null);
+            window.readPendingDoses = async () => [];
+            let reads = 0;
+            window.cachedFetch = vi.fn(async (key) => {
+                if (key !== 'next_intake') return null;
+                reads += 1;
+                if (reads === 1) return { data: null }; // cached-fetch.js: superseded, nothing cached
+                rows.next_intake = { data: { scheduled_at: null, medication_names: [] }, timestamp: Date.now() };
+                return rows.next_intake;
+            });
+            const root = env.document.getElementById('today-content');
+            await window.loadToday();
+            expect(reads).toBe(2);
+            expect(root.querySelector('.wg-error')).toBeNull();
+            expect(root.textContent).toContain('Nothing scheduled');
+        });
+
         it('a repaint while the first refetch is still in flight keeps the skeleton (no error flash)', async () => {
             setOnline(window, true);
             window.MedTrackerDB = makeApiCache({});

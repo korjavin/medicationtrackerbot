@@ -692,10 +692,20 @@ async function loadToday() {
             ? window.DataStore.fetchFresh('trackers', () => apiCall('/api/trackers', 'GET'), ['trackers']).catch(() => null)
             : loadTrackersCached();
         const [intake, pending, others] = await Promise.all([nextIntakePromise, pendingPromise, otherFetches, trackersPromise]);
-        // null = a failed read with nothing cached; nothing due is an answer.
-        _todayLoaderState.unread = isFeatureDisabled('medication')
-            ? others[missing.indexOf('workout_next')]?.value === null
-            : intake === null || pending === null;
+        // Nothing due is an answer; no data is a failed read with nothing cached, or
+        // one an invalidation threw away: only a second read tells them apart.
+        let unread = false;
+        if (!document.documentElement.classList.contains('wg-local-vault')) {
+            // With an account the caches outlive the page: they are shown.
+        } else if (isFeatureDisabled('medication')) {
+            const spec = specs.workout_next;
+            unread = others[missing.indexOf('workout_next')]?.value === null
+                && await window.DataStore.fetchFresh('workout_next', spec.fetch, spec.tags).catch(() => null) === null;
+        } else {
+            const none = (result) => result == null || result.data == null;
+            unread = pending === null || (none(intake) && none(await loadNextIntakeCached().catch(() => null)));
+        }
+        _todayLoaderState.unread = unread;
     } finally {
         _todayLoaderState.refreshInFlight = false;
     }
