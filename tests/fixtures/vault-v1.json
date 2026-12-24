@@ -318,7 +318,8 @@
           "group_id": 10,
           "current_variant_id": 21,
           "last_session_date": "2026-07-07T00:00:00+02:00",
-          "updated_at": "2026-07-07T19:00:00Z"
+          "updated_at": "2026-07-07T19:00:00Z",
+          "moved_by_session_ids": [50]
         }
       ],
       "sessions": [

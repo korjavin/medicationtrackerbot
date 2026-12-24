@@ -1,0 +1,17 @@
+id: workout-moves-plan-once
+title: One workout moves the plan on by one day, however it was closed
+platforms: [web, android, ios]
+preconditions:
+  - A rotating plan with at least three days (Push, Pull, Legs), today's workout is Push; workout reminders in Telegram and the assistant on
+steps:
+  - Tap Skip on the workout reminder in Telegram, then tell the assistant by text that this workout is done
+  - On another day do it the other way round, and once skip, start and finish the same workout in the app
+invariants:
+  - The plan's next day is Pull after Push, never Legs
+  - Marked done after a Skip, the workout reads as completed; a late Skip in Telegram does not undo a completed one
+  - Another day's workout and a workout of a second plan on the same day still move their plan on
+covered_by:
+  web: web/static/js/tests/cloud.shim-contract.workout-sessions.test.js#one workout, one step of the plan
+  android: manual  # data/logic shared by every shell: the web test above
+  ios: manual  # data/logic shared by every shell: the web test above
+source: [bd med-909d]

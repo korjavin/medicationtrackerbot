@@ -464,6 +464,39 @@ describe('safeChoose — choose + Continue', () => {
         await expect(promise).resolves.toBeNull();
     });
 
+    it('focusCancel: the focus on Cancel does not scroll a tall dialog past its question (med-qwkt)', async () => {
+        const { window, document } = env;
+        const focus = vi.spyOn(window.HTMLElement.prototype, 'focus');
+        const answer = window.safeChoose('Pick', [{ value: 'a', label: 'A' }], { focusCancel: true });
+        const cancel = document.querySelector('.mt-confirm-modal__cancel');
+        expect(document.activeElement).toBe(cancel);
+        expect(focus.mock.calls[focus.mock.contexts.lastIndexOf(cancel)]).toEqual([{ preventScroll: true }]);
+        cancel.click();
+        await answer;
+    });
+
+    it('tapPause: a tap beside the dialog does nothing for 1.5 s, nor one made then and delivered later; Cancel works at once (med-qwkt)', async () => {
+        const { window, document } = env;
+        const clock = vi.spyOn(window.performance, 'now').mockReturnValue(10000);
+        const open = () => window.safeChoose('Pick', [{ value: 'a', label: 'A' }], { tapPause: true, focusCancel: true });
+        const beside = (at) => {
+            const e = new window.MouseEvent('click', { bubbles: true });
+            Object.defineProperty(e, 'timeStamp', { value: at });
+            document.querySelector('.mt-confirm-backdrop').dispatchEvent(e);
+        };
+        const paused = open();
+        beside(10000);
+        clock.mockReturnValue(11600);
+        beside(11400);
+        expect(document.querySelector('.mt-confirm-modal')).not.toBeNull();
+        beside(11600);
+        await expect(paused).resolves.toBeNull();
+
+        const cancelled = open();
+        document.querySelector('.mt-confirm-modal__cancel').click();
+        await expect(cancelled).resolves.toBeNull();
+    });
+
     it('a plain list: Esc and Back both resolve null and remove the dialog', async () => {
         const { window, document } = env;
         const escaped = list(window);
