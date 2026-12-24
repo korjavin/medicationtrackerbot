@@ -57,7 +57,9 @@ export async function computeReminderEntries(ctx, opts = {}) {
 async function computeReminders(ctx, { records: recordsOverride, timeZone: tzOverride } = {}) {
   const records = recordsOverride || recordsPort(ctx);
   const now = () => Date.now();
-  const readAt = now(); // before the first read: the widget list is never newer than its records
+  // Both before the first read: the widget list is never newer than its records.
+  const readAt = now();
+  const run = ++widgetRuns;
   const remindersDomain = createRemindersDomain({ records, now });
   // A manually pinned settings.timezone beats both the caller's zone and the
   // device's — same precedence apishim's router applies (bd med-7ujt). This is
@@ -138,11 +140,14 @@ async function computeReminders(ctx, { records: recordsOverride, timeZone: tzOve
     // The repeat pref (med-inf4.2) is read only when a shell asks for repeats.
     repeats: { readPref: () => remindersDomain.getRepeatPref(), build: plan.repeats },
     // The home-screen widget's list, built only for a shell that takes one.
-    widget: () => plan.widget({
-      readAt,
-      fixedZone: !!general.timezone,
-      doseUrl: ({ slotUnix, medicationIds }) => reminderDeeplink({ kind: 'medication', slotUnix, fireAtUnix: slotUnix, medicationIds }),
-    }),
+    widget: {
+      run,
+      build: () => plan.widget({
+        readAt,
+        fixedZone: !!general.timezone,
+        doseUrl: ({ slotUnix, medicationIds }) => reminderDeeplink({ kind: 'medication', slotUnix, fireAtUnix: slotUnix, medicationIds }),
+      }),
+    },
     // What a fenced relay PUT carries: the horizon and the med slots still due
     // (med-acmu). The relay drops and sends by its own clock, so both are cut at
     // the server's time (med-zhrx): on a fast device clock a slot the relay
@@ -571,16 +576,22 @@ function withTimeout(promise, ms) {
   return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
 }
 
+let widgetChain = Promise.resolve(); // apart from localChain: no schedule ever waits for the widget
+let widgetRuns = 0;
+let widgetSent = 0; // generatedAtUnix is whole seconds: of two runs in one second only this tells the older
+
 // The home-screen widget's list (epic med-3p2h), after the schedule of the same
 // records: the one place every run reaches, whatever the delivery and the
 // reminder switches. Nothing is built for a shell without widget.set. Never
 // rejects, and says nothing about the schedule.
-async function sendWidgetList(widget) {
+async function sendWidgetList({ run, build }) {
   try {
     const native = globalThis.HomeWidget;
     if (typeof native?.isSupported !== 'function') return;
     if ((await withTimeout(Promise.resolve(native.isSupported()), GATE_TIMEOUT_MS)) !== true) return;
-    await withTimeout(Promise.resolve(native.set(widget())), LOCAL_SCHEDULE_TIMEOUT_MS);
+    if (run < widgetSent) return;
+    widgetSent = run;
+    await withTimeout(Promise.resolve(native.set(build())), LOCAL_SCHEDULE_TIMEOUT_MS);
   } catch (e) {
     console.error('[reminders] widget list not handed over', e);
   }
@@ -614,9 +625,9 @@ function scheduleLocalNotifications(entries, pref, opts, repeats, widget) {
       console.error('[reminders] local notification schedule failed', e);
     });
   // A refused list means these records may be all that is left of a lost
-  // database: the widget must not say "nothing planned" from them either. The
-  // next schedule waits for the widget; this run's caller does not.
-  localChain = scheduling.then(() => (refused ? undefined : sendWidgetList(widget)));
+  // database: the widget must not say "nothing planned" from them either.
+  widgetChain = Promise.all([widgetChain, scheduling]).then(() => (refused ? undefined : sendWidgetList(widget)));
+  localChain = scheduling;
   return scheduling;
 }
 

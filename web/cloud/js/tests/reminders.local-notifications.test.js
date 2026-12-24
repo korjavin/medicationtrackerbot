@@ -1893,14 +1893,14 @@ describe('a pull that brought records reschedules the device (med-inf4.11)', () 
 
 // bd med-3p2h.1 — the home-screen widget's list goes to the shell after each
 // device schedule. The shell's half is mirrored from WidgetList.kt parse, commit
-// d0d49ddb6 (PR #1789): any breach refuses the whole list.
+// 5339faa83 (PR #1789): any breach refuses the whole list.
 function widgetShellRefuses(list) {
   const unix = (v) => Number.isInteger(v) && v >= 0 && v <= 253402300799;
   const text = (v, max) => typeof v === 'string' && v.length >= 1 && v.length <= max;
   const dose = (d) => text(d.medId, 64) && text(d.name, 120) && ['open', 'taken', 'skipped'].includes(d.state);
   const item = (i) => text(i.kind, 64) && (i.kind !== 'dose' || (unix(i.slotUnix) && i.doses.length >= 1 && i.doses.length <= 20 && i.doses.every(dose)));
   const day = (d) => /^\d{4}-\d\d-\d\d$/.test(d.date) && d.items.length <= 64 && d.items.every(item);
-  return !(list.v === 1 && (!('fixedZone' in list) || list.fixedZone === true) && unix(list.generatedAtUnix) && text(list.timeZone, 64)
+  return !(list.v === 1 && (!('fixedZone' in list) || typeof list.fixedZone === 'boolean') && unix(list.generatedAtUnix) && text(list.timeZone, 64)
     && ['showBeforeSec', 'missedAfterSec', 'logAfterSec', 'keepAfterSec'].every((k) => unix(list.rules[k]))
     && list.days.length <= 8 && list.days.every(day));
 }
@@ -1996,6 +1996,23 @@ describe('the widget list follows each device schedule (med-3p2h.1)', () => {
     }
   });
 
+  it('days are dates of the list\'s zone, not the phone\'s: Honolulu in the vault is still a day behind the phone', async () => {
+    const vault = repeatVault();
+    vault.settings[0].timezone = 'Pacific/Honolulu'; // 2025-12-31 22:10 there
+    await run({ timeZone: 'Pacific/Kiritimati' }, vault); // 2026-01-01 22:10
+    await run({ timeZone: 'Pacific/Kiritimati' });
+    await settle();
+    const dateIn = (timeZone, unix) => new Date(unix * 1000).toLocaleDateString('en-CA', { timeZone });
+    expect(lists.map((l) => [l.timeZone, l.days[0].date, l.days.length]))
+      .toEqual([['Pacific/Honolulu', '2025-12-31', 7], ['Pacific/Kiritimati', '2026-01-01', 7]]);
+    for (const { timeZone, days } of lists) {
+      for (const { date, items } of days) {
+        expect(items.length).toBeGreaterThan(0);
+        for (const i of items) expect(dateIn(timeZone, i.slotUnix)).toBe(date);
+      }
+    }
+  });
+
   it('the same list with med reminders off, any delivery and generic text', async () => {
     await run();
     for (const vault of [
@@ -2018,6 +2035,28 @@ describe('the widget list follows each device schedule (med-3p2h.1)', () => {
     await run({ records });
     await settle();
     expect(lists[0].generatedAtUnix).toBe(REPEAT_NOW / 1000);
+  });
+
+  it('a run that read first and ends last, in the same second, does not replace the newer list', async () => {
+    const slow = fakeRecords(repeatVault());
+    const { listRaw } = slow;
+    let release;
+    const held = new Promise((resolve) => { release = resolve; });
+    slow.listRaw = async (type) => {
+      const rows = await listRaw(type);
+      if (type === 'intake') await held;
+      return rows;
+    };
+    const older = run({ records: slow });
+    await settle();
+    await run({}, { ...repeatVault(), medication: [] });
+    await settle();
+    release();
+    await older;
+    await settle();
+    expect(order).toEqual(['schedule', 'widget', 'schedule']);
+    expect(lists).toHaveLength(1);
+    expect(lists[0].days.every((d) => d.items.length === 0)).toBe(true);
   });
 
   it('the schedule call and the relay PUT are the same with and without a widget op; without it nothing is handed over', async () => {
@@ -2050,13 +2089,11 @@ describe('the widget list follows each device schedule (med-3p2h.1)', () => {
 
       globalThis.HomeWidget = widgetFake(() => new Promise(() => {}));
       await run(); // resolves although the call never answers
-      const next = run();
-      await vi.advanceTimersByTimeAsync(9000);
-      expect(schedule).toHaveBeenCalledTimes(2);
-      await vi.advanceTimersByTimeAsync(1000);
-      await next;
+      await run(); // nor does the next schedule wait for it
       expect(schedule).toHaveBeenCalledTimes(3);
-      await vi.advanceTimersByTimeAsync(10000);
+      expect(globalThis.HomeWidget.set).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(20000);
+      expect(globalThis.HomeWidget.set).toHaveBeenCalledTimes(2);
 
       globalThis.HomeWidget = { isSupported: () => new Promise(() => {}), set: vi.fn() };
       await run();

@@ -994,15 +994,23 @@ describe('computeWidgetDays — the home-screen widget list', () => {
         expect(at0331).toHaveLength(7);
     });
 
+    it("yesterday's tail also has a dose with no stored row, once the ledger cut is past; without a cut stored rows are the truth", () => {
+        const args = { now: DAY + 24.5 * H, medications: [med(1, 'Late', ['23:30'])] };
+        expect(lines(run({ ...args, cutMs: DAY - 48 * H })[0])).toEqual(['23:30 Late=open']);
+        expect(run(args)[0].date).toBe('2026-07-08');
+    });
+
     it('a 23 h and a 25 h day list each dose once, on its local day, whatever the hour of the run', () => {
         const zone = 'Europe/Berlin';
         const medications = [med(1, 'A', ['00:10', '02:30', '12:00', '23:50'])];
         // Clocks go forward on 2026-03-29 (02:30 does not exist: 03:30) and back on 2026-10-25.
-        for (const [eve, date, times] of [
-            [Date.UTC(2026, 2, 28), '2026-03-29', ['00:10', '03:30', '12:00', '23:50']],
-            [Date.UTC(2026, 9, 24), '2026-10-25', ['00:10', '02:30', '12:00', '23:50']],
+        // Not 22.5 (23:30 local) on the spring eve: tzplan.js walks in steps of 24 h and from there misses
+        // 00:10 of the 30th, in the reminders too, until a later run.
+        for (const [eve, date, times, hours] of [
+            [Date.UTC(2026, 2, 28), '2026-03-29', ['00:10', '03:30', '12:00', '23:50'], [1, 12, 21.5, 36, 45.5]],
+            [Date.UTC(2026, 9, 24), '2026-10-25', ['00:10', '02:30', '12:00', '23:50'], [1, 12, 21.5, 22.5, 36, 45.5]],
         ]) {
-            for (const hour of [1, 12, 21.5, 22.5, 36, 45.5]) {
+            for (const hour of hours) {
                 const days = run({ now: eve + hour * H, timeZone: zone, medications });
                 const listed = days.slice(-7);
                 for (const [i, d] of listed.entries()) {

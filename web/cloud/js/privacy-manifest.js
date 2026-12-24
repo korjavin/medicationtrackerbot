@@ -1135,7 +1135,7 @@ export const PRIVACY_MANIFEST = [
     activation: 'opt-in',
     activationNote: 'you allow notifications; Settings → Reminders & notifications picks Generic or Detailed (Lock-screen text on the device, Reminder text in an account), as does the ask sheet',
     byo: 'n/a',
-    evidence: ['web/cloud/js/reminders.js:437', 'web/cloud/js/reminders.js:589', 'web/static/js/native/local-notifications.js:78','android/app/src/main/java/com/example/medtracker/Notifications.kt:30'],
+    evidence: ['web/cloud/js/reminders.js:442', 'web/cloud/js/reminders.js:600', 'web/static/js/native/local-notifications.js:78','android/app/src/main/java/com/example/medtracker/Notifications.kt:30'],
     code: { go: [], hosts: [] },
     docSignal: null,
     userCopy: {
@@ -1153,11 +1153,11 @@ export const PRIVACY_MANIFEST = [
     data: 'The names (with dosage) and planned times of your medication doses for today and the next 6 days, and which are taken or skipped; after midnight also last evening\'s doses still open. The same whether reminders are on or off. Workout names and measurement times are to join the list later. Never the value of a reading, notes or stock',
     destination: 'A plain-text list in the Android app\'s own storage, outside the vault, and the widget itself: anyone who sees the unlocked home screen can read it, also while the app is locked, and so can the phone\'s home-screen app. It goes to no server and into no phone backup',
     operatorVisibility: 'none',
-    retention: 'Kept only while the widget is on the home screen, and replaced whenever the app updates your reminders; deleted when you remove the last widget, sign out, erase the data on the phone or switch account',
+    retention: 'Kept only while the widget is on the home screen, until the app stores the next list in its place; deleted when you remove the last widget, sign out, erase the data on the phone or switch account',
     activation: 'opt-in',
     activationNote: 'you put the Today widget on your home screen',
     byo: 'n/a',
-    evidence: ['web/domain/reminders.js:1093', 'web/cloud/js/reminders.js:578', 'web/static/js/native/widget.js:27'],
+    evidence: ['web/domain/reminders.js:1093', 'web/cloud/js/reminders.js:587', 'web/static/js/native/widget.js:27'],
     code: { go: [], hosts: [] },
     docSignal: null,
     userCopy: {
