@@ -228,6 +228,9 @@ const SyncManager = {
     //   action    — { label, onClick } button (e.g. Undo); clicking dismisses
     //   actions   — several of those (e.g. Undo + Retry)
     //   duration  — ms before auto-dismiss; 0 keeps it up. Default 3s, 5s with an action
+    //   tapPause  — true after a dose action: the toast can appear under the
+    //               finger that just tapped, so its buttons are dead for the
+    //               first 1.5 s (bd med-jr5c); duration counts from the end of it
     //   onDismiss — called once when the toast leaves (timeout, action, dismiss())
     //   className — extra class on the toast root (a JS hook for callers)
     // Returns { root, dismiss }.
@@ -273,12 +276,18 @@ const SyncManager = {
         };
 
         const actions = o.actions || (o.action ? [o.action] : []);
+        const pause = o.tapPause && actions.length ? 1500 : 0;
+        if (pause) {
+            setTimeout(() => toast.querySelectorAll('[aria-disabled]').forEach((b) => b.removeAttribute('aria-disabled')), pause);
+        }
         for (const a of actions) {
             const btn = document.createElement('button');
             btn.type = 'button';
             btn.className = 'wg-toast__undo';
             btn.textContent = a.label;
+            if (pause) btn.setAttribute('aria-disabled', 'true');
             btn.addEventListener('click', () => {
+                if (btn.hasAttribute('aria-disabled')) return;
                 if (gone) return; // one action per toast, even on a double tap
                 dismiss();
                 if (typeof a.onClick === 'function') a.onClick();
@@ -295,7 +304,7 @@ const SyncManager = {
         toast._wgDismiss = dismiss;
 
         const duration = typeof o.duration === 'number' ? o.duration : (actions.length ? 5000 : 3000);
-        if (duration > 0) timer = setTimeout(dismiss, duration);
+        if (duration > 0) timer = setTimeout(dismiss, duration + pause);
         return { root: toast, dismiss };
     }
 };

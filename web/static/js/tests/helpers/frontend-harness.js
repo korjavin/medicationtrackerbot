@@ -199,22 +199,23 @@ export function pullToRefresh(window, dy = 100, { release = true, target = windo
 // began. Every other timer stays real.
 export function holdTapPause(window) {
   const { setTimeout: realSet, clearTimeout: realClear } = window;
-  let fire = null;
+  const held = new Map();
   let starts = 0;
   window.setTimeout = (fn, ms, ...args) => {
     if (ms !== 1500) return realSet.call(window, fn, ms, ...args);
-    fire = fn;
     starts += 1;
-    return 'tap-pause';
+    const id = `tap-pause-${starts}`;
+    held.set(id, fn);
+    return id;
   };
-  window.clearTimeout = (id) => (id === 'tap-pause' ? (fire = null) : realClear.call(window, id));
+  window.clearTimeout = (id) => { if (!held.delete(id)) realClear.call(window, id); };
   return {
     starts: () => starts,
-    running: () => fire !== null,
+    running: () => held.size > 0,
     end() {
-      const fn = fire;
-      fire = null;
-      if (fn) fn();
+      const due = [...held.values()];
+      held.clear();
+      due.forEach((fn) => fn());
     },
   };
 }

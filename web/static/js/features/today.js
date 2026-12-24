@@ -3116,7 +3116,7 @@
                     win.safeToast(`${names.join(', ') || 'Medication'} taken`, 'success', {
                         detail: `${fmtTimeHM(v.scheduledAt)} dose · logged ${fmtTimeHM(new Date(Date.now()).toISOString())}`,
                         action: { label: 'Undo', onClick: () => win._tlAct('undo', [{ occIds }]) },
-                        duration: 8000,
+                        duration: 8000, tapPause: true,
                     });
                 });
             }),
@@ -3142,7 +3142,7 @@
                     win.safeToast(`${n} dose${n === 1 ? '' : 's'} ${action === 'take' ? 'marked taken' : 'skipped'}`, 'success', {
                         ...(action === 'take' ? { detail: 'At their planned times' } : {}),
                         action: { label: 'Undo', onClick: () => win._tlAct('undo', [{ occIds }]) },
-                        duration: 8000,
+                        duration: 8000, tapPause: true,
                     });
                 });
             })),

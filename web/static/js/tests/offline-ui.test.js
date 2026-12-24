@@ -205,6 +205,41 @@ describe('Offline UI indicators', () => {
       }
     });
 
+    // testscenarios/common/med-second-tap.yaml (bd med-jr5c)
+    it('tapPause: the action is dead for 1.5 s and keeps the focus; the duration counts from the end of it', () => {
+      const { window, document, cleanup } = loadSyncEnv();
+      const timers = [];
+      window.setTimeout = (fn, ms) => { timers.push([ms, fn]); return timers.length; };
+      try {
+        const onClick = vi.fn();
+        const { root } = window.SyncManager.showToast('Aspirin taken', 'success', {
+          action: { label: 'Undo', onClick }, duration: 8000, tapPause: true,
+        });
+        const btn = root.querySelector('.wg-toast__undo');
+        expect(btn.getAttribute('aria-disabled')).toBe('true');
+        btn.focus();
+        btn.click();
+        root.click();
+        expect(onClick).not.toHaveBeenCalled();
+        expect(document.querySelector('.wg-toast')).toBe(root);
+        expect(timers.map(([ms]) => ms)).toEqual([1500, 9500]);
+        timers[0][1]();
+        expect(btn.hasAttribute('aria-disabled')).toBe(false);
+        expect(document.activeElement).toBe(btn);
+        expect(onClick).not.toHaveBeenCalled(); // no tap was kept
+        btn.click();
+        expect(onClick).toHaveBeenCalledOnce();
+        // Without it, and for a toast with nothing to press, nothing waits.
+        timers.length = 0;
+        const other = window.SyncManager.showToast('Entry deleted', 'info', { action: { label: 'Undo', onClick } }).root;
+        expect(other.querySelector('.wg-toast__undo').hasAttribute('aria-disabled')).toBe(false);
+        window.SyncManager.showToast('Confirmed!', 'info', { tapPause: true });
+        expect(timers.map(([ms]) => ms)).toEqual([5000, 3000]);
+      } finally {
+        cleanup();
+      }
+    });
+
     it('auto-dismisses after duration and caps the stack at three', async () => {
       const { window, document, cleanup } = loadSyncEnv();
       try {

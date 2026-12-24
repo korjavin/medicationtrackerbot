@@ -869,7 +869,7 @@ async function _tlBulk(action, date) {
     safeToast(`${n} dose${n === 1 ? '' : 's'} ${action === 'take' ? 'marked taken' : 'skipped'}`, 'success', {
         detail: _tlDayName(date),
         action: { label: 'Undo', onClick: () => _tlAct('undo', [{ occIds }]) },
-        duration: 8000,
+        duration: 8000, tapPause: true,
     });
     return true;
 }

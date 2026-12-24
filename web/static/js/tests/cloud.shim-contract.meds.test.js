@@ -4061,7 +4061,7 @@ describe('testscenarios: meds release flows (editor → Today → Timeline)', ()
             return call;
         });
         expect(type).toBe('success');
-        expect(opts).toMatchObject({ detail: '09:00 dose · logged 09:01', duration: 8000, action: { label: 'Undo' } });
+        expect(opts).toMatchObject({ detail: '09:00 dose · logged 09:01', duration: 8000, tapPause: true, action: { label: 'Undo' } });
         expect(msg).toBe('Metformin taken');
         await opts.action.onClick();
         expect(acts.at(-1)).toMatchObject({ action: 'undo', occ_ids: acts[0].occ_ids });
@@ -4098,7 +4098,7 @@ describe('testscenarios: meds release flows (editor → Today → Timeline)', ()
 
     // testscenarios/common/med-second-tap.yaml (bd med-jr5c): after a Take the
     // whole of Next up moves up under the finger, a workout's Start included.
-    it.each(['Take', 'Skip all', 'Mark all taken'])('after %s the whole of Next up ignores taps for a moment, across its redraws; Undo works meanwhile', async (first) => {
+    it.each(['Take', 'Skip all', 'Mark all taken'])('after %s the whole of Next up ignores taps for a moment, across its redraws', async (first) => {
         clock = at(8, 50);
         env = boot();
         globalThis.fetch = vi.fn().mockResolvedValue({ ok: true });
@@ -4154,8 +4154,7 @@ describe('testscenarios: meds release flows (editor → Today → Timeline)', ()
         by('Take').click();
         await vi.waitFor(() => expect(toast).toHaveBeenCalledTimes(2));
         expect(acts).toHaveLength(written + 1);
-        // The toast's Undo is outside Next up: it works during the pause.
-        expect(tapPause.running()).toBe(true);
+        // Undo (dead for its own first moment, offline-ui.test.js) puts it back.
         toast.mock.calls.at(-1)[2].action.onClick();
         await vi.waitFor(() => expect(acts.at(-1)).toMatchObject({ action: 'undo', occ_ids: acts[written].occ_ids.map(String) }));
         await materializationSettled();
@@ -4483,7 +4482,7 @@ describe('testscenarios: meds release flows (editor → Today → Timeline)', ()
         expect(acts.map((a) => [a.action, a.taken_at, a.occ_ids.length])).toEqual([
             ['take', iso(day(24, 9, 0)), 1], ['take', iso(day(25, 9, 0)), 1],
         ]);
-        expect(lastToast()[2]).toMatchObject({ detail: 'At their planned times', duration: 8000, action: { label: 'Undo' } });
+        expect(lastToast()[2]).toMatchObject({ detail: 'At their planned times', duration: 8000, tapPause: true, action: { label: 'Undo' } });
         await vi.waitFor(() => expect(fold()).toBeNull());
         await materializationSettled();
         expect(await stock()).toBe(8);

@@ -1285,6 +1285,7 @@ describe('Meds timeline v2 (TL1–TL4)', () => {
             env.window.loadMeds = async () => {};
             const fixture = pileUp();
             const server = await serve(fixture);
+            const pause = holdTapPause(env.window);
             const skipIds = fixture.filter((r) => r.localDate === '2026-10-22' && r.state === 'due').map((r) => r.occId);
             yesterday().querySelector('.wg-timeline__bulk .wg-btn--ghost').click();
             const toast = await vi.waitFor(() => {
@@ -1296,6 +1297,11 @@ describe('Meds timeline v2 (TL1–TL4)', () => {
             expect(toast.classList.contains('wg-toast--ok')).toBe(true);
             expect(toast.querySelector('.wg-toast__text').firstChild.textContent).toBe('6 doses skipped');
             expect(text(toast.querySelector('.wg-toast__text small'))).toBe('Thu 22.10');
+            // Dead at first: it can come up under the finger (bd med-jr5c).
+            toast.querySelector('.wg-toast__undo').click();
+            await settle();
+            expect(server.posts).toHaveLength(1);
+            pause.end();
             toast.querySelector('.wg-toast__undo').click();
             await vi.waitFor(() => expect(server.posts).toHaveLength(2));
             expect(server.posts[1]).toEqual({ action: 'undo', occ_ids: skipIds });
