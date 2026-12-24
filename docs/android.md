@@ -575,7 +575,8 @@ tap beside the button opens the app on Today.
 - **Store of the presses:** same storage and backup rules as the list. Only `Notifications.clear` deletes a
   press that is still waiting; dropping the list, a full phone and removing the last widget do not.
 - **Acknowledged Takes:** noted beside the list before they leave the queue. A note that cannot be written leaves
-  them there; the page's next replay of the same press writes nothing.
+  them there; the page's next replay of the same press writes nothing. A Take
+  that names no dose needs no note: the page refuses it and it leaves the queue.
 - **Honest states:** a list that does not cover today or was made for another time zone shows "Open
   the app to see today's doses", without names or a count. Zones compare by their rules: the page
   and Android may name one zone differently.

@@ -631,6 +631,28 @@ class TodayWidgetTest {
         assertEquals("All done today", TodayWidget.frame(c).title)
     }
 
+    /** A press without its dose, refused and acknowledged by the page, holds nothing back. */
+    @Test
+    fun aMalformedTakeLeavesTheQueueAndTheValidOnesAreCovered() {
+        fun seed(vararg bad: String) = c.createDeviceProtectedStorageContext().getSharedPreferences("reminders", Context.MODE_PRIVATE).edit().putString(
+            "actions@a.test", JSONArray(bad.map(::JSONObject) + queue().filter { it.getString("id").length > 2 }).toString()).commit()
+        val bad = arrayOf("""{"id":"b1","action":"take","medIds":["m"]}""", """{"id":"b2","action":"take","slotUnix":$noon}""", """{"id":"b3","action":"take","slotUnix":$noon,"medIds":[null]}""")
+        at(0)
+        put(0, "m" to "open")
+        take()
+        at(60)
+        TodayWidget.refresh(c)
+        assertTrue(seed(*bad))
+        assertEquals(4, queue().size)
+        Notifications.ack(c, "a.test", JSONArray(queue().map { it.getString("id") }))
+        assertEquals(emptyList<String>(), queue().map { it.getString("id") })
+        restart()
+        assertEquals("the valid one is still taken", "All done today", TodayWidget.frame(c).title)
+        put(61, "m" to "open")
+        assertTrue(seed(*bad))
+        assertEquals("a malformed one does not stop the drawing", Button.TAKE, row().button)
+    }
+
     /** Else a restart would hand over a Take the person has undone. */
     @Test
     fun anUndoThatDoesNotReachTheDiskIsNotShown() {
