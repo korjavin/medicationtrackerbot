@@ -40,8 +40,9 @@ once, in one transaction, and wipes this device's copy.
   outcomes, fingerprints. For voice calls, our server log also keeps the size
   and duration of each turn. If you use the app without an account, it also
   keeps how long the call was, its conversation id at ElevenLabs, and whether a
-  photo came with it. It never keeps what was said or shown. When you link
-  Telegram, or when a reply there can't be sent, it keeps the chat's id.
+  photo came with it. It never keeps what was said or shown. If you use
+  Telegram, it also keeps your Telegram user id, the chat's id, your bot's name
+  and id, and the size of messages you send the bot. It never keeps their text.
 - **An invite request** (the email address and note you sent us, or your
   Telegram name and id, and our decision). Deleted within an hour after 90 days;
   the copy shown to the developer in their Telegram chat stays there.

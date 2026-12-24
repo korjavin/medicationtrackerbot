@@ -62,8 +62,9 @@ tests, not convention:
 - **Voice calls** — the size and duration of each turn; without an account also
   how long the call was, its conversation id at ElevenLabs and whether a photo
   came with it (`voice_llm_relay.go`, `attest.go`). Never what was said or shown.
-- **Telegram chat id** — when Telegram is linked and when a reply there can't be
-  sent (`telegram.go`, `feedback_telegram.go`).
+- **Telegram** — the person's Telegram user id, the chat's id, their bot's name
+  and id, and the size of messages they send the bot (`telegram.go`,
+  `feedback_telegram.go`). Never their text.
 
 ### 1.2 Application-log retention
 
