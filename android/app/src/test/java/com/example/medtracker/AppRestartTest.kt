@@ -316,34 +316,66 @@ class AppRestartTest {
         Notifications.clear(c)
     }
 
-    /** The disk of a full phone may still hold a row that rang and was taken; one that fell into the restart must come. */
-    @Test
-    fun afterARestartOnlyTheLastMinuteCanStillRing() {
+    /** Rows as an earlier process left them on the disk, and what rings after a restart. The phone has run for two hours. */
+    private fun afterRestart(sent: Intent, posted: Long, vararg rows: Pair<String, Long>, more: () -> Unit = {}): List<String> {
         val nm = c.getSystemService(NotificationManager::class.java)
         shadowOf(nm).setNotificationsEnabled(true)
         ShadowAlarmManager.setCanScheduleExactAlarms(true)
         val alarms = c.getSystemService(AlarmManager::class.java)
         val now = System.currentTimeMillis() / 1000
-        fun row(tag: String, at: Long) = JSONObject().put("fireAtUnix", at).put("body", "b").put("tag", "s:$tag")
-        fun onDisk(vararg rows: JSONObject) = c.createDeviceProtectedStorageContext().getSharedPreferences("reminders", Context.MODE_PRIVATE)
-            .edit().clear().putString("host", LocalOrigin.HOST).putString("rows", JSONArray(rows.toList()).toString()).commit()
-        fun next() = shadowOf(alarms).peekNextScheduledAlarm()?.triggerAtTime?.div(1000)
+        nm.cancelAll()
+        val list = (rows.toList() + ("later" to now + 600)).map { (tag, at) -> JSONObject().put("fireAtUnix", at).put("body", "b").put("tag", "s:$tag") }
+        c.createDeviceProtectedStorageContext().getSharedPreferences("reminders", Context.MODE_PRIVATE)
+            .edit().clear().putString("host", LocalOrigin.HOST).putString("rows", JSONArray(list).toString()).putLong("postedThrough", posted).commit()
+        nextProcess(sent)
+        more()
+        // The alarm goes off only for what is due.
+        while (shadowOf(alarms).peekNextScheduledAlarm()!!.triggerAtTime / 1000 < now + 600) Notifications.Fire().onReceive(c, Intent())
+        return nm.activeNotifications.map { it.tag }.also { Notifications.clear(c) }
+    }
+
+    /** The disk of a full phone may still hold a row that rang and was taken; one that fell into the restart must come. */
+    @Test
+    fun afterARestartNothingRingsASecondTime() {
         val sent = restart()!!
+        ShadowSystemClock.advanceBy(Duration.ofHours(2))
+        val now = System.currentTimeMillis() / 1000
+        assertEquals("a stale row, also by a later arm", emptyList<String>(), afterRestart(sent, 0, "old" to now - 300) { Notifications.arm(c) })
+        assertEquals("one that fell into the restart", listOf("s:new"), afterRestart(sent, 0, "old" to now - 300, "new" to now - 10))
+        assertEquals("the old process knew that it rang", emptyList<String>(),
+            afterRestart(Intent(sent).putExtra("wgRestartRang", now - 5), 0, "new" to now - 10))
+        assertEquals("a forged mark silences nothing to come", now + 600, run {
+            var next = 0L
+            afterRestart(Intent(sent).putExtra("wgRestartRang", Long.MAX_VALUE), 0) {
+                next = shadowOf(c.getSystemService(AlarmManager::class.java)).peekNextScheduledAlarm()!!.triggerAtTime / 1000
+            }
+            next
+        })
+    }
 
-        onDisk(row("old", now - 300), row("later", now + 600))
-        nextProcess(sent)
-        assertEquals("the old one is not armed", now + 600, next())
-        Notifications.Fire().onReceive(c, Intent())
-        assertEquals("nor posted with another", emptyList<String>(), nm.activeNotifications.map { it.tag })
-        Notifications.arm(c)
-        assertEquals("nor by a later arm of this process", now + 600, next())
+    /** The phone was off when it was due, switched on 5 minutes ago; the app restarts before or after the boot receiver ran. */
+    @Test
+    fun aReminderMissedWhileThePhoneWasOffStillRingsOnce() {
+        val sent = restart(args = JSONObject().put("quiet", true))!!
+        ShadowSystemClock.advanceBy(Duration.ofMinutes(5))
+        val now = System.currentTimeMillis() / 1000
+        val missed = "missed" to now - 1200
+        assertEquals("opened before the boot receiver ran", listOf("s:missed"), afterRestart(sent, 0, missed))
+        assertEquals("the receiver comes later: nothing new to post", listOf("s:missed"), afterRestart(sent, 0, missed) { Notifications.arm(c) })
+        assertEquals("due while the phone started", listOf("s:starting"), afterRestart(sent, 0, "starting" to now - 200))
+        assertEquals("due since, so it rang", emptyList<String>(), afterRestart(sent, 0, "since" to now - 100))
+        assertEquals("over an hour late, as after every boot", emptyList<String>(), afterRestart(sent, 0, "stale" to now - 3700))
+        // It rang after the boot and the disk refused the mark: the old process carries it in the launch.
+        assertEquals("the mark not stored", emptyList<String>(), afterRestart(Intent(sent).putExtra("wgRestartRang", missed.second), 0, missed))
+        assertEquals("the mark stored", emptyList<String>(), afterRestart(sent, missed.second, missed))
+    }
 
-        onDisk(row("old", now - 300), row("in-the-restart", now - 10), row("later", now + 600))
-        nextProcess(sent)
-        assertEquals(now - 10, next())
-        Notifications.Fire().onReceive(c, Intent())
-        assertEquals(listOf("s:in-the-restart"), nm.activeNotifications.map { it.tag })
-        assertEquals(now + 600, next())
+    /** What the launch carries is the old process's own knowledge, also where a write failed. */
+    @Test
+    fun theLaunchCarriesTheLastPostedReminder() {
+        val prefs = c.createDeviceProtectedStorageContext().getSharedPreferences("reminders", Context.MODE_PRIVATE)
+        prefs.edit().putLong("postedThrough", 1234).apply()
+        assertEquals(1234, restart()!!.getLongExtra("wgRestartRang", 0))
         Notifications.clear(c)
     }
 

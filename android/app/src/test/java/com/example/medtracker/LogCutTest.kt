@@ -704,7 +704,7 @@ class LogCutTest {
             }, 0)
         }
         assertEquals(setOf("LogCut.cutBoth"), touches)
-        assertEquals(setOf("LogCut.beforeWebView"), callers)
+        assertEquals(setOf("LogCut.once"), callers)
         assertEquals("who knows the folder", setOf("LogCut"), folder)
     }
 

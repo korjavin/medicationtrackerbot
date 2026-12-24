@@ -1784,10 +1784,13 @@ opened it again; Android 15, WebView 124). So the page opens nothing, calls
   with `quiet` or `fresh` it is ignored, and an owed message keeps what it said.
 - **Reminders:** an alarm that goes off while the process ends is lost, and with it the
   next one. The first start after a restart sets it again from the stored rows, also
-  behind the app lock and at "can't be opened". It looks back one minute only: on a full
-  phone an older row on the disk may have rung already, and the dose been taken. So a
-  reminder that fell into an end without a start doesn't ring if the app is opened later
-  than that, nor one that is late because exact alarms are off; Today shows the dose.
+  behind the app lock and at "can't be opened". On a full
+  phone a past row on the disk may have rung already, and the dose been taken. So a past
+  row rings only if it came due in the last minute, or while the phone was off or
+  starting (up to an hour ago, as after every boot), and never if the old process knew
+  that it was posted: the launch carries that. A reminder that fell into an end without
+  a start doesn't ring if the app is opened more than a minute later, nor one that is
+  late because exact alarms are off; Today shows the dose.
 - **The old process still has the database open** (`in-use`): the cut is tried again for
   about a second, only in a process a restart started and before its first WebView.
 - **A save picker answered after the process ended:** the file to save is gone. The

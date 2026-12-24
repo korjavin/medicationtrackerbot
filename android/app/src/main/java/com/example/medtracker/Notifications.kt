@@ -16,6 +16,7 @@ import android.content.pm.PackageManager
 import android.graphics.drawable.Icon
 import android.net.Uri
 import android.os.Build
+import android.os.SystemClock
 import android.os.UserManager
 import android.provider.Settings
 import android.util.Log
@@ -259,6 +260,8 @@ class Notifications(private val activity: Activity, private val diag: (String) -
         private const val STALE = 3600L
         /** [armAfterRestart]'s look back. */
         private const val LOST = 60L
+        /** Until then after a boot nothing may have armed the rows that came due meanwhile. */
+        private const val BOOT = 120L
 
         private const val PREFS = "reminders"
         /**
@@ -526,16 +529,27 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             arm(c)
         }
 
+        /** The last row this process knows as posted; a full phone may have refused to store it. */
+        internal fun posted(c: Context) = store(c).getLong(POSTED, 0)
+
         /**
-         * [arm] in a process that follows a restart (bd med-4kmt.19). On a full phone neither what was posted
-         * nor the page's newer rows may have reached the disk, so an older row there may have rung and been
-         * taken already: it must not ring again. Only the last [LOST] seconds can hold the alarm that went
-         * off while the old process ended. The mark holds in memory, for every later arm and [Fire] too.
+         * [arm] in a process that follows a restart (bd med-4kmt.19), [rang] being the old one's [posted]. On a
+         * full phone neither that nor the page's newer rows may have reached the disk, so a past row there may
+         * have rung and been taken already: it must not ring again. Two kinds still have to ring: a row of the
+         * last [LOST] seconds, whose alarm may have gone off while the old process ended, and one that was due
+         * while the phone was off, which the boot receiver may not have reached yet ([BOOT]). The rest leaves
+         * the list, in memory too, for every later arm and [Fire]. Never beyond now: another app can forge [rang].
          */
-        internal fun armAfterRestart(c: Context) {
+        internal fun armAfterRestart(c: Context, rang: Long) {
             val s = store(c)
-            val floor = System.currentTimeMillis() / 1000 - LOST
-            if (s.getLong(POSTED, 0) < floor) s.edit().putLong(POSTED, floor).apply()
+            val now = System.currentTimeMillis() / 1000
+            val boot = now - SystemClock.elapsedRealtime() / 1000
+            val all = objects(rows(c))
+            val kept = all.filterNot { it.optLong("fireAtUnix") in boot + BOOT..now - LOST }
+            val e = s.edit()
+            if (kept.size < all.size) e.putString(ROWS, JSONArray(kept).toString())
+            if (rang > posted(c)) e.putLong(POSTED, minOf(rang, now))
+            e.apply()
             arm(c)
         }
 

@@ -23,6 +23,7 @@ object AppRestart {
     private const val AT = "wgRestartAt"
     private const val NOTE = "wgRestartNote"
     private const val FULL = "wgRestartFull"
+    private const val RANG = "wgRestartRang"
     /** A process younger than this at the call continues the row, an older one starts it again. */
     private const val ROW_MS = 60_000L
     private const val STAMP_MS = 10_000L
@@ -44,7 +45,9 @@ object AppRestart {
         full = note && intent?.getBooleanExtra(FULL, false) == true
         // An alarm that went off while the last process ended is lost, and with it the next one. Here, not in
         // local.state: the app may stay locked, or stop at "can't be opened", where no page sends a new list.
-        if (count > 0 || LocalState.owed(c)) runCatching { Notifications.armAfterRestart(c) }
+        if (count > 0 || LocalState.owed(c)) runCatching {
+            Notifications.armAfterRestart(c, if (n != null) intent?.getLongExtra(RANG, 0L) ?: 0L else 0L)
+        }
         keepNote(c)
     }
 
@@ -93,10 +96,11 @@ object AppRestart {
             diag("shell restart ${if (start) "n=$n" else "end only"}")
             if (!log.edit().commit()) Log.w("AppRestart", "diagnostics not stored")
         }
+        val rang = runCatching { Notifications.posted(a) }.getOrDefault(0L)
         if (start) runCatching {
             a.startActivity(
                 Intent.makeRestartActivityTask(a.componentName).putExtra(COUNT, n)
-                    .putExtra(NOTE, owes || LocalState.owed(a)).putExtra(FULL, full && owes || this.full).putExtra(AT, SystemClock.elapsedRealtime())
+                    .putExtra(NOTE, owes || LocalState.owed(a)).putExtra(FULL, full && owes || this.full).putExtra(RANG, rang).putExtra(AT, SystemClock.elapsedRealtime())
             )
         }.onFailure { Log.w("AppRestart", "not started again: ${it.javaClass.simpleName}") }
         // The app disappears in front of the person. Android itself draws this, also once our process is gone.
