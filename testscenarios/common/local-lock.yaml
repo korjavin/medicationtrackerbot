@@ -9,7 +9,7 @@ steps:
   - Unlock with Face ID, fingerprint or the device PIN
 invariants:
   - Coming back from the background shows the lock screen, not the data
-  - The system's prompt opens by itself once on every return and stays until it is answered or cancelled
+  - After a return the system's prompt opens by itself at most once, when the app is in front with the window focus, and stays until it is answered or cancelled; when it does not open, the lock screen with Unlock stays
   - The device credential unlocks it
   - A failed or cancelled unlock stays locked, with no prompt loop; Unlock tries again
 covered_by:
