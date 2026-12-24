@@ -244,7 +244,32 @@ class LogFileTest {
         }
     }
 
-    /** What a stop leaves between the steps of a begin. */
+    /** Not even taking it back works: no op answers until it does, in this process or after a restart. */
+    @Test
+    fun aBeginThatCannotBeTakenBackYetStopsEveryOp() {
+        for (restart in listOf(false, true)) {
+            started(entry("a", 1, "kept"))
+            var fail = true
+            // A folder nobody can write in: the rename back fails too.
+            val l = LogFile(dir, sync = { if (fail) { assertTrue(dir.setWritable(false)); throw IOException("EIO") } })
+            assertThrows(IOException::class.java) { l.begin("generation-2") }
+            fail = false
+            val at = if (restart) log() else l
+            repeat(2) {
+                assertThrows(IOException::class.java) { at.info() }
+                assertThrows(IOException::class.java) { at.read() }
+                for (gen in listOf(GEN, "generation-2")) {
+                    assertThrows(IOException::class.java) { at.append(gen, listOf(entry("n", 1, "x"))) }
+                    assertThrows(IOException::class.java) { at.begin(gen) }
+                }
+            }
+            assertTrue(dir.setWritable(true))
+            assertEquals("$restart", GEN to listOf("kept"), at.read())
+            assertEquals("$restart", listOf("active"), dir.list()!!.toList())
+        }
+    }
+
+    /** What a stop or a power loss leaves between the steps of a begin. */
     @Test
     fun aBeginStoppedAnywhereLeavesTheOldLogOrTheNewOne() {
         started(entry("a", 1, "kept"))
@@ -252,18 +277,28 @@ class LogFileTest {
         assertTrue(file.renameTo(replaced)) // between the two renames
         assertEquals(GEN to listOf("kept"), log().read())
         assertFalse(replaced.exists())
-        // After the second one: the new log counts, and the old one never comes back, not even when a later begin fails.
-        file.copyTo(replaced)
-        started(entry("b", 1, "new")) // its begin drops the leftover
-        assertFalse(replaced.exists())
-        replaced.writeText("stale")
-        File(dir, "active.tmp/x").mkdirs()
-        assertThrows(IOException::class.java) { log().begin("generation-2") }
-        assertEquals(GEN to listOf("new"), log().read())
-        File(dir, "active.tmp").deleteRecursively()
-        replaced.writeText("stale")
+        val old = file.readBytes()
+        log().begin("generation-2")
+        replaced.writeBytes(old) // the new one is there, not yet confirmed
+        assertEquals(GEN to listOf("kept"), log().read())
+        assertEquals(listOf("active"), dir.list()!!.toList())
+        replaced.writeBytes(old)
         assertTrue(log().erase())
         assertFalse(dir.exists())
+    }
+
+    /** "Done" in a new log waits until the disk knows that the old one is gone: a power loss would bring it back. */
+    @Test
+    fun theFirstAppendWaitsForTheNamesOnTheDisk() {
+        started(entry("a", 1, "old"))
+        var calls = 0
+        val l = LogFile(dir, sync = { if (++calls == 4) throw IOException("EIO") }) // three are begin's own
+        l.begin("generation-2")
+        val empty = file.readBytes()
+        assertThrows(IOException::class.java) { l.append("generation-2", listOf(entry("b", 1, "x"))) }
+        assertArrayEquals(empty, file.readBytes())
+        repeat(3) { l.append("generation-2", listOf(entry("b", 1, "x"))) }
+        assertEquals("once is enough", 5, calls)
     }
 
     /** A begin replaces the active file only (med-4kmt.14.2 keeps old logs beside it); an erase takes them all. */

@@ -171,15 +171,24 @@ class LogFile(
     private class Row(val ts: Double, val chars: Int, val body: String?)
 
     private val file = File(dir, "active")
-    /** The log [begin] is replacing, until the new one is on the disk. Without an active file it is the log. */
+    /** The log a [begin] replaces, until the new one is on the disk: as long as it is there, it is the log. */
     private val replaced = File(dir, "active.replaced")
     /** What the file held when it was last looked at; [State.entries] is -1 after an append. */
     private var known: State? = null
+    /** Whether the disk is known to have the names in [dir] as they are; asked before the first "done". */
+    private var named = false
+
+    /** Takes back a begin that failed or was stopped. Until that works nothing is answered. */
+    private fun takeBack() {
+        if (!replaced.exists()) return
+        known = null
+        named = false
+        if (!replaced.renameTo(file)) throw IOException()
+    }
 
     /** The first call reads and checks the whole file; everything here waits for it. */
     private fun state(): State {
-        // A begin was stopped between its two renames.
-        if (!file.exists() && replaced.isFile && !replaced.renameTo(file)) throw IOException()
+        takeBack()
         if (!file.isFile) return NONE.also { known = null }
         known?.let { if (file.length() >= it.end) return it }
         return scan(Long.MAX_VALUE).first.also { known = it }
@@ -204,10 +213,9 @@ class LogFile(
     fun begin(gen: Any?) {
         if (gen !is String || !GEN_FORM.matches(gen)) throw Refused("invalid gen")
         val old = whole().gen != null
-        // Left by a stop after an earlier begin was done: never to come back over the log of today.
-        if (replaced.exists() && !replaced.delete()) throw IOException()
         dir.mkdirs()
         known = null
+        named = false
         val tmp = File(dir, "active.tmp")
         try {
             FileOutputStream(tmp).use { it.write(records(listOf(GEN to mark(gen)))); it.fd.sync() }
@@ -215,13 +223,14 @@ class LogFile(
             if (!tmp.renameTo(file)) throw IOException()
             // The names are on the disk too: active, <address>, log.
             generateSequence(dir) { it.parentFile }.take(3).forEach(sync)
+            // From here on the new one is the log. A power loss may still undo this; [add] syncs it first.
+            if (old && !replaced.delete()) throw IOException()
         } catch (e: Throwable) {
             tmp.delete()
-            // Not renamed yet, there is nothing to take back: without an old log a new one goes, else the old one returns.
-            if (!old) file.delete() else if (replaced.isFile) replaced.renameTo(file)
+            if (!old) file.delete()
+            runCatching { takeBack() } // if it fails, the next op tries again
             throw e
         }
-        replaced.delete()
     }
 
     /** All [rows] or none; null = a row was not valid. */
@@ -274,6 +283,8 @@ class LogFile(
      * write is taken back at once; if that fails too, [known] still ends before it and the next one cuts it.
      */
     private fun add(s: State, bytes: ByteArray, then: (State) -> State) {
+        if (!named) sync(dir)
+        named = true
         RandomAccessFile(file, "rw").use { f ->
             if (f.length() > s.end) f.setLength(s.end)
             f.seek(s.end)
