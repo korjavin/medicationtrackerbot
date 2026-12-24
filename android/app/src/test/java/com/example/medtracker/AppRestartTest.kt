@@ -289,6 +289,15 @@ class AppRestartTest {
             nextProcess(restart(args = JSONObject().put(other, true))!!)
             assertTrue("$other takes nothing from it", full())
         }
+        // One owed message with full is enough, also when an ordinary one came first.
+        assertTrue(LocalState.shown(c))
+        aNewProcess()
+        nextProcess(restart()!!)
+        assertFalse(full())
+        nextProcess(restart(args = JSONObject().put("full", true))!!)
+        assertTrue("ordinary, then full", full())
+        nextProcess(restart(args = JSONObject().put("quiet", true))!!)
+        assertTrue("and a later quiet one", full())
         restart(activity(resumed = false), JSONObject().put("full", true))
         nextProcess(Intent())
         assertTrue(LocalState.owed(c))
