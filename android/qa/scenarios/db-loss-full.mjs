@@ -29,18 +29,22 @@ export async function run(ctx, part, product = false) {
   const halt = async () => { await lab.stop(); await lab.gone(); };
   const free = async () => Number(await shell('sync; df -k /data | tail -1 | awk \'{print $4}\''));
   const empty = () => shell(`rm -f ${FILL} ${FILL}-rest; sync`);
+  let reserve = 0; // KB that df calls free although no write gets them
   /** The sizes are worked out here: the device's shell counts in 32 bits. */
   const fill = async (leaveKB) => {
-    // Reserving stops 16 MB before the end (pilot 51475228193), so the last 64 MB are written.
+    // ext4 keeps 16 MB for itself that df calls free and nobody can write (runs 51475228193, 51522541230). So: write
+    // until a write is refused, that is the floor, then give back exactly `leaveKB`: room the app can really use.
     const said = [];
     const have = await free();
     if (have > 80 * 1024) said.push(await shell(`rm -f ${FILL}; sync; fallocate -l ${(have - 64 * 1024) * 1024} ${FILL} 2>&1; true`));
-    for (let i = 0; i < 12; i++) {
+    for (let i = 0; i < 6; i++) {
+      const end = await shell(`rm -f ${FILL}-rest; sync; dd if=/dev/zero of=${FILL}-rest bs=4096 2>&1; sync; dd if=/dev/zero bs=4096 2>&1 >> ${FILL}-rest; sync; true`);
+      const floor = await free(); const size = await lab.size(`${FILL}-rest`);
+      if (!/No space left/.test(end) || size < (leaveKB + 1024) * 1024) { said.push(`${floor} KB, rest ${size}: ${end}`); continue; }
+      await shell(`truncate -s ${size - leaveKB * 1024} ${FILL}-rest`);
       const now = await free();
-      if (Math.abs(now - leaveKB) <= Math.max(60, leaveKB * 0.04)) return now;
-      said.push(`${now} KB`);
-      if (now < leaveKB) { await shell(`rm -f ${FILL}-rest; sync`); continue; }
-      said.push(await shell(`dd if=/dev/zero bs=4096 count=${Math.max(1, Math.floor((now - leaveKB) / 4))} 2>&1 >> ${FILL}-rest | grep -v records; true`));
+      if (Math.abs(now - floor - leaveKB) <= Math.max(60, leaveKB * 0.04)) { reserve = floor; return now - floor; }
+      said.push(`floor ${floor} KB, then ${now} KB`);
     }
     throw new Error(`the disk cannot be filled to ${leaveKB} KB: ${await free()} KB free; ${said.join(' | ')}; ${await shell('mount | grep " /data "; df -k /data; true')}`);
   };
@@ -114,7 +118,7 @@ export async function run(ctx, part, product = false) {
     const done = [];
     try {
       await empty(); await lab.place(app, c.half ? 'hand' : 'whole');
-      row.freeBefore = await fill(level);
+      row.freeBefore = await fill(level); row.dfReserveKB = reserve; // df's own numbers below are higher by this
       const open = async () => {
         if (c.cut && !product) row.cuts.push(await lab.cut(app));
         if (product) await lab.clearLines();
