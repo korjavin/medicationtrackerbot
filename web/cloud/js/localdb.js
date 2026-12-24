@@ -50,9 +50,25 @@ export function allowStores() {
   blocked = null;
 }
 
+// Where the shell can restart the app (local-state.js), a page asks for the
+// records' database once, whoever asks: the engine's close can come right after
+// a second request, and that opening is then still carried out after it, which
+// can lose the records on a full phone (bd med-4kmt.20 W15).
+let onlyOne = false;
+let asked = false;
+export function oneOpening(on) {
+  onlyOne = on;
+  if (!on) asked = false;
+}
+function requestOpen() {
+  if (onlyOne && asked) throw new DOMException('The database was opened already', 'InvalidStateError');
+  asked = true;
+  return indexedDB.open(DB_NAME, DB_VERSION);
+}
+
 export function openDb() {
   return new Promise((resolve, reject) => {
-    const req = indexedDB.open(DB_NAME, DB_VERSION);
+    const req = requestOpen();
     req.onupgradeneeded = () => applyUpgrade(req);
     req.onsuccess = () => {
       // Auto-close on versionchange so a live handle never blocks
@@ -108,7 +124,7 @@ export function cachedDb() {
     // document unloading) — that path never reaches onerror. The executor turns
     // the throw into a rejection; the p.catch below is what keeps it from being
     // cached forever.
-    const req = indexedDB.open(DB_NAME, DB_VERSION);
+    const req = requestOpen();
     req.onupgradeneeded = () => applyUpgrade(req);
     req.onsuccess = () => {
       const db = req.result;

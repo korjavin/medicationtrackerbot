@@ -10,6 +10,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { JSDOM } from 'jsdom';
 import { fromBase64 } from '../crypto.js';
+import { dropCachedDb } from '../localdb.js';
 import {
   serializeFeedback,
   encryptToRecipient,
@@ -114,6 +115,7 @@ describe('feedback-submit durable enqueue (Task 2)', () => {
   beforeEach(async () => {
     const { IDBFactory } = await import('fake-indexeddb');
     global.indexedDB = new IDBFactory();
+    dropCachedDb();
     // encryptToRecipient hits real typage, so give it a valid recipient key.
     withDocument(await typage.identityToRecipient(await typage.generateIdentity()));
     // enqueueFeedback now fire-and-forgets a drain; a never-resolving fetch keeps
@@ -172,6 +174,7 @@ describe('feedback-submit drain loop (Task 3)', () => {
   beforeEach(async () => {
     const { IDBFactory } = await import('fake-indexeddb');
     global.indexedDB = new IDBFactory();
+    dropCachedDb();
     __resetDrainForTest();
   });
 
@@ -309,6 +312,7 @@ describe('feedback-submit reconnect autodrain (Task 3/4)', () => {
   beforeEach(async () => {
     const { IDBFactory } = await import('fake-indexeddb');
     global.indexedDB = new IDBFactory();
+    dropCachedDb();
     __resetDrainForTest();
     dom = new JSDOM('<!doctype html><html><head></head><body></body></html>', { url: 'https://x.test' });
     global.window = dom.window;

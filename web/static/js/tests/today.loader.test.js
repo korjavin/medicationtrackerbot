@@ -223,6 +223,37 @@ describe('Today loader — features/today-loader.js', () => {
             expect(retry.textContent).toBe('Retry');
         });
 
+        // bd med-4kmt.20: without an account the caches are empty at every start.
+        it.each([true, false])('without an account, online %s: the skeleton until every read is done, never "Nothing scheduled" before the dose', async (online) => {
+            window.document.documentElement.classList.add('wg-local-vault');
+            setOnline(window, online);
+            window.offlineAwareApiCall = async () => null;
+            const rows = {};
+            window.MedTrackerDB = makeApiCache(rows);
+            const gate = makeDeferred();
+            window.DataStore.fetchFresh = vi.fn(async (key) => {
+                if (key === 'settings_bundle') {
+                    const data = { featureSettings: { ...FEATURES_MED_ONLY }, foodTargets: {}, tabOrder: ['today', 'meds'], weightUnitPreference: 'kg' };
+                    rows.settings_bundle = { data, timestamp: Date.now() };
+                }
+            });
+            window.cachedFetch = vi.fn(async (key) => {
+                await gate.promise;
+                if (key === 'next_intake') rows.next_intake = { data: { scheduled_at: new Date(Date.now() + 3600e3).toISOString(), medication_names: ['Aspirin'], medication_ids: [11] }, timestamp: Date.now() };
+                return null;
+            });
+            const root = env.document.getElementById('today-content');
+            const loading = window.loadToday();
+            await vi.waitFor(() => expect(rows.settings_bundle).toBeDefined());
+            await window.TodayLoader._todayRender(window.todayFoodKey(new Date())); // a refresh in between
+            expect(root.querySelector('.wg-skel')).not.toBeNull();
+            expect(root.textContent).not.toContain('Nothing scheduled');
+            gate.resolve();
+            await loading;
+            expect(root.querySelector('.wg-skel')).toBeNull();
+            expect(root.querySelector('[data-next="med"] .wg-row__title').textContent).toBe('Aspirin');
+        });
+
         it('a repaint while the first refetch is still in flight keeps the skeleton (no error flash)', async () => {
             setOnline(window, true);
             window.MedTrackerDB = makeApiCache({});

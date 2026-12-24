@@ -15,6 +15,7 @@ invariants:
   - 'After the restart a strip at the top says once, until it is closed: "The app had to reload. If you were saving something, check that it''s there before you save it again." When the phone reported that it has no room, it adds: "Your phone may be full."'
   - The third restart within a minute ends at "Your records can't be opened right now", which first says that the phone may be full
   - Try again there restarts the app; the message about the last entry is not lost by it
+  - A start that cannot read the records on the full phone restarts the app once by itself, without a message, and then shows "Your records can't be opened right now"
   - Leaving an account for this phone while it is full never restarts the app again and again; "Records not copied" appears and the account is unchanged
   - A restore the phone refuses never looks finished; the app restarts and the screen offers it again
 covered_by:
