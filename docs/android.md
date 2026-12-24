@@ -448,7 +448,25 @@ section, url}`, the last one the "Open the app to keep reminders running" notice
   posts every row now due and arms the next. Doze rate-limits allow-while-idle
   alarms per app, so same-time reminders share one wake and a late wake still
   posts what it missed (rows missed by over an hour, e.g. while the phone was
-  off, are dropped). Without notifications it stores the rows and arms
+  off, are dropped). A new list keeps a stored row that came due at most 5
+  minutes ago, has not rung and whose tag the page still names, in `openTags` or
+  among its items (bd med-9chj): Android fires an alarm set again some 5 s later
+  at the earliest, or once a starting app's main thread is free, and a list in
+  between used to drop the dose. Limits: a full
+  phone that refused the "has rung" mark rings the dose again at each start
+  within those 5 minutes; tracker reminders are not in `openTags`; a dose snoozed, or a
+  workout moved to later the same day, in those seconds still rings for its old time;
+  a dose taken within about 2 s before the late ring rings briefly and clears itself
+  (med-ldz3); a page that gets no `shell.ops` answer in time sends no `openTags`, and
+  the due dose is dropped (med-409x); after the clock is set back, reminders stay silent
+  until the time of the last ring is reached again (med-wxc5). A list that names a dose only
+  as a passed item was built before its time: a reminder that has rung by then stays in the
+  shade (bd med-yrpo). So a dose taken in the app while such a list waits keeps its reminder
+  until the list built after the take arrives, however long the busy app holds it; if the app
+  dies before that, until the next start. A slot with two doses, one taken, rings late with both names; a dose
+  taken on another device and not pulled yet rings; a row the phone never stored (dose
+  created seconds before its time) has no first ring; switching to Telegram only in
+  those seconds still rings once here. Without notifications it stores the rows and arms
   nothing; without *Alarms & reminders* the alarm is inexact (see Direct
   Boot below) and `schedule` still answers 0. Granting either later re-arms,
   as do a reboot and an app update (alarms survive neither). Notifications post on the high-importance
@@ -1328,6 +1346,23 @@ The reminder stays and nothing is stored, also after the process ended; with roo
 the same press counts once (Take: one dose, stock down by one, also one open later;
 Snooze: one alarm, 30 min after the second press).
 
+**`reminder-due-start`** (bd med-9chj; dispatch alone): a real medication falls
+due while the app starts. A start sends up to three lists; each sets the alarm
+again, which Android then fires about 5 s later at the earliest, and an alarm also
+waits while the starting app keeps its main thread busy. So a list can come after
+the dose's time and before its alarm. The closed app is opened some seconds before
+the time, with repeats on and off: the reminder rings once; so does the
+repeat, reached by setting the clock forward, and a dose due during an
+`app.restart`. A dose taken just before its time, or after it and before the
+ring and before `app.restart`, stays quiet; one snoozed then comes back at the end of
+the snooze. A reminder that has rung stays in the shade when a list built before its
+time comes after the ring (bd med-yrpo), and leaves it when the dose is taken in the
+app, also while such a list waits (`left`: seconds from the take). For these, and once
+for a list before the ring, the script holds the open page's list back and hands it over
+at a fixed time, so a slow emulator meets them too. Each try is one line of events from the shell's log in clock order, and
+`ORDERS` in the script says which order a case needs; a try in another order is made
+again (`results.reminderDueStart.tries`).
+
 **`reminder-restricted`** (bd med-nt9p.78; dispatch alone, it opens the run's
 invite without claiming it): `notifications.restriction` follows the app's
 battery use (set through its app op) in local mode and on an account page; a
@@ -1997,10 +2032,7 @@ opened it again; Android 15, WebView 124). So the page opens nothing, calls
   before Android told the app of the start or while its first alarm was still inexact,
   doesn't ring if the app is opened first and restarts. Today shows the dose. Take on a
   reminder shown twice records one dose.
-  **On any phone (bd med-9chj):** Android runs the alarm set again about 5 s later at the earliest. The page that
-  starts meanwhile sends its own list, which drops a reminder that is due and has not rung yet. That
-  ring is then lost; the dose rings again with its next repeat (60 minutes, 30 for a strict one), or,
-  with repeats off, only Today shows it.
+  A reminder that is due and has not rung when the started page sends its list stays in it (bd med-9chj, Schedule above).
 - **The old process still has the database open** (`in-use`): the cut is tried again for
   about a second, only in a process a restart started and before its first WebView, on every WebView
   version: an engine opened over an unchecked log could delete a damaged database. If

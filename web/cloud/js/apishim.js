@@ -1038,6 +1038,7 @@ export function createApiRouter(ctx, {
           if (err && err.code === 'bad_request') err.status = 400;
           throw err;
         });
+        reminderEffects.noteRepeatPref(pref);
         scheduleReminderRecompute(ctx, { records, timeZone }, 0);
         return pref;
       }

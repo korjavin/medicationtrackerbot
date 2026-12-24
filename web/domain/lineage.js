@@ -59,6 +59,10 @@ const pad2 = (n) => String(n).padStart(2, '0');
 const slotId = (medId, ms) => `intake-${medId}-${Math.floor(ms / 1000)}`;
 const SLOT_RE = /^intake-(.+)-(\d+)(?:-tz_step)?$/;
 
+// A manual log set to "Not taken" (bd med-25pa): no plan asked for it, so it is
+// never due and never stands in for a planned dose.
+export const isUndoneManual = (i) => String(i.recordId).startsWith('intake-manual-') && (i.status === 'UNTAKEN' || i.status === 'PENDING');
+
 // Stored intake rows (RAW, tombstones included) → slot id → evidence. Keyed by
 // (med, scheduled second), not recordId: an imported tz_step row carries a
 // `-tz_step` suffix. Manual logs are not slots.
@@ -702,7 +706,7 @@ export function regenerateWindow({
     const covered = new Set();
     for (const i of intakes) {
       const ms = Date.parse(i && i.scheduled_at);
-      if (ms >= from && ms < cut) covered.add(`${i.medication_id}|${ms}`);
+      if (ms >= from && ms < cut && !isUndoneManual(i)) covered.add(`${i.medication_id}|${ms}`);
     }
     occurrences = occurrences.filter((o) => o.at >= cut || !covered.has(`${o.medId}|${o.at}`));
   }

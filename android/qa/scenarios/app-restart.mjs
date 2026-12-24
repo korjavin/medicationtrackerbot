@@ -6,7 +6,7 @@
 //    to send notifications.
 // 3. In the background: the process ends, nothing starts; opened by hand 0, the message owed until {noted}.
 // 4. With 30 reminders stored, one due while the app restarts: measured (results.appRestart.dueInRestart), it never rings
-//    twice. The app's page sends its own list at the start and drops one that is due and has not rung yet (bd med-9chj).
+//    twice. The page doesn't know these test rows, so its own list drops them; a real dose: reminder-due-start.
 // 5. After a restart the process ended by hand, opened from the launcher and from Recents: 0.
 // 6. Only measured (results.appRestart.permission): the op under Android's permission window. What is in front
 //    then, and after the window is answered?
