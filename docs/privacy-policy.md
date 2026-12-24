@@ -367,6 +367,7 @@ categories of service providers that handle data on our behalf are:
 | Backup storage | A copy of our database: your encrypted records and the data in section 2, including the few items we can read, expiring within 30 days | Where backups are enabled |
 | Push services (Apple, Google, browser vendors) | Browsers: reminder times and an opaque encrypted payload. Phone apps: a content-free wake-up only. Android app: Google also issues it an installation id with the push token, kept by Google and not sent to us | When you enable reminders |
 | Email relay | The email address and our approval or decline notice | When we decide an emailed invite request |
+| Mailbox (Purelymail) | Emails you send to our contact address and our replies: your email address and what you write | When you write to us by email |
 | AI providers (ours on the free trial, or the one you chose) | The content of that feature's request: descriptions, photos, food names, exercise and plan names; for the assistant, the conversation, its notes on how you phrase things and every record it looks up, imported ones included | Section 3a, 3b |
 | Voice provider (ElevenLabs) | Audio, transcript and every record the assistant looks up, also the parts it doesn't say aloud, imported ones included | Section 3b |
 | Telegram | Reminder and message text; invite requests and bot feedback shown in the developer's chat | Sections 3c, 3h |
@@ -447,6 +448,7 @@ create accounts for them.
 - 2026-12-24: section 2 says what the server log keeps about a voice call and about Telegram; sections 2, 3c and 6 say more exactly how long the text of a coming Telegram reminder is stored.
 - 2026-12-24: section 2 lists the encrypted messages from your Telegram bot that wait on our server for your app.
 - 2026-12-24: section 2 says what else our server keeps about such a message while the assistant works on it.
+- 2026-12-24: section 7 names the company that hosts the mailbox of our contact address.
 
 Changes to this policy are published at this address: we update the
 effective date at the top and summarise material changes here. A feature that
