@@ -275,17 +275,36 @@ class LogFile(
     }
 
     /**
-     * True only when nothing is left, also after a power loss. The log itself goes last, and only then what
-     * tells that it was complete: false mostly leaves it whole. Never reads the file: a damaged or unreadable
-     * log goes the same way.
+     * True only when nothing is left, also after a power loss. False leaves the log as it was (S9), also when
+     * only a step after its deletion failed: it stays open until then and is put back. Never reads the file
+     * first: a damaged or unreadable log goes the same way (one that can't be opened can't be put back).
      */
     fun erase(): Boolean {
         known = null
-        dir.listFiles()?.sortedBy { if (it.name.startsWith(COMPLETED)) 2 else listOf(file, replaced).indexOf(it) }?.all { it.delete() }
-        // Only an empty directory can be deleted, so this is also the check that no file is left.
-        if (dir.exists() && !dir.delete()) return false
-        dir.parentFile!!.let { if (it.exists()) sync(it) }
-        return true
+        named = false
+        val log = if (replaced.exists()) replaced else file
+        val (marks, others) = dir.listFiles().orEmpty().partition { it.name.startsWith(COMPLETED) }
+        if (!(others - log).all { it.delete() }) return false
+        runCatching { FileInputStream(log) }.getOrNull().use { open ->
+            if (log.exists() && !log.delete()) return false
+            val gone = runCatching {
+                marks.forEach { it.delete() }
+                // Only an empty directory can be deleted, so this is also the check that no file is left.
+                if (dir.exists() && !dir.delete()) throw IOException()
+                dir.parentFile!!.let { if (it.exists()) sync(it) }
+            }.isSuccess
+            if (!gone && open != null) runCatching { putBack(open, marks) }
+            return gone
+        }
+    }
+
+    private fun putBack(log: FileInputStream, marks: List<File>) {
+        dir.mkdirs()
+        marks.forEach { it.createNewFile() }
+        val tmp = File(dir, "active.tmp")
+        FileOutputStream(tmp).use { log.copyTo(it); it.fd.sync() }
+        if (!tmp.renameTo(file)) throw IOException()
+        generateSequence(dir) { it.parentFile }.take(3).forEach(sync)
     }
 
     private fun of(gen: Any?): State = whole().also { if (it.gen == null || it.gen != gen) throw Refused("wrong generation") }

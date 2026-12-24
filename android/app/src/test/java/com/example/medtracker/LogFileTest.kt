@@ -391,6 +391,33 @@ class LogFileTest {
         started()
         File(dir, "stuck/x").mkdirs() // a directory with something in it: File.delete() refuses it, root or not
         assertFalse(log().erase())
+        File(dir, "stuck").deleteRecursively()
+        assertTrue(log().erase())
+    }
+
+    /** S9: "erase failed" after the log itself was deleted: it is put back, byte for byte, with its mark. */
+    @Test
+    fun anEraseThatFailsAfterTheLogIsGonePutsItBack() {
+        val parent = dir.parentFile!!
+        for (what in listOf("the folder stays", "its parent is not synced")) for (from in listOf("active", "active.replaced")) for (whole in listOf(true, false)) {
+            val at = "$what, $from, $whole"
+            started(entry("a", 1, "kept"))
+            if (!whole) file.writeBytes(file.readBytes().also { it[20] = (it[20] + 1).toByte() }) // damaged: the same way
+            val bytes = file.readBytes()
+            val names = dir.list()!!.sorted()
+            file.renameTo(File(dir, from))
+            var gone = false
+            val l = if (what == "the folder stays") log().also { assertTrue(parent.setWritable(false)) } else LogFile(dir, sync = {
+                if (!gone) { gone = true; assertFalse(at, dir.exists()); throw IOException("EIO") }
+            })
+            assertFalse(at, l.erase())
+            assertTrue(parent.setWritable(true))
+            assertArrayEquals(at, bytes, file.readBytes())
+            assertEquals(at, names, dir.list()!!.sorted())
+            for (again in listOf(l, log())) if (whole) assertEquals(at, GEN to listOf("kept"), again.read()) else damaged { again.read() }
+            assertTrue(at, log().erase())
+            assertFalse(at, dir.exists())
+        }
     }
 
     /** Acceptance 2: a real process, killed 200 times while it appends. */
