@@ -739,6 +739,38 @@ class LogFileTest {
         }
     }
 
+    /** Of an answered append whose last row went bad the others are read, in this run and later; of one nobody answered none. */
+    @Test
+    fun theWholeRowsOfAnAnsweredAppendAreReadTheOthersNever() {
+        val rows = List(50) { entry("n$it", 1, "row $it") } + entry("a", 2, "newer") + entry("z", 1, "goes bad")
+        val all = GEN to listOf("newer") + List(50) { "row $it" }
+        for (fault in listOf("bad", "missing")) for (room in listOf(true, false)) {
+            val at = "$fault, room: $room"
+            val l = started(entry("a", 1, "older"))
+            l.append(GEN, rows)
+            val whole = file.readBytes()
+            file.writeBytes(if (fault == "bad") whole.copyOf().also { it[it.lastIndex] = 0 } else whole.copyOf(whole.size - 1))
+            val now = file.readBytes()
+            assertTrue(dir.setWritable(room))
+            try { damaged { l.read() } } finally { dir.setWritable(true) }
+            assertEquals(at, if (room) 1 else 0, hurt().size)
+            for (at2 in if (room) listOf(l, log(), log()) else listOf(l)) {
+                assertTrue(at, at2.info().run { complete && damaged && entries == 51 })
+                assertEquals(at, all, at2.read(damagedToo = true))
+            }
+            assertArrayEquals(at, now, file.readBytes())
+            if (room) {
+                // The same bytes without the mark: a stop's end.
+                assertTrue(hurt().single().delete())
+                assertEquals(at, 1, log().info().entries)
+            }
+            for (too in listOf(false, true)) assertEquals(at, GEN to listOf("older"), log().read(damagedToo = too))
+            log().append(GEN, listOf(entry("c", 1, "next")))
+            assertEquals(at, GEN to listOf("older", "next"), log().read())
+            assertTrue(log().erase())
+        }
+    }
+
     /** Only one that works ends the damage, whether it was noticed before or not, and also when its mark had no room. */
     @Test
     fun aFailedBeginKeepOrEraseDoesNotForgetTheDamage() {
