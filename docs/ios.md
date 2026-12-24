@@ -633,9 +633,9 @@ WORKOUTS AND FOOD
 
 PRIVATE BY DESIGN
 - No ads, and no advertising or analytics code.
-- With an account, records are encrypted on your device before they sync. Our server stores the encrypted copy and cannot read your entries. It can see which kinds of record you keep and when they sync.
+- With an account, records are encrypted on your device before they sync. Our server stores the encrypted copy and cannot read it. It can see which kinds of record you keep and when they sync.
 - An account opens with a passkey, not a password. If you lose all your devices and your Emergency Kit, nobody can recover the account.
-- Some features send data off your phone, such as AI, voice calls, food search and medication name checks. The privacy policy lists each one.
+- Some features send data off your phone in a form others can read, such as AI, voice calls, Telegram, food search and medication name checks. The privacy policy lists each one.
 - Export your records, or delete them, from Settings.
 
 Med Tracker is a personal log. It is not a medical device and does not diagnose, treat, cure, or prevent any medical condition. It does not give medical advice. Consult a healthcare professional for medical advice, diagnosis, or treatment.
