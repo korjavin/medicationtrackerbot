@@ -5,7 +5,7 @@
   const watch = () => {
     const held = document.querySelector('.wg-held h1')?.textContent;
     const now = held ? (/be opened/.test(held) ? 'unreadable' : 'lost')
-      : document.querySelector('.wg-tabbar')?.getClientRects().length && document.querySelector('#today-content')?.childElementCount ? 'today' : null;
+      : document.querySelector('.wg-tabbar')?.getClientRects().length && (document.querySelector('#today-content')?.childElementCount || document.querySelector('#settings-view')?.getClientRects().length) ? 'today' : null; // after a restore the app opens in Settings
     if (now && now !== last) { last = now; console.log(`dbl shown ${now}`); }
     const on = document.querySelector('.wg-tabbar .wg-tab[aria-current="page"]')?.dataset.navId;
     if (on && on !== tab) { tab = on; console.log(`dbl tab ${on}`); } // does the page still answer a tap?
