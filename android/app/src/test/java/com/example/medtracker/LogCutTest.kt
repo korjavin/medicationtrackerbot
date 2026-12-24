@@ -293,6 +293,20 @@ class LogCutTest {
         assertTrue(lines()[1], Regex("^\\S+Z shell log cut clean size=164 ms=\\d+$").matches(lines()[1]))
     }
 
+    /** The same on a phone whose WebView is new enough, after an update from one that was not. */
+    @Test
+    fun threeHundredNotNeededStartsKeepTheLineAboutTheCut() {
+        put("000007.log", half)
+        for (start in 0..301) {
+            if (start == 2) webView("160.0.8195.60")
+            LogCut::class.java.getDeclaredField("done").apply { isAccessible = true }.setBoolean(LogCut, false)
+            LogCut.atStart(c)
+        }
+        assertEquals("${lines()}", 3, lines().size)
+        for ((line, kind) in lines().zip(listOf("cut bytes=60 size=224", "clean size=164", "not-needed")))
+            assertTrue(line, Regex("^\\S+Z shell log cut $kind ms=\\d+$").matches(line))
+    }
+
     /** What the changed copy of LogCut calls in place of FileChannel's own (see [withFault]). */
     object Faults {
         lateinit var log: File

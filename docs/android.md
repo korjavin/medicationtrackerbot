@@ -1648,9 +1648,10 @@ opens the file ([`LogCut.kt`](../android/app/src/main/java/com/example/medtracke
 - **Diagnostics:** one line per process, `shell log cut <kind> …ms=<n>`: `cut
   bytes=<n>` (with `unsynced <class>` if only the sync failed), `clean`, `bad`, `no-folder`, `no-log`, `not-needed` (the WebView is
   new enough), `changed` (the file grew while it was read) or `error <class>`.
-  No path, no content. Of the `clean` lines only the latest is kept
-  (`Diag.append`), because every reminder's start writes one and they would push
-  out the line about a cut; every other kind stays, each time.
+  No path, no content. `clean` and `not-needed` say that nothing was
+  wrong and nothing was done; each keeps only its latest line (`Diag.append`),
+  because every reminder's start writes one and they would push out the line
+  about a cut. Every other kind stays, each time.
 
 Limits:
 

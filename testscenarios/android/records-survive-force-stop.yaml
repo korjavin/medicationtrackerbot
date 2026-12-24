@@ -12,7 +12,7 @@ invariants:
   - Every entry the app had shown as saved is there at each start; only the save the stop cut short may be missing
   - The app opens as usual, not as a new install and not with "Your records on this phone are gone"
   - The app starts as fast as before, also with years of records
-  - Copy diagnostics has a "shell log cut" line for the last start, without any record in it; of the clean ones only the latest, of every other kind each one
+  - Copy diagnostics has a "shell log cut" line for the last start, without any record in it; of "clean" and of "not-needed" only the latest, of every other kind each one
 covered_by:
   android: manual  # partial: android/qa/scenarios/log-cut.mjs (emulator, WebView 113 and 124) makes the unfinished end by hand and opens the app three times over it, forces an error in the cut and measures its time; android/app/src/test/java/com/example/medtracker/LogCutTest.kt holds the rule to real logs; by hand: a real stop on a real phone, full storage
 source: [med-4kmt.1, med-4kmt.13]
