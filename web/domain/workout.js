@@ -478,6 +478,14 @@ function deriveSetScalars(sets) {
   };
 }
 
+// holdsWork: done sets or a note, so a day change must not delete the log (bd
+// med-k5eq). `sets` stores done sets only; 'completed' without a count is
+// kept too, in doubt. A planned row (0 sets, no note) holds nothing.
+function holdsWork(log) {
+  return Number(log.sets_completed) > 0 || (Array.isArray(log.sets) && log.sets.length > 0)
+    || log.status === 'completed' || !!log.notes;
+}
+
 // logWorkTotals reduces one completed log to its WORKING (non-warmup) load —
 // the input to every stats aggregate added for the Load/Balance views
 // (med-904.1). Warm-ups are a ramp, not work, so they contribute nothing to
@@ -2366,7 +2374,7 @@ export function createWorkoutDomain({ records, now, timeZone }) {
   // wall-clock-stamped write and it should look like one.
   //
   // The slot keeps its recordId AND its numeric id, so a log ANOTHER device wrote
-  // against the pre-swap session (the cascade below only reaches the logs this
+  // against the pre-swap session (the cascade below only takes the empty rows this
   // device can see) re-attaches to the replacement and shows under the advanced
   // variant — same outcome the delete-then-re-materialize path had since med-8j12,
   // and still better than orphaning onto an id naming no session at all.
@@ -2382,24 +2390,35 @@ export function createWorkoutDomain({ records, now, timeZone }) {
   // next (the "Other plan day" sheet, WN7): same guards, same cascade, same
   // in-place slot replacement; the cursor jumps to variantId.
   async function setVariant(id, variantId) {
-    const { session, group } = await swappableSlot(id);
     const vid = Number(variantId);
+    const { session, group, onIt } = await swappableSlot(id, vid);
     const variant = Number.isInteger(vid) && vid > 0
       ? await findByNumericId(records, WORKOUT_RECORD_TYPES.VARIANT, vid)
       : null;
     if (!variant || variant.group_id !== group.id) {
       throw invalidRequest('variant does not belong to the session\'s group', 'invalid_request');
     }
-    // Already on it (slot and the EFFECTIVE cursor agree — a fresh plan has no
-    // rotation row yet and getNext falls back to the first day): nothing to write.
-    if (session.variant_id === vid && (await resolveVariantId(group)) === vid) return;
+    if (onIt) return; // nothing to write
     await replaceSlotVariant(session, group, async () => {
       await moveRotation(group.id, vid);
       return vid;
     });
   }
 
-  async function swappableSlot(id) {
+  // A day change never deletes logged work (bd med-k5eq): a not-started session
+  // can hold some (the assistant logs without Start, or another device did).
+  // Own code: apiCall passes it on, so the app can show this text.
+  async function refuseIfLogged(sessionId) {
+    const logs = await activeRecords(WORKOUT_RECORD_TYPES.LOG);
+    if (logs.some((l) => l.session_id === sessionId && holdsWork(l))) {
+      throw invalidRequest('Day not changed: your next workout already has sets or notes.', 'precondition_failed');
+    }
+  }
+
+  // `vid`: the picked day, when there is one. `onIt`: the slot and the EFFECTIVE
+  // cursor are both on it already (a fresh plan has no rotation row yet and
+  // getNext falls back to the first day), so there is nothing to refuse.
+  async function swappableSlot(id, vid) {
     const session = await findSession(id);
     if (!session) throw invalidRequest('session not found', 'not_found');
     if (session.status === 'in_progress' || session.status === 'completed' || session.status === 'skipped') {
@@ -2408,19 +2427,23 @@ export function createWorkoutDomain({ records, now, timeZone }) {
     const group = await findByNumericId(records, WORKOUT_RECORD_TYPES.GROUP, session.group_id);
     if (!group) throw invalidRequest('workout group not found', 'not_found');
     if (!group.is_rotating) throw invalidRequest('workout group does not use rotation', 'invalid_request');
-    return { session, group };
+    const onIt = session.variant_id === vid && (await resolveVariantId(group)) === vid;
+    if (!onIt) await refuseIfLogged(session.id);
+    return { session, group, onIt };
   }
 
   // moveCursor advances/moves the rotation and returns the slot's new variant.
   async function replaceSlotVariant(session, group, moveCursor) {
     const id = session.id;
-    // Cascade the session's exercise logs, matching Go's DeleteSession
-    // (repo.go:1029) — FK cascade is disabled, and they were planned against the
-    // variant being swapped out, so leaving them would show the old workout's
-    // sets under the new one.
-    for (const l of (await activeRecords(WORKOUT_RECORD_TYPES.LOG)).filter((l) => l.session_id === id)) {
-      await records.del(WORKOUT_RECORD_TYPES.LOG, l.recordId);
+    // Remove the session's empty rows: they were planned against the variant
+    // being swapped out. Compare-and-swap, one above the version read (bd
+    // med-k5eq): sets that land in the row meanwhile, here or on a device not
+    // synced yet, outrank the delete. Work that landed since swappableSlot
+    // looked refuses the swap here, still before the plan moves.
+    for (const l of (await activeRecords(WORKOUT_RECORD_TYPES.LOG)).filter((l) => l.session_id === id && !holdsWork(l))) {
+      await records.putIfUnchanged(WORKOUT_RECORD_TYPES.LOG, { recordId: l.recordId, clientTs: 0, deleted: true }, l);
     }
+    await refuseIfLogged(id);
     // advanceRotation may itself re-point this session (it sweeps the group's
     // untouched future pendings at the derived floor); the explicit write below
     // lands after it and wins, so the order is safe either way. The doubled

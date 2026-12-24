@@ -211,8 +211,8 @@ describe('cloud shim contract — workout next-workout, rotation, session lifecy
         const first = await window.apiCallDirect('/api/workout/sessions/next');
         await window.apiCall('/api/workout/sessions/logs/create', 'POST', {
             session_id: first.session.id, exercise_id: 1, exercise_name: 'Bench', source: 'schedule',
-            target_sets: 3, target_reps_min: 8, status: 'completed'
-        });
+            target_sets: 0, target_reps_min: 0
+        }); // an empty planned row goes with the old day
         await window.apiCall(`/api/workout/sessions/${first.session.id}/snooze`, 'POST', { minutes: 60 });
         fetchMock.mockClear();
 
@@ -274,6 +274,140 @@ describe('cloud shim contract — workout next-workout, rotation, session lifecy
         await window.apiCall(`/api/workout/sessions/${legsSlot.session.id}/start`, 'POST');
         await expect(window.apiCall(`/api/workout/sessions/${legsSlot.session.id}/set-variant`, 'POST', { variant_id: other.variants[0].id }))
             .rejects.toThrow(/active or completed/);
+    });
+
+    // bd med-k5eq: a not-started session can hold logs, and a day change used to
+    // delete them.
+    describe('a day change never deletes logged sets', () => {
+        const REASON = 'Day not changed: your next workout already has sets or notes.';
+        const TYPES = ['workoutsession', 'exerciselog', 'workoutrotation'];
+        const snapshot = async (records) => JSON.stringify(await Promise.all(TYPES.map((t) => records.listRaw(t))));
+        const op = (window, name, input) => window.CloudMCPDispatcher.handle('mcp_call', {
+            op: `workouts.sessions.${name}`, mode: 'write', intent: 'workout', ...input
+        });
+        const log = (window, sessionId, fields = {}) => window.apiCall('/api/workout/sessions/logs/create', 'POST', {
+            session_id: sessionId, exercise_id: 1, exercise_name: 'Bench', source: 'schedule',
+            target_sets: 0, target_reps_min: 0, ...fields
+        });
+        const swaps = {
+            'set-variant': (window, id, variants) => window.apiCall(`/api/workout/sessions/${id}/set-variant`, 'POST', { variant_id: variants[1].id }),
+            'the assistant\'s next_variant': (window, id) => op(window, 'next_variant', { path_params: { id } }),
+        };
+
+        for (const [name, swap] of Object.entries(swaps)) {
+            it.each([
+                ['done sets', { target_sets: 3, target_reps_min: 8, status: 'completed' }],
+                ['a note alone', { notes: 'left shoulder' }],
+                ['sets alone, no status', { sets: [{ weight_kg: 60, reps: 8 }] }],
+            ])(`${name} is refused over %s, and nothing changes`, async (_what, fields) => {
+                const { window, records } = env;
+                const { variants } = await makeRotatingGroup(window, ['Push', 'Pull', 'Legs']);
+                const { session } = await window.apiCallDirect('/api/workout/sessions/next');
+                await window.apiCall(`/api/workout/sessions/${session.id}/snooze`, 'POST', { minutes: 60 });
+                await log(window, session.id, fields);
+                const before = await snapshot(records);
+
+                await expect(swap(window, session.id, variants)).rejects.toThrow(REASON);
+
+                expect(await snapshot(records)).toBe(before);
+            });
+
+            it(`${name} takes an empty planned row along`, async () => {
+                const { window, records } = env;
+                const { variants } = await makeRotatingGroup(window, ['Push', 'Pull', 'Legs']);
+                const { session } = await window.apiCallDirect('/api/workout/sessions/next');
+                await log(window, session.id);
+
+                await swap(window, session.id, variants);
+
+                expect(await records.list('exerciselog')).toEqual([]);
+                expect((await window.apiCallDirect('/api/workout/sessions/next')).variant_id).toBe(variants[1].id);
+            });
+
+            it(`${name} keeps sets that land between the check and the delete`, async () => {
+                const { window, records } = env;
+                const { variants } = await makeRotatingGroup(window, ['Push', 'Pull', 'Legs']);
+                const { session } = await window.apiCallDirect('/api/workout/sessions/next');
+                await log(window, session.id);
+                const [row] = await records.list('exerciselog');
+                const plan = JSON.stringify([await records.list('workoutsession'), await records.list('workoutrotation')]);
+                // The empty row is filled in right before its delete, whichever way that is written.
+                for (const fn of ['del', 'putIfUnchanged']) {
+                    const real = records[fn].bind(records);
+                    records[fn] = async (type, ...args) => {
+                        if (type === 'exerciselog') await records.put(type, { ...row, sets_completed: 3, status: 'completed', clientTs: row.clientTs + 5 });
+                        return real(type, ...args);
+                    };
+                }
+
+                await expect(swap(window, session.id, variants)).rejects.toThrow(REASON);
+
+                expect(await records.list('exerciselog')).toEqual([expect.objectContaining({ recordId: row.recordId, sets_completed: 3 })]);
+                expect(JSON.stringify([await records.list('workoutsession'), await records.list('workoutrotation')])).toBe(plan);
+            });
+        }
+
+        describe('on the screen, after the assistant logged sets without Start', () => {
+            let ui;
+            let errors;
+            beforeEach(() => {
+                errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+                ui = loadCloudShimFrontendEnv({ withWorkout: true, wrapApiCallDirect: true });
+                installApiCache(ui.window);
+                ui.window.safeToast = vi.fn();
+                ui.window.startWorkoutSession = vi.fn();
+            });
+            afterEach(() => {
+                ui.cleanup();
+                errors.mockRestore();
+            });
+
+            async function loggedByAssistant() {
+                const { window, records } = ui;
+                const { variants } = await makeRotatingGroup(window, ['Push', 'Pull']);
+                const { session } = await window.apiCallDirect('/api/workout/sessions/next');
+                await op(window, 'logs.create', {
+                    body: { session_id: session.id, exercise_id: 1, exercise_name: 'Bench', target_sets: 3, target_reps_min: 8, status: 'completed' }
+                });
+                expect(await records.list('exerciselog')).toHaveLength(1);
+                return { variants, before: await snapshot(records) };
+            }
+
+            it('Other plan day keeps the sets, puts the card back and says why', async () => {
+                const { window, document, records } = ui;
+                const { before } = await loggedByAssistant();
+                await window.WorkoutNextCard.load();
+                const title = () => document.querySelector('#next-workout-card .wg-card__title').textContent;
+                expect(title()).toBe('Push');
+
+                document.querySelector('#next-workout-card [data-action="other-plan-day"]').click();
+                document.querySelectorAll('#workout-plan-day-sheet .wg-list > .wg-row')[1].click();
+
+                await vi.waitFor(() => expect(window.safeToast).toHaveBeenCalled());
+                expect(window.safeToast.mock.calls).toEqual([[REASON, 'error']]);
+                expect(title()).toBe('Push');
+                expect((await window.MedTrackerDB.ApiCache.get('workout_next')).variant_name).toBe('Push');
+                expect(await snapshot(records)).toBe(before);
+            });
+
+            it('Start this day keeps the sets, says why and starts nothing', async () => {
+                const { window, records } = ui;
+                await loggedByAssistant();
+                const { plans } = await window.apiCall('/api/workout/plans');
+                await window.MedTrackerDB.ApiCache.set('workout_plans', { plans });
+                const before = await snapshot(records);
+
+                const page = window.openWorkoutPlanDayPage(plans[0], plans[0].days[1]);
+                await vi.waitFor(() => expect(page.el.querySelector('[data-action="start-plan-day"]')).not.toBeNull());
+                page.el.querySelector('[data-action="start-plan-day"]').click();
+
+                await vi.waitFor(() => expect(window.safeToast).toHaveBeenCalled());
+                expect(window.safeToast.mock.calls).toEqual([[REASON, 'error']]);
+                expect(window.startWorkoutSession).not.toHaveBeenCalled();
+                expect((await window.MedTrackerDB.ApiCache.get('workout_plans')).plans[0].days.map((d) => d.is_next)).toEqual([true, false]);
+                expect(await snapshot(records)).toBe(before);
+            });
+        });
     });
 
     it('getNext carries the plan position, the day list and the first exercise names', async () => {
