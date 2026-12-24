@@ -108,13 +108,36 @@ export function createShellLog({ max = 5_000_000, maxAppend = 500_000 } = {}) {
 
 // Rule E1: every stored row, tombstones included and read raw, is in the log
 // with its stamp and body, and the log has nothing else.
-export async function expectLogEqualsStore(log) {
-    const stored = (await readAllLocalRecords()).map(overBridge);
+// A start may still write a derived row of its own (ledgercut), so while the
+// store says that a row waits, a difference is looked at again, for 5 s.
+export async function expectLogEqualsStore(log, tries = 250) {
+    const { rows, waiting } = await storeAtOnce();
     const byKey = (list) => Object.fromEntries(list.map((e) => [keyOf(e), e]));
-    expect(byKey(log.entries().map(({ body, ...e }) => ({ ...e, body: JSON.parse(body) }))), 'the log equals the store').toEqual(
-        byKey(stored.map((r) => ({ id: JSON.stringify(r.recordId), type: r.recordType, ts: r.clientTs, del: r.deleted === true, body: r }))),
-    );
+    try {
+        expect(byKey(log.entries().map(({ body, ...e }) => ({ ...e, body: JSON.parse(body) }))), 'the log equals the store').toEqual(
+            byKey(rows.map(overBridge).map((r) => ({ id: JSON.stringify(r.recordId), type: r.recordType, ts: r.clientTs, del: r.deleted === true, body: r }))),
+        );
+    } catch (err) {
+        if (waiting === 0 || tries === 0) throw err;
+        await new Promise((done) => { setTimeout(done, 20); });
+        await expectLogEqualsStore(log, tries - 1);
+    }
 }
+
+// The rows and how many of them wait, in one transaction: a row that does not
+// wait there is in the log already.
+const storeAtOnce = () => new Promise((resolve, reject) => {
+    const req = indexedDB.open('medtracker-cloud');
+    req.onerror = () => reject(req.error);
+    req.onsuccess = () => {
+        const db = req.result;
+        const tx = db.transaction(['records', 'device']);
+        const rows = tx.objectStore('records').getAll();
+        const waiting = tx.objectStore('device').count(IDBKeyRange.bound(['logWait'], ['logWait', []]));
+        tx.oncomplete = () => { db.close(); resolve({ rows: rows.result, waiting: waiting.result }); };
+        tx.onabort = () => { db.close(); reject(tx.error); };
+    };
+});
 
 // Runs a local-mode suite with the log switched on (rule E2): call it once, at
 // the top of the file or of its describe. After each test in which the app

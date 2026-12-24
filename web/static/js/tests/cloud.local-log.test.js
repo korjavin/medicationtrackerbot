@@ -12,7 +12,7 @@ import {
 } from 'vitest';
 import { loadFrontendEnv, createMockResponse } from './helpers/frontend-harness.js';
 import { createShellLog, expectLogEqualsStore as expectEqual } from './helpers/shell-log.js';
-import { localRecordsPort, mintLogGen, onLocalStoreGone, readAllLocalRecords, replaceAllRecords } from '../../../cloud/js/sync.js';
+import { localRecordsPort, mintLogGen, onLocalStoreGone, onLogWaiting, readAllLocalRecords, replaceAllRecords } from '../../../cloud/js/sync.js';
 import { cancelReminderRecompute } from '../../../cloud/js/reminders.js';
 import { materializationSettled } from '../../../cloud/js/apishim.js';
 import { LOG_ANSWER_MS } from '../../../cloud/js/local-log.js';
@@ -80,6 +80,8 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
         return s;
     }
     const logCalls = (op = 'log.') => shell.calls.filter((c) => c.op.startsWith(op));
+    // The page asked `op` by now, however slow the host; a fixed wait does not say so.
+    const asked = (op, times = 1) => vi.waitFor(() => expect(logCalls(op).length).toBeGreaterThanOrEqual(times), { timeout: 5000 });
 
     beforeEach(async () => {
         allowConsoleNoise();
@@ -244,6 +246,7 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             shell.on['log.append'] = () => { throw new Error('bridge'); };
             await put(80, 'w');
             await put(81, 'w');
+            await asked('log.append');
             await wait();
             expect(await waitingIds()).toEqual(['w']);
             shell.on = {};
@@ -269,11 +272,45 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             expect(sentIds().filter((id) => id === 'w')).toHaveLength(2);
         });
 
+        // A derived row is written by a start, often just as the sender finishes.
+        describe('a derived row (putIfAbsent, stamp 0) does not stay out of the log', () => {
+            const floored = (id) => port().putIfAbsent('weight', { recordId: id, clientTs: 0, deleted: false, weight: 70 });
+
+            it.each([['a first fill', true], ['a log that is complete', false]])('written right behind each of the sender\'s reads, also the one that finds nothing waiting: %s', async (_, fill) => {
+                if (!fill) await logged();
+                const written = [];
+                const { transaction } = globalThis.IDBDatabase.prototype;
+                vi.spyOn(globalThis.IDBDatabase.prototype, 'transaction').mockImplementation(function (names, mode, ...rest) {
+                    const tx = transaction.call(this, names, mode, ...rest);
+                    if (mode === 'readonly' && String(names) === 'records,device' && written.length < 8) written.push(floored(`derived-${written.length}`));
+                    return tx;
+                });
+                await boot();
+                await vi.waitFor(() => expect(written).toHaveLength(8), { timeout: 5000 });
+                await Promise.all(written);
+                await expectLogEqualsStore(); // not settled(): the check itself waits for a row on its way
+                for (let i = 0; i < 8; i += 1) expect(bodyOf(`derived-${i}`)).toMatchObject({ clientTs: 0, weight: 70 });
+            });
+
+            it('the page ends before it is told: the row waits, and the next start sends it', async () => {
+                await logged();
+                onLogWaiting(null);
+                await floored('derived');
+                expect(await waitingIds()).toEqual(['derived']);
+                expect(entry('derived')).toBeUndefined();
+                await logged();
+                expect(bodyOf('derived')).toMatchObject({ clientTs: 0, weight: 70 });
+                await expectLogEqualsStore();
+            });
+        });
+
         it('no answer in time counts as failed; the next save sends both', async () => {
             await logged();
             shortLimit();
             shell.on['log.append'] = never;
+            shell.calls.length = 0;
             await put(80);
+            await asked('log.append');
             await wait(100);
             expect(await waitingIds()).toEqual(['w-80']);
             shell.on = {};
@@ -443,6 +480,7 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             shell.log.active = null;
             shell.after['log.append'] = () => DEAD;
             await boot();
+            await asked('log.append');
             await wait();
             shell.after = {};
             shell.log.max = 5_000_000;
@@ -524,6 +562,7 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             shortLimit();
             shell.on['log.info'] = info;
             await boot();
+            await asked('log.info');
             await wait(100);
             shell.on = {};
             await put(80);
@@ -730,6 +769,7 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
         it('a handshake behind the app lock is made up for when the page is visible again', async () => {
             shell.on['log.info'] = () => { shell.locked = true; };
             await boot();
+            await asked('log.info');
             await wait();
             expect(shell.log.active).toBeNull();
             shell.on = {};
@@ -793,6 +833,7 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             let n = 0;
             shell.on['log.append'] = () => { n += 1; if (n > 2) throw new Error('bridge'); };
             await boot();
+            await asked('log.append', 3);
             await wait();
             expect(shell.log.entries().length).toBeGreaterThan(0);
             expect(shell.log.active.complete).toBe(false);
@@ -923,6 +964,7 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             shell.log.keeps = false;
             await boot();
             await put(81);
+            await asked('log.begin');
             await wait();
             expect(entry('only-in-the-log')).toBeTruthy();
             expect(shell.log.active.complete).toBe(true);
@@ -959,6 +1001,7 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             shortLimit();
             shell.on['log.begin'] = begin;
             await boot();
+            await asked('log.begin');
             await wait(100);
             expect((await logKeys()).logKeep).toBe(true);
             shell.on = {};
