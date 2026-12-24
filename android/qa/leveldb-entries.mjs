@@ -140,6 +140,30 @@ export function countFiles(files, confirmed, seed) {
   const f = folder(use, confirmed, store); const seedAbsent = seed.filter((id) => !f.ids.has(id));
   return { found: f.found, ids: f.ids, count: f.count, used: Object.keys(use), ends, absent: f.absent, seedAbsent, uncommitted: f.uncommitted, gate: f.unread.length ? `unknown: ${f.unread.join(', ')}` : f.absent.length || seedAbsent.length ? 'FAILED: a confirmed save or a starting record is not in the files' : 'passed' };
 }
+const le = (x) => { const o = []; do { o.push((x % 128) | (x > 127 ? 128 : 0)); x = Math.floor(x / 128); } while (x); return Buffer.from(o); };
+/** A table with these entries, not packed: the opposite of `table`. */
+function writeTable(ops) {
+  const out = []; let at = 0;
+  const add = (list) => { const d = Buffer.concat([...list.flatMap(([k, v]) => [Buffer.from([0]), le(k.length), le(v.length), k, v]), Buffer.from([0, 0, 0, 0, 1, 0, 0, 0]), Buffer.alloc(5)]); const n = d.length - 5; d.writeUInt32LE(mask(crc32c(d, 0, n + 1)), n + 1); out.push(d); const h = Buffer.concat([le(at), le(n)]); at += d.length; return h; };
+  const all = ops.map((o) => { const t = Buffer.alloc(8); t.writeBigUInt64LE((BigInt(o.seq) << 8n) | (o.put ? 1n : 0n)); return [Buffer.concat([o.k, t]), o.v]; });
+  const index = []; for (let i = 0; i < all.length; i += 20) { const x = all.slice(i, i + 20); index.push([x.at(-1)[0], add(x)]); }
+  const meta = add([]); const end = Buffer.concat([meta, add(index), Buffer.alloc(40)]).subarray(0, 40); const magic = Buffer.alloc(8); magic.writeBigUInt64LE(0xdb4775248b80fb57n); return Buffer.concat([...out, end, magic]);
+}
+/** The same, for a save that stands in a table (WebView 161 moves the log into one at every start): the table without it, and its new length in the MANIFEST. */
+export function takenOutOfTable(files, n) {
+  const use = living(files); const out = { ...files }; const ids = new Set();
+  for (const [f, b] of Object.entries(use)) if (/\.ldb$/.test(f)) for (const o of table(b)) { const x = part(o.k); if (o.put && x && !x.exists && marker(o.v) === n) ids.add(x.id); }
+  if (ids.size !== 1) throw new Error(`save ${n} is in ${ids.size} records of the tables`);
+  const its = (o) => ids.has(part(o.k)?.id); const name = files.CURRENT.toString().trim(); let m = files[name].subarray(0, parseLog(files[name]).good);
+  for (const [f, b] of Object.entries(use)) {
+    if (/\.log$/.test(f)) { if (entries(b).flatMap(raw).some(its)) throw new Error(`save ${n} is in a log too`); continue; }
+    const all = table(b); const kept = all.filter((o) => !its(o)); if (kept.length === all.length) continue;
+    out[f] = writeTable(kept); const no = le(parseInt(f, 10));
+    // ponytail: level 0 and empty key ranges, enough for `living`, which goes by the number; the engine would want the real ones
+    m = Buffer.concat([m, ...split(m.length, Buffer.concat([Buffer.from([6, 0]), no, Buffer.from([7, 0]), no, le(out[f].length), Buffer.from([0, 0])]))]);
+  }
+  out[name] = m; return out;
+}
 /** The same files with one save taken out of its log, everything else whole: the count must turn red for exactly that one. */
 export function takenOut(files, n) {
   const out = { ...files }; let gone = 0;
@@ -154,11 +178,11 @@ export function takenOut(files, n) {
 /** What a try counts as when the app is empty: the names of the set-aside folders, what is in none of them, what could not be read. */
 export const gate = (names, absent, seedAbsent, unread) => (!names.length ? 'FAILED: nothing set aside' : !absent.length && !seedAbsent.length ? 'set aside' : unread.length ? 'unknown' : 'FAILED: a confirmed save is nowhere');
 /** This log with a refused write behind it, as a full phone leaves one: half an entry up to a multiple of 4,096, then the engine's clean-up. */
-export function refusedShape(b) {
-  const of = (x) => b.subarray(x.from + 7, x.end); const one = batches(b).filter((x) => b[x.from + 6] === 1);
+export function refusedShape(b, like = b) { // `like`: the log a save and a clean-up are taken from; a new engine starts each run with an empty one
+  const of = (x) => like.subarray(x.from + 7, x.end); const one = batches(like).filter((x) => like[x.from + 6] === 1);
   const clean = one.findLast((x) => x.ops.length && x.ops.every((o) => !o.put && o.k.subarray(0, 5).equals(Buffer.from([0, 0, 0, 0, 50])))); const save = one.findLast((x) => x.end - x.from > 300 && x.ops.some((o) => o.put));
   if (!clean || !save || parseLog(b).tail !== 'clean' || parseLog(b).bad) throw new Error('not counted: no clean log with a save and a clean-up');
-  const last = batches(b).at(-1); let seq = last.ops.at(-1) ? BigInt(last.ops.at(-1).seq) + 1n : 0n; let out = b;
+  const last = batches(b).at(-1); let seq = last?.ops.at(-1) ? BigInt(last.ops.at(-1).seq) + 1n : 0n; let out = b;
   const fresh = () => { const p = Buffer.from(of(clean)); p.writeBigUInt64LE(seq); seq += BigInt(clean.ops.length); return p; };
   const append = (p) => { out = Buffer.concat([out, ...split(out.length, p)]); };
   // Whole clean-ups until half of a save ends at such a multiple, inside one block.

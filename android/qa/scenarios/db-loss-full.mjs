@@ -7,7 +7,7 @@
 import { makeLab } from '../db-loss-lib.mjs';
 import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
-import { batches, countFiles, folder, gate, living, refusedShape, takenOut } from '../leveldb-entries.mjs';
+import { batches, countFiles, folder, gate, living, refusedShape, takenOut, takenOutOfTable } from '../leveldb-entries.mjs';
 import { join } from 'node:path';
 import { decide, parseLog } from '../leveldb-log.mjs';
 export const retry = false;
@@ -258,6 +258,19 @@ export async function run(ctx, part, product = false) {
     return { asked, late, extra };
   };
 
+  // WebView 161 (a Chromium snapshot, run.sh): from 160.0.8195.60 on the shell leaves an unfinished end to the engine.
+  const version = /\((?:[\w.]+), ([\d.]+)\)/.exec(await shell('dumpsys webviewupdate | grep -i "current webview package"'))?.[1] || 'unknown'; r.webview = version;
+  if (process.env.QA_WEBVIEW_VERSION && version !== process.env.QA_WEBVIEW_VERSION) throw new Error(`WebView is ${version}`);
+  const leavesEnds = Number(version.split('.')[0]) > 160;
+  /** A try counts only on LevelDB: a snapshot's own trials would put a new store into SQLite. */
+  const engine = async (needed) => {
+    const dir = `/data/data/${pkg}/app_webview/Default/IndexedDB`; const there = await shell(`ls ${dir}; true`); const sqlite = await shell(`grep -rl 'SQLite format 3' ${dir} 2>/dev/null; true`);
+    if (sqlite || (needed && !/\.indexeddb\.leveldb/.test(there))) throw new Error(`not counted: not LevelDB: ${there} ${sqlite}`);
+    return 'leveldb';
+  };
+  const like = () => { execFileSync('tar', ['xzf', 'android/qa/kept/lost-58.tgz', '-C', ctx.out]); const d = join(ctx.out, 'lost-58'); const f = readdirSync(d).find((x) => /\.log$/.test(x)); const b = readFileSync(join(d, f)); rmSync(d, { recursive: true }); return b.subarray(0, parseLog(b).good); };
+  const shaped = (old) => { try { return refusedShape(old); } catch { return refusedShape(old, like()); } };
+
   let base;
   await ctx.step('store', async () => {
     await empty();
@@ -319,7 +332,7 @@ export async function run(ctx, part, product = false) {
   // The three databases lost in 51568914238, as the old process left them: repaired, and the phone stays full. Two starts
   // without room, then room and the count: every confirmed save, the starting records, and not the refused save.
   if (part === 'kept') {
-    const KEPT_DB = { 26: { saves: 5626, refused: 2055726 }, 28: { saves: 512, refused: 2200612 }, 58: { saves: 7681, refused: 4457781 } }; // one save by hand is in each
+    const KEPT_DB = { 26: { saves: 5626, refused: 2055726 }, 28: { saves: 512, refused: 2200612 }, 58: { saves: 7681, refused: 4457781 }, '58x': { saves: 7611, refused: 4457711 } }; // one save by hand is in each
     const flags = async (low) => { const was = (await shell('cat /data/local/tmp/webview-command-line')).trim().replace(' --enable-low-end-device-mode', ''); await shell(`echo '${was}${low ? ' --enable-low-end-device-mode' : ''}' > /data/local/tmp/webview-command-line`); };
     for (let i = 0; i < 3; i++) for (const [name, level] of [['0 KB', 0], ['3584 KB', 3584], ...(i ? [] : [['room', null], ['low RAM 0 KB', 0]])]) for (const [k, want] of Object.entries(KEPT_DB)) {
       const key = `lost-${k} | ${name}`; const slot = `${k}-${name.replace(/ /g, '')}-${i}`; const s = (r.sum[key] ||= { tries: 0, allThere: 0, openedOnlyWithRoom: 0, setAside: 0, wrong: 0, words: {} }); const row = { kept: k, name, i, starts: [] };
@@ -552,16 +565,19 @@ export async function run(ctx, part, product = false) {
       // What a write of the app still gets, in KB, just after the stop: written until refused, then removed.
       row.writableAfter = await (async () => { const p = `/data/data/${pkg}/dbl-probe`; await lab.as(`dd if=/dev/zero of=${p} bs=4096 2>&1; sync; true`); const kb = (await lab.size(p)) / 1024; await shell(`rm -f ${p}; sync`); return kb; })();
       row.freeAfter = await free();
+      row.engine = await engine(true);
       // In place, so it needs no room, and only in a clean-up entry of the engine: no confirmed save is touched by the test.
       if (part === 'aside' && !s.forced) { // until one such try has been counted
         const x = batches(await lab.topLog(app)).findLast((y) => y.ops.every((o) => !o.put));
-        if (!x) throw new Error('not counted: no clean-up entry to damage');
-        const { log: l } = await lab.inspect(app); await lab.flip(`${lab.subjects.app.dir}/${l.name}`, x.end - 10);
-        row.forced = { log: l.name, at: x.end - 10, reads: (await look()).log };
+        const { log: l } = await lab.inspect(app); let at = x?.end - 10;
+        if (x) await lab.flip(`${lab.subjects.app.dir}/${l.name}`, at); else {
+          const now = shaped(await lab.topLog(app)); at = now.length - 10; now[at] ^= 0xff; await lab.putFile(app, l.name, now); // no clean-up in a new engine's fresh log
+        }
+        row.forced = { log: l.name, at, reads: (await look()).log };
         if (row.forced.reads !== 'damaged') throw new Error(`not counted: the hand damage does not read as damaged: ${JSON.stringify(row.forced)}`);
       }
       if (part === 'repair' && !s.forced && !/none refused/.test(row.burst?.end || '')) {
-        const { log: l } = await lab.inspect(app); const old = await lab.topLog(app); const now = refusedShape(old); const d = decide(now);
+        const { log: l } = await lab.inspect(app); const old = await lab.topLog(app); const now = shaped(old); const d = decide(now);
         if (d.kind !== 'repaired' || d.keep < old.length) throw new Error(`not counted: the shape is not the one that is repaired: ${JSON.stringify(d)}`);
         await lab.putFile(app, l.name, now);
         if (!(await lab.topLog(app)).equals(now)) throw new Error('not counted: the shape did not reach the phone whole');
@@ -591,8 +607,8 @@ export async function run(ctx, part, product = false) {
       if (part === 'nopage' && end.ns) { // the same try counted twice: which saves does only one of the two know?
         const x = await fromFiles(join(ctx.out, 'files', `${level}-${i}`), done); const inApp = new Set(end.ns);
         row.compared = { confirmed: done.length, app: inApp.size, files: x.found.size, onlyApp: [...inApp].filter((k) => !x.found.has(k)), onlyFiles: [...x.found.keys()].filter((k) => !inApp.has(k)), recordsOnlyApp: end.ids.filter((id) => !x.ids.has(id)), ...short(x) }; delete end.ids;
-        const logs = folder(Object.fromEntries(Object.entries(living(x.files)).filter(([f]) => /\.log$/.test(f)))).found; const one = done.findLast((k) => logs.has(k));
-        if (one === undefined) row.takenOut = { gate: 'not done: no confirmed save in a log' }; else { const y = countFiles(takenOut(x.files, one), done, base); row.takenOut = { one, gate: y.gate, absent: y.absent, seedAbsent: y.seedAbsent, others: [...x.found.keys()].filter((k) => k !== one && !y.found.has(k)).length, records: [...x.ids].filter((id) => !y.ids.has(id)).length }; }
+        const logs = folder(Object.fromEntries(Object.entries(living(x.files)).filter(([f]) => /\.log$/.test(f)))).found; const inLog = done.findLast((k) => logs.has(k)); const one = inLog ?? done.find((k) => x.found.get(k) === 'table');
+        if (one === undefined) row.takenOut = { gate: 'not done: no confirmed save in the files' }; else { const y = countFiles((inLog === undefined ? takenOutOfTable : takenOut)(x.files, one), done, base); row.takenOut = { one, from: inLog === undefined ? 'table' : 'log', gate: y.gate, absent: y.absent, seedAbsent: y.seedAbsent, others: [...x.found.keys()].filter((k) => k !== one && !y.found.has(k)).length, records: [...x.ids].filter((id) => !y.ids.has(id)).length }; }
         const v = row.compared; const same = v.gate === 'passed' && v.confirmed > 0 && !v.onlyApp.length && !v.onlyFiles.length && !v.recordsOnlyApp.length; const red = /^FAILED/.test(row.takenOut.gate) && row.takenOut.others === 0 && row.takenOut.records === 1 && row.takenOut.absent.length === 1 && row.takenOut.absent[0] === one && !row.takenOut.seedAbsent.length;
         log('COUNTED TWICE', level, i, JSON.stringify({ same, red, compared: v, takenOut: row.takenOut }));
         if (same && red) row.proved = true; else if (!same || one !== undefined) { row.aside = { gate: 'FAILED: the count from the files is not the count of the app' }; lab.record(row); r.void = row.aside.gate; throw Object.assign(new Error(`${r.void}: ${JSON.stringify(row.takenOut)}`), { stopAll: true }); }
@@ -656,6 +672,11 @@ export async function run(ctx, part, product = false) {
       if (part === 'catch' && (i < 2 || row.lost || row.burst?.disk.log === 'damaged')) { // the bytes themselves
         const dest = join(ctx.out, 'damaged', `${row.lost ? 'lost' : row.burst.disk.log}-${i}`); mkdirSync(dest, { recursive: true });
         for (const f of (await shell(`ls ${KEPT}`)).trim().split(/\s+/)) writeFileSync(join(dest, f), lab.bytes(`${KEPT}/${f}`));
+      }
+      await engine(false);
+      if (leavesEnds) { // by design no plain cut there; repairing and setting aside do run
+        const said = row.cutsByProcess?.flatMap((x) => x.lines) || []; const ends = said.filter((l) => /log cut unfinished\b/.test(l)).length; if (ends) s.endsLeftToTheEngine = (s.endsLeftToTheEngine || 0) + ends;
+        if (said.some((l) => /(log|manifest) cut cut\b/.test(l))) s.cutAgainstTheRule = (s.cutAgainstTheRule || 0) + 1;
       }
       if (gated) { // Miles's gate for the long rows
         // By the folder and the count, not by the screen: after a set-aside the app is empty and could look new.
@@ -755,6 +776,7 @@ export async function run(ctx, part, product = false) {
   if (part === 'nopage' && !(Object.values(r.sum).length === levels.length && Object.values(r.sum).every((s) => s.compared && s.blocked))) throw new Error('NOT COMPLETE: at some level no try was counted twice, or none was blocked');
   const worse = Object.values(r.sum).flatMap((s) => (s.broken || []).filter((x) => /^FAILED|^unknown|^not read/.test(x.aside || '')));
   if (worse.length) throw new Error(`FOR MILES: a broken try with a loss or with saves not found: ${JSON.stringify(worse)}`);
+  if (Object.values(r.sum).some((s) => s.cutAgainstTheRule)) throw new Error('an unfinished end was cut although this WebView drops it itself');
   if (gated) { // a failed try is in `errors` and in the log, and a spare one stood in for it: only the count decides
     const short = levels.flatMap((l) => cases.map((c) => [l, r.sum[`${l} KB | ${c}`]?.tries || 0]).filter(([, x]) => x < wanted(l)));
     if (short.length) throw new Error(`NOT COMPLETE: ${short.map(([l, x]) => `${l} KB has ${x} of ${wanted(l)} tries`).join(', ')}; ${r.errors} failed`);

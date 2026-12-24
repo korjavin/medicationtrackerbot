@@ -23,7 +23,9 @@ if [ -n "${QA_CA:-}" ]; then
   adb shell mkdir -p /data/misc/user/0/cacerts-added
   adb push "$QA_CA" "/data/misc/user/0/cacerts-added/$hash.0"
   adb shell "chown system:system /data/misc/user/0/cacerts-added/$hash.0 && chmod 644 /data/misc/user/0/cacerts-added/$hash.0 && restorecon -R /data/misc/user/0/cacerts-added"
-  adb shell "echo '_ --host-resolver-rules=\"MAP *.${CLOUD_BASE_DOMAIN:-qa.test} 10.0.2.2\"' > /data/local/tmp/webview-command-line"
+  # A Chromium snapshot build turns on trials from its source tree, among them SQLite instead of LevelDB for a new IndexedDB: off, as in the release build.
+  flags=''; [ -n "${QA_WEBVIEW_APK:-}" ] && flags='--disable-field-trial-config --enable-features=LevelDbDisableReuseLogs --disable-features=IdbSqliteOnDiskRollout,IdbSqliteBackingStore '
+  adb shell "echo '_ $flags--host-resolver-rules=\"MAP *.${CLOUD_BASE_DOMAIN:-qa.test} 10.0.2.2\"' > /data/local/tmp/webview-command-line"
   adb shell cat /data/local/tmp/webview-command-line
 fi
 
