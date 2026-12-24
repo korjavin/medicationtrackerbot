@@ -1154,7 +1154,9 @@ class MainActivity : Activity() {
             }.fold({ answer(true) }, { answer(null, "no settings screen") })
             // Settings → App lock (local-policy.js mountLocalLockRow); available: the phone has a screen lock.
             "lock.status" -> answer(JSONObject().put("on", lock.on).put("available", deviceSecure()))
-            "lock.set" -> setLock(msg.optJSONObject("args")?.optBoolean("on") == true) { answer(it == null) }
+            "lock.set" -> setLock(msg.optJSONObject("args")?.optBoolean("on") == true) {
+                if (it == LocalLock.NOT_STORED) answer(null, it) else answer(it == null)
+            }
             "diag.append" -> diag("page " + (msg.optJSONObject("args")?.optString("entry") ?: ""))
             // The same text Copy diagnostics puts on the clipboard (redacted header + log): the Send feedback attachment.
             "diag.read" -> answer(diagnosticsText())
@@ -1431,23 +1433,31 @@ class MainActivity : Activity() {
 
     /**
      * Settings → App lock (lock.set): turning the lock on, or off while it
-     * is on, applies only after the phone confirmed its owner. null, or why not.
+     * is on, applies only after the phone confirmed its owner and it is stored. null, or why not.
      */
     private fun setLock(on: Boolean, done: (String?) -> Unit) {
         if (!on && !lock.on) return done(null)
         if (on && !deviceSecure()) return done("Set a screen lock in Android Settings first, or switch the lock off.")
         val asked = lock.attempt
         deviceCheck(if (on) "Turn on the lock for Med Tracker" else "Turn off the lock for Med Tracker") { ok, _, at ->
-            if (!ok || !lock.confirmed(on, asked, at)) {
+            if (!ok || asked != lock.attempt) {
                 done(
                     if (lock.on) "The lock is on from before, and changing it or opening Med Tracker needs your fingerprint, face or screen lock. Try again."
                     else "The lock was not turned on. Try again, or switch it off to continue without it."
                 )
                 return@deviceCheck
             }
-            prefs.edit().putBoolean(LocalLock.KEY, on).apply()
+            // Stored first (bd med-frxn): a lock that shows on must be on after the next start. A failed
+            // commit has changed the value in memory already, and a later write would store it: put it back.
+            if (!prefs.edit().putBoolean(LocalLock.KEY, on).commit()) {
+                prefs.edit().putBoolean(LocalLock.KEY, lock.on).apply()
+                diag("shell lock not stored")
+                return@deviceCheck done(LocalLock.NOT_STORED)
+            }
+            lock.confirmed(on, asked, at)
             applyLock()
             done(null)
+            promptIfDue() // a yes from before the return, handled after it
         }
     }
 

@@ -1,0 +1,132 @@
+// The app lock's switch is on or off only once it is stored (bd med-frxn). The preferences directory made
+// read-only stands for a full phone: every write fails. After a refusal the page's message, the switch, a return
+// from Home, a new activity in the same process (each start believes the stored value) and a restart must agree.
+import { CREDENTIAL_FIELD } from './local-lock.mjs';
+
+export const retry = false;
+const PIN = '1234';
+
+export default async function lockStore(ctx) {
+  const { shell, pkg, device, sleep } = ctx;
+  const main = `${pkg}/com.example.medtracker.MainActivity`;
+  const prefs = `/data/data/${pkg}/shared_prefs`;
+  const r = (ctx.results.lockStore = { api: await shell('getprop ro.build.version.sdk'), tries: [] });
+  const has = (sel, timeout) => device.wait(sel, { timeout }).then(() => true, () => false);
+  const calm = async () => { if (await has({ text: /.*isn['’]t responding.*/ }, 500)) await device.tap({ text: 'Wait' }).catch(() => {}); };
+  const type = async () => { await device.fill(CREDENTIAL_FIELD, PIN); await shell('input keyevent KEYCODE_ENTER'); };
+  let page;
+  const status = () => page.evaluate(() => window.LocalNotifications.__native.call('lock.status'));
+  const attach = async () => {
+    page = await ctx.attachPage();
+    await ctx.waitLocalReady(page);
+    await page.evaluate(() => document.querySelector('[data-nav-to="settings"]').click());
+    await page.locator('#settings-local-lock-toggle').waitFor({ state: 'attached', timeout: 20_000 });
+  };
+  const shown = () => page.evaluate(() => document.querySelector('#settings-local-lock-toggle').checked);
+
+  /** Starts the app: whether it asked; unlocked after. */
+  const start = async (flags = '') => {
+    await shell(`am start -W ${flags} -n ${main}`);
+    await sleep(3000);
+    await calm();
+    const asked = await has(CREDENTIAL_FIELD, 6000);
+    if (asked) { await type(); await sleep(3000); }
+    return asked;
+  };
+  /** Ends the process and starts the app; `op`: through the shell's own app.restart (bd med-4kmt.19) where the build has it. */
+  const restart = async (op = false) => {
+    const pid = await shell(`pidof ${pkg}`);
+    if (op && await page.evaluate(() => window.LocalNotifications.__native.call('shell.ops').then((o) => JSON.stringify(o).includes('app.restart'), () => false))) {
+      r.appRestart = (r.appRestart || 0) + 1;
+      await page.evaluate(() => { window.LocalNotifications.__native.call('app.restart', {}).catch(() => {}); });
+      for (let i = 0; i < 40 && (await shell(`pidof ${pkg} || true`)).split(' ').includes(pid); i++) await sleep(250);
+      if ((await shell(`pidof ${pkg} || true`)).split(' ').includes(pid)) throw new Error('app.restart did not end the process');
+    } else await shell(`kill -9 ${pid}`);
+    await sleep(1500);
+    const asked = await start();
+    await attach();
+    return asked;
+  };
+
+  /** lock.set through the real prompt; `broken`: no write succeeds. Settings' own click, or the bridge for its exact answer. */
+  const set = async (on, { broken = false, click = false } = {}) => {
+    if (broken) await shell(`chmod 500 ${prefs}`);
+    try {
+      await page.evaluate(({ on, click }) => {
+        const native = window.LocalNotifications.__native;
+        window.__qaLockSet = undefined;
+        if (click) document.querySelector('#settings-local-lock-toggle').click();
+        else native.call('lock.set', { on }).then((v) => { window.__qaLockSet = `${v}`; }, (e) => { window.__qaLockSet = `error ${e?.message || e}`; });
+      }, { on, click });
+      await ctx.waitFor(CREDENTIAL_FIELD, 20_000);
+      await sleep(1000);
+      await type();
+      if (click) { await page.waitForFunction(() => !document.querySelector('#settings-local-lock-toggle').disabled, null, { timeout: 20_000 }); return 'clicked'; }
+      await page.waitForFunction(() => window.__qaLockSet !== undefined, null, { timeout: 20_000, polling: 50 });
+      return page.evaluate(() => window.__qaLockSet);
+    } finally { if (broken) r.onDisk = await shell(`grep -c 'wgLocalLock" value="true' ${prefs}/shell.xml || true`); }
+  };
+  const check = async (name, want, run) => {
+    const row = { name, want };
+    r.tries.push(row);
+    try { Object.assign(row, await run()); } catch (e) { row.error = String(e.message).split('\n')[0]; } finally { await shell(`chmod 771 ${prefs}`); }
+    row.ok = !row.error && Object.entries(want).every(([k, v]) => row[k] === v);
+    ctx.log('STORE', JSON.stringify(row));
+  };
+
+  await shell('settings put global hide_error_dialogs 1');
+  await shell(`pm clear ${pkg}`);
+  await shell(`pm grant ${pkg} android.permission.POST_NOTIFICATIONS`);
+  await calm();
+  await shell(`locksettings set-pin ${PIN}`);
+  try {
+    page = await ctx.launchLocal('today');
+    await page.goto(`${ctx.LOCAL_ORIGIN}/`, { waitUntil: 'load' });
+    await attach();
+    await ctx.step('the switch and the lock agree, before and after a restart', async () => {
+      for (const on of [true, false]) {
+        const before = !on;
+        for (const click of [false, true]) {
+          await check(`turn ${on ? 'on' : 'off'}, write fails, ${click ? 'the switch' : 'the bridge'}`, {
+            answer: click ? 'clicked' : 'error not stored', on: before, shown: before, askedAfterHome: before, onAfterHome: before, askedAfterRestart: before, onAfterRestart: before,
+            ...(click && { shownAfterHome: before, askedNewActivity: before, text: `The app lock couldn't be turned ${on ? 'on' : 'off'}. Your phone may be full. Free some space, then try again.` }),
+          }, async () => {
+            const answer = await set(on, { broken: true, click });
+            const row = { answer, on: (await status()).on, shown: click ? await shown() : before };
+            if (click) {
+              const dialog = page.locator('.mt-confirm-modal');
+              row.text = await dialog.locator('.mt-confirm-modal__message').innerText({ timeout: 5000 }).then((t) => t.trim(), () => 'no message');
+              await ctx.shot(`turn-${on ? 'on' : 'off'}-refused`);
+              if (row.text !== 'no message') await dialog.locator('button').click();
+            }
+            await shell('input keyevent KEYCODE_HOME');
+            await sleep(3000);
+            row.askedAfterHome = await start();
+            await sleep(1500);
+            row.onAfterHome = (await status()).on;
+            if (click) row.shownAfterHome = await shown();
+            // The bridge's try restarts from the page, the switch's from a new activity: its page can't be attached.
+            if (click) row.askedNewActivity = await start('--activity-clear-task');
+            row.askedAfterRestart = await restart(!click);
+            row.onAfterRestart = (await status()).on;
+            return row;
+          });
+          // An unfixed build may be on the wrong side now: back to where the next try starts.
+          if ((await status()).on !== before) await set(before);
+        }
+        await check(`turn ${on ? 'on' : 'off'}, killed right after`, { answer: 'true', askedAfterRestart: on, onAfterRestart: on }, async () => {
+          const answer = await set(on);
+          const row = { answer, askedAfterRestart: await restart() };
+          row.onAfterRestart = (await status()).on;
+          return row;
+        });
+        if ((await status()).on !== on) await set(on);
+      }
+    });
+    const wrong = r.tries.filter((t) => !t.ok).length;
+    if (wrong) throw new Error(`${wrong} of ${r.tries.length} tries wrong, see results.lockStore.tries`);
+  } finally {
+    await shell(`chmod 771 ${prefs}`);
+    await shell(`locksettings clear --old ${PIN}`);
+  }
+}
