@@ -38,7 +38,7 @@ export default async function lockStore(ctx) {
     const pid = await shell(`pidof ${pkg}`);
     if (op && await page.evaluate(() => window.LocalNotifications.__native.call('shell.ops').then((o) => JSON.stringify(o).includes('app.restart'), () => false))) {
       r.appRestart = (r.appRestart || 0) + 1;
-      await page.evaluate(() => { window.LocalNotifications.__native.call('app.restart', {}).catch(() => {}); });
+      await page.evaluate(() => { window.LocalNotifications.__native.call('app.restart', {}).catch(() => {}); }).catch(() => {}); // the page may be gone before this returns
       for (let i = 0; i < 40 && (await shell(`pidof ${pkg} || true`)).split(' ').includes(pid); i++) await sleep(250);
       if ((await shell(`pidof ${pkg} || true`)).split(' ').includes(pid)) throw new Error('app.restart did not end the process');
     } else await shell(`kill -9 ${pid}`);
