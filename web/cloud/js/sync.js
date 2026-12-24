@@ -177,6 +177,7 @@ const SYNC_GEN_KEY = 'syncGen';
 // Fresh per import replace (no epoch), written with its records: a snapshot
 // clears importRejected only if it read the store under the current one.
 const IMPORT_GEN_KEY = 'importGen';
+export const readImportGen = () => withStore('sync_meta', 'readonly', (store) => reqToPromise(store.get(IMPORT_GEN_KEY)));
 // bd med-yrq1 — the forceSnapshotPending marker's import identity is importGen
 // too: a cloud import's replace (armImport) re-arms the marker in the tx that
 // writes its importGen (a flight that cleared it between mark and replace

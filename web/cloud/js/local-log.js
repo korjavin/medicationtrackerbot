@@ -133,6 +133,15 @@ async function begin(call, info, { win, own, keep, next }) {
   if (keep) await clearLogKeep(); // only now that the old log is safe
 }
 
+// One page of the app at a time from log.info to the answer to log.begin: a
+// begin that comes late would put its empty log over the one another page began
+// and filled since. The lock goes with its page. One that stands still in there
+// holds the others up: after `ms` they give up, and their next save asks again.
+const alone = (win, ms, fn) => {
+  const locks = win.navigator?.locks;
+  return locks ? locks.request('wg-app-log-begin', { signal: AbortSignal.timeout(ms) }, fn) : fn();
+};
+
 // Right after a replace of the whole store, in the page that did it: a begin
 // left to the next start may never go through, and the log would stay the one
 // from before. The next start fills it. Rejects when it did not work.
@@ -142,10 +151,12 @@ export async function beginLogAfterReplace(native, win) {
     if (!reply) throw new Error('no answer');
     return reply.value;
   };
-  const info = await call('log.info');
-  if (typeof info?.damaged !== 'boolean') throw new Error('odd answer');
-  const { gen: own, keep } = await readLogGen();
-  await begin(call, info, { win, own, keep, next: await mintLogGen() });
+  await alone(win, STATE_ANSWER_MS, async () => {
+    const info = await call('log.info');
+    if (typeof info?.damaged !== 'boolean') throw new Error('odd answer');
+    const { gen: own, keep } = await readLogGen();
+    await begin(call, info, { win, own, keep, next: await mintLogGen() });
+  });
 }
 
 // Resolves once it is known whether the store is a lost one whose records the
@@ -227,6 +238,9 @@ export function startLog({ win }) {
       over = true;
       return false;
     }
+    return alone(win, LOG_INFO_ANSWER_MS, () => agree(healed));
+  };
+  const agree = async (healed) => {
     let info;
     try {
       info = await call('log.info');
@@ -354,7 +368,10 @@ export function startLog({ win }) {
       try {
         await round();
       } catch (e) {
-        if (e === STOPPED) break;
+        if (e === STOPPED) {
+          if (mayLog()) continue; // an erase failed meanwhile, and its sendWaiting came while we still ran
+          break;
+        }
         const kind = KINDS.has(e?.message) ? e.message : 'failed';
         if (FINAL.has(kind)) over = true;
         if (kind === 'locked') locked = true;

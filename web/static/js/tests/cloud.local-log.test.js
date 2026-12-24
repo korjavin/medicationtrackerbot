@@ -15,7 +15,7 @@ import { createShellLog, expectLogEqualsStore as expectEqual } from './helpers/s
 import { localRecordsPort, mintLogGen, onLocalStoreGone, onLogWaiting, readAllLocalRecords, replaceAllRecords } from '../../../cloud/js/sync.js';
 import { cancelReminderRecompute } from '../../../cloud/js/reminders.js';
 import { materializationSettled } from '../../../cloud/js/apishim.js';
-import { LOG_ANSWER_MS, LOG_INFO_ANSWER_MS } from '../../../cloud/js/local-log.js';
+import { LOG_ANSWER_MS, LOG_INFO_ANSWER_MS, beginLogAfterReplace, startLog } from '../../../cloud/js/local-log.js';
 import { STATE_ANSWER_MS } from '../../../cloud/js/local-state.js';
 import { allowConsoleNoise } from './helpers/setup.js';
 
@@ -90,6 +90,7 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
         vi.stubGlobal('fetch', vi.fn(async () => createMockResponse({ status: 503, json: {} })));
         shell = newShell();
         localStorageKept = null;
+        hasLocks = true;
     });
 
     afterEach(async () => {
@@ -106,7 +107,22 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
         if (env && localStorageKept) localStorageKept = { ...env.window.localStorage };
         env?.cleanup();
         env = null;
+        locks = newLocks(); // a dead page holds none
     }
+    // Web Locks, shared by the pages of the app; jsdom has none.
+    const newLocks = () => {
+        let last = Promise.resolve();
+        return {
+            request: (_, { signal }, fn) => {
+                const waited = new Promise((resolve, reject) => { last.then(resolve); signal.addEventListener('abort', () => reject(signal.reason)); });
+                const run = waited.then(fn);
+                last = Promise.all([last, run.catch(() => {})]);
+                return run;
+            },
+        };
+    };
+    let locks = newLocks();
+    let hasLocks = true;
     // Set to {}: local storage outlives the pages of this test, as on a phone.
     let localStorageKept = null;
 
@@ -116,7 +132,7 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
     // One app open; resolves once it is ready, or held by the start check.
     // quiet: the page sets no reminders. Patience: an overloaded core has stopped
     // the whole test process for 2 s at a time.
-    async function boot({ patience = 5000, quiet = false } = {}) {
+    async function boot({ patience = 5000, quiet = false, health } = {}) {
         closePage();
         shell.calls.length = 0;
         const { schedule, permission, reload } = pageMocks();
@@ -124,6 +140,8 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
         const { window } = env;
         for (const [key, value] of Object.entries(localStorageKept ?? {})) window.localStorage.setItem(key, value);
         window.fetch = globalThis.fetch;
+        window.Health = health;
+        Object.defineProperty(window.navigator, 'locks', { value: hasLocks ? locks : undefined });
         lines = [];
         const written = lines;
         window.wgNative = { // the diagnostic log (passkey-diag.js)
@@ -717,6 +735,42 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             await wait(150);
             expect(shell.log.active.complete).toBe(false);
             shell.on = {};
+            await logged();
+            await expectLogEqualsStore();
+        });
+
+        it.each([
+            ['at its start', (holds) => { holds(); return boot({ quiet: true }); }],
+            ['after a restore', async (holds) => {
+                await logged();
+                shell.calls.length = 0;
+                holds();
+                await replaceAllRecords((here) => ({ records: here }), { newLog: true });
+                beginLogAfterReplace(env.window.LocalNotifications.__native, env.window);
+            }],
+        ])('a page stands still before its begin (%s) while a second one starts: the late begin takes no filled log away', async (_, first) => {
+            await put(80);
+            let goOn;
+            const still = new Promise((resolve) => { goOn = resolve; });
+            await first(() => { shell.on['log.begin'] = () => { shell.on = {}; return still; }; });
+            await asked('log.begin');
+            startLog({ win: env.window }); // the second page: same store, same shell, same locks
+            await wait(300);
+            goOn();
+            await settled();
+            await put(81);
+            await settled();
+            expect(bodyOf('w-81')).toMatchObject({ weight: 81 });
+            await expectLogEqualsStore();
+        });
+
+        it('a page without navigator.locks (not a secure context, an old WebView) begins and fills all the same', async () => {
+            hasLocks = false;
+            await put(80);
+            await logged();
+            expect(env.window.navigator.locks).toBeUndefined();
+            await replaceAllRecords((here) => ({ records: here }), { newLog: true });
+            await beginLogAfterReplace(env.window.LocalNotifications.__native, env.window);
             await logged();
             await expectLogEqualsStore();
         });
@@ -1544,6 +1598,62 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             expect(JSON.parse(win.localStorage.getItem('wg.health.anchors'))).toEqual({});
         });
 
+        // The bookmarks lie in local storage, the records in the database.
+        describe('Health bookmarks after a page that stopped right after the replace', () => {
+            const OLD = { 'wg.health.enabled': 'true', 'wg.health.asked': '["bp","weight","sleep","workout","steps","hr","spo2"]', 'wg.health.anchors': '{"weight":"old"}' };
+            // `of`: which replace they belong to, as an earlier start noted; null = from before the app did.
+            const keepOld = (of = 'no replace') => {
+                localStorageKept = {};
+                for (const [key, value] of Object.entries({ ...OLD, ...(of && { 'wg.health.anchorsOf': of }) })) env.window.localStorage.setItem(key, value);
+            };
+            // The bookmark the next start asks Health for weights with.
+            async function weightsFrom() {
+                const query = vi.fn(async ({ type, anchor }) => {
+                    const samples = type === 'weight' && anchor !== 'new' ? [{ uuid: 'A1B2C3D4-0000-4000-8000-000000000001', start: Date.now() - 3_600_000, kg: 80.5 }] : [];
+                    return { samples, anchor: 'new', returned: samples.length, more: false };
+                });
+                await boot({ health: { isSupported: () => true, requestAuthorization: async () => true, query } });
+                const asks = () => query.mock.calls.map(([q]) => q).filter((q) => q.type === 'weight');
+                await vi.waitFor(() => expect(asks()).not.toEqual([]), { timeout: 5000 });
+                await vi.waitFor(() => expect(JSON.parse(env.window.localStorage.getItem('wg.health.anchors')).weight).toBe('new'), { timeout: 5000 });
+                return asks()[0].anchor ?? null;
+            }
+
+            it.each(['log.info', 'log.begin'])('a restore, stopped at %s: Health is read from the start, once', async (op) => {
+                await logged();
+                keepOld();
+                shell.calls.length = 0;
+                shell.on[op] = () => DEAD;
+                env.window.CloudVault.importAll(VAULT_FIXTURE, { win: lostWin() });
+                await asked(op);
+                expect(env.window.localStorage.getItem('wg.health.anchors')).toBe(OLD['wg.health.anchors']);
+                shell.on = {};
+                expect(await weightsFrom()).toBeNull();
+                expect(await weightsFrom()).toBe('new');
+            });
+
+            it('a rebuild, stopped before local storage kept the reset: Health is read from the start, once', async () => {
+                await lost();
+                expect(await rebuild({ win: lostWin(), auto: true })).toBe('done');
+                keepOld(); // what the phone still has
+                expect(await weightsFrom()).toBeNull();
+                expect(await weightsFrom()).toBe('new');
+            });
+
+            it.each([['never restored', false], ['restored once', true]])('bookmarks from before the app noted that, a store %s: they stay, and the next restore is noticed', async (_, restored) => {
+                await logged();
+                if (restored) await env.window.CloudVault.importAll(VAULT_FIXTURE, { win: lostWin() });
+                keepOld(null);
+                expect(await weightsFrom()).toBe('old');
+                env.window.CloudVault.importAll(VAULT_FIXTURE, { win: lostWin() });
+                shell.on['log.info'] = () => DEAD;
+                shell.calls.length = 0;
+                await asked('log.info');
+                shell.on = {};
+                expect(await weightsFrom()).toBeNull();
+            });
+        });
+
         // Rule B12, acceptance 14: the log from before a restore never passes for
         // the records of the store.
         describe('a restore from a file in Settings, then a loss', () => {
@@ -2198,6 +2308,60 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
                 expect(bodyOf('w-90')).toMatchObject({ weight: 90 });
                 await expectLogEqualsStore();
             });
+
+            it.each([['while the second try runs', true], ['after the second try', false]])('local.reset of the first try is answered %s: nothing comes back, no reminder is set', async (_, during) => {
+                await withLog();
+                shortLimit();
+                let answer;
+                shell.after['local.reset'] = () => new Promise((resolve) => { answer = resolve; });
+                await expect(erase()).rejects.toThrow(NOT_CONFIRMED);
+                await vi.waitFor(() => expect(shell.state).toBe('has-data')); // of the failed one
+                await wait();
+                shell.after = {};
+                const schedule = vi.spyOn(env.window.LocalNotifications, 'schedule');
+                // From here on: runs of the failed try may still end before it.
+                shell.on['log.erase'] = () => { schedule.mockClear(); if (during) answer(); };
+                expect((await erase()).erased).toBe(true);
+                if (!during) answer();
+                await wait(200);
+                expect(schedule).not.toHaveBeenCalled();
+                expect(shell.state).toBe('none');
+                expect(shell.log.active).toBeNull();
+                await logged();
+                expect(verdict).toBe('start');
+                expect(bodyOf('w-80')).toBeUndefined();
+            });
+
+            // The sender is stopped by the erase, and the erase fails before the
+            // sender is through with that: at one of these steps, whichever it is.
+            it('fails while the stopped sender still winds up: what waits is sent all the same', async () => {
+                await withLog();
+                const native = env.window.LocalNotifications.__native;
+                const { has } = native;
+                const steps = async (n) => { for (let i = 0; i < n; i += 1) await null; };
+                for (let step = -40; step <= 40; step += 1) {
+                    let goOn;
+                    const still = new Promise((resolve) => { goOn = resolve; });
+                    let held = false;
+                    native.has = async (op) => {
+                        if (op === 'log.append') { held = true; await still; }
+                        return has(op);
+                    };
+                    startLog({ win: env.window }); // a sender in its handshake
+                    await vi.waitFor(() => expect(held).toBe(true));
+                    shell.on['log.erase'] = async () => {
+                        await put(200 + step);
+                        steps(-step).then(goOn);
+                        await steps(step);
+                        throw new Error('erase failed');
+                    };
+                    await expect(erase()).rejects.toThrow(NOT_CONFIRMED);
+                    native.has = has;
+                    shell.on = {};
+                    await vi.waitFor(async () => expect(await waitingIds(), `step ${step}`).toEqual([]), { timeout: 1000 });
+                }
+                await expectLogEqualsStore();
+            }, 60_000);
 
             it('the second try goes through although the phone has nothing left to erase', async () => {
                 await withLog();

@@ -41,7 +41,7 @@ import {
   scheduleReminderRecompute, recomputeAndPush, onLocalScheduleResult, gateLocalSchedule,
 } from './reminders.js';
 import { hostsFromIntegrations } from './egress-hosts.js';
-import { readAllLocalRecords, replaceAllRecords, refuseLocalStore, probeLocalRecords, localRecordsPort, evictTags, allRecordTags, rebuildFromLog, readLogGen, readRecordsBack, clearRecordsBack, ORIGIN_UI } from './sync.js';
+import { readAllLocalRecords, replaceAllRecords, refuseLocalStore, probeLocalRecords, localRecordsPort, evictTags, allRecordTags, rebuildFromLog, readLogGen, readImportGen, readRecordsBack, clearRecordsBack, ORIGIN_UI } from './sync.js';
 import { withMaterializationStopped } from './apishim.js';
 import { createSettingsDomain, PROTECTION_RECORD_TYPE } from '../../domain/settings.js';
 import { createVitalsDomain } from '../../domain/vitals.js';
@@ -193,6 +193,23 @@ let unfinished = null;
 // again; "unknown" is then our own delete, and the key still goes. One page's.
 let recordDeleted = false;
 
+const ANCHORS_OF_KEY = 'wg.health.anchorsOf';
+// The Health bookmarks lie in local storage and the records in the database: a
+// stop right after a replace can keep the old bookmarks over the new records.
+// So they say which replace they belong to, and any other starts them anew.
+// Bookmarks from before this note are taken as they are: read again from the
+// start, Health can bring back another app's copy of a deleted workout
+// (healthimport.js pickFree).
+async function ownHealthAnchors(storage) {
+  const gen = await readImportGen() ?? 'no replace';
+  try {
+    const of = storage.getItem(ANCHORS_OF_KEY);
+    if (of === gen) return;
+    if (of !== null) resetHealthAnchors(storage);
+    storage.setItem(ANCHORS_OF_KEY, gen);
+  } catch { /* storage blocked: no bookmark is kept there either */ }
+}
+
 // Apple Health import (bd med-o7zq.9): the cloud's Settings row and run loop,
 // writing into the on-device store with nothing to flush, then rescheduling
 // the device's reminders. Only inside the iOS shell (window.Health).
@@ -220,7 +237,8 @@ export function startLocalHealthImport({ ctx, records, win }) {
     run: (opts) => {
       if (stopped) return Promise.resolve(null);
       // Local mode has no other device to pull from: the mirror is the store.
-      const pass = runHealthImport(ctx, { ...opts, records, flush: async () => {}, pulled: () => true });
+      const pass = ownHealthAnchors(win.localStorage)
+        .then(() => runHealthImport(ctx, { ...opts, records, flush: async () => {}, pulled: () => true }));
       current = pass.catch(() => null); // its failure is startHealthImport's to log
       return pass;
     },
@@ -1155,8 +1173,7 @@ export { holdReads, restart };
 
 // What follows a replace of the whole store, before the caller's reload.
 async function afterReplace(win) {
-  // First: killed later, the next start would not read what the replaced
-  // records had of Health again.
+  // Stopped before this, the next start does it (ownHealthAnchors).
   resetHealthAnchors(win.localStorage);
   await recomputeState(); // refused: the next start makes up for it
   // Every cached read predates the replace; evicted before the caller's
