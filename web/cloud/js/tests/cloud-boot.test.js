@@ -1654,7 +1654,7 @@ describe('CloudVault.importAll on a store that lacks another device\'s changes',
   it.each([
     ['the account is full', async (server) => {
       vi.stubGlobal('fetch', async (url, init) => (init?.body?.includes('importbump:') ? new Response('', { status: 413 }) : server.fetch(url, init)));
-    }, 'An earlier restore isn\'t in your account yet because your account is full.'],
+    }, 'An earlier restore may not be in your account yet because your account is full.'],
     ['the session ended', async (server) => {
       vi.stubGlobal('fetch', async (url, init) => (init?.body?.includes('importbump:') ? new Response('', { status: 401 }) : server.fetch(url, init)));
     }, 'An earlier restore may not be in your account yet.'],

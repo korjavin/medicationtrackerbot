@@ -3174,7 +3174,6 @@ export async function getSyncStatus(ctx) {
     // A full-vault import still stranded on this device (its records are not
     // in 'pending'): the delete flow warns on it too (bd med-kraa).
     importPending: meta.forceSnapshotPending,
-    importSent: meta.importSent !== null, // announced: its upload can have arrived, whatever came after
     // ...or one the server refused for good (the forced snapshot or its bump
     // got a permanent 4xx): those records exist only here and never upload.
     // Its own meta key, so a later maybeSnapshot error can't mask it; cleared

@@ -564,6 +564,7 @@ window.MedTrackerCloudReady = (async function boot() {
             const vault = typeof json === 'string' ? JSON.parse(json) : json;
             const guessed = new Set();
             const merge = mode === 'merge';
+            const startedAt = Date.now();
             // The import's own stamp comes BEFORE the pull below, on the
             // server's clock (bd med-y5xo): what another device saves from here
             // on is newer and stands.
@@ -622,11 +623,10 @@ window.MedTrackerCloudReady = (async function boot() {
                 if (s.storeFailed === 'QuotaExceededError' && !s.offline) {
                     why = 'This device doesn\'t have enough free space for the latest records from your account.';
                 } else if (s.importPending) { // it keeps a pull from counting as one
-                    // 413 before any announcement was taken: that tiny op met the account's quota,
-                    // so nothing was uploaded. Otherwise "may": an upload can have arrived with
-                    // the answer lost.
-                    why = s.importRejected && !s.importSent && s.snapshotError?.status === 413 && !s.offline
-                        ? 'An earlier restore isn\'t in your account yet because your account is full.'
+                    // "may": an upload can have arrived with the answer lost. A 413 from
+                    // before this merge says nothing about now.
+                    why = s.importRejected && s.snapshotError?.status === 413 && s.snapshotError.at >= startedAt && !s.offline
+                        ? 'An earlier restore may not be in your account yet because your account is full.'
                         : `An earlier restore may not be in your account yet.${connection}`;
                 }
                 throw new Error(`Nothing was merged. ${why}`);
