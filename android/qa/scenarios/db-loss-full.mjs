@@ -224,6 +224,59 @@ export async function run(ctx, part, product = false) {
     return;
   }
 
+  // The whole chain on a phone that stays full: a refused save, a restart, saving again at once, until the app stops at
+  // "can't be opened". Then room, Try again: every record there, the message once. 3 tries, no room.
+  if (part === 'loop') {
+    for (let i = 0; i < 3; i++) {
+      const row = { loop: i, rounds: [] };
+      try {
+        await empty(); await lab.place(app, 'whole'); await fill(0);
+        const tTry = await lab.now(); const saved = [];
+        row.first = (await go()).shown;
+        for (let k = 0; k < 6; k++) {
+          const t = await lab.now(); const pid = await lab.alive();
+          await lab.stream(app, await page(), (i * 10 + k + 1) * 100_000 + 1);
+          let next = pid;
+          for (const end = Date.now() + 90_000; Date.now() < end && (next === pid || !next); await sleep(500)) {
+            await lab.as(`dd if=/dev/zero bs=4096 2>/dev/null >> ${REST}; true`); // Android frees room by itself: taken again
+            next = await lab.alive();
+          }
+          saved.push(...(await lab.logs(t)).saved);
+          const round = { pid, next: next || 'none', restarted: Boolean(next && next !== pid) }; row.rounds.push(round);
+          if (!round.restarted) { round.shown = 'no new process in 90 s'; break; }
+          for (const end = Date.now() + 45_000; Date.now() < end && !round.shown; await sleep(300)) round.shown = [...(await lab.raw(t)).matchAll(/^\s*[\d.]+\s+(\d+) .*dbl shown (\w+)/gm)].filter((m) => m[1] === next).at(-1)?.[2];
+          if (round.shown !== 'today') break;
+          await sleep(1500);
+        }
+        const o = await settle(tTry); row.ends = o.ends; row.started = o.started; row.settled = o.settled; row.reopened = o.reopened; row.loss = o.loss;
+        await ctx.shot(`loop-stopped-${i}`);
+        if (row.rounds.at(-1).shown === 'unreadable') row.heldText = await (await page()).evaluate(() => document.querySelector('.wg-held')?.innerText.replace(/\s+/g, ' ').slice(0, 400) || null);
+        row.stopped = await openings(tTry); // what the stopped page opened shows in its process
+        row.cuts = await lab.processCuts(tTry);
+        await empty();
+        const t = await lab.now();
+        if (row.heldText) await (await page()).evaluate(() => [...document.querySelectorAll('.wg-held button')].find((x) => /Try again/.test(x.textContent)).click());
+        const after = row.heldText ? await settle(t) : o; row.afterTry = after.shown;
+        await ctx.shot(`loop-after-${i}`);
+        if (/ today$/.test(after.shown.at(-1) || '')) {
+          row.note = await message(() => ctx.shot(`loop-message-${i}`));
+          const end = await read({ shown: 'today' }, base); if (!end.ns) throw new Error(`not read: ${JSON.stringify(end)}`);
+          row.records = end.records; row.missing = end.missing; row.saved = saved.length; row.savesMissing = saved.filter((x) => !end.ns.includes(x)).length;
+          await halt(); await go();
+          row.noteAgain = await (await page()).evaluate(() => document.querySelector('#store-reload-banner .wg-banner__text')?.textContent || null);
+        }
+        await halt();
+        const lost = row.loss || row.missing > 0 || row.savesMissing > 0;
+        const k = `${row.rounds.length} rounds, last ${row.rounds.at(-1).shown}; after Try again ${row.afterTry.at(-1)?.split(' ')[2] || '-'}; ${lost ? 'LOST' : row.records ? 'all there' : 'not read'}`;
+        r.sum[k] = (r.sum[k] || 0) + 1;
+        lab.record(row); log('LOOP', JSON.stringify(row));
+      } catch (e) { r.errors++; log('TRY ERROR', 'loop', i, e?.stack || e, JSON.stringify(row)); await empty(); await halt(); }
+    }
+    log('LOOP TOTAL', JSON.stringify(r));
+    if (r.errors) throw new Error(`NOT COMPLETE: ${r.errors} failed tries`);
+    return;
+  }
+
   let n = 100;
   const has = product && (await lab.hasCut());
   const { tries, spare = 0, levels: planned = LEVELS, fullStarts = 2 } = PLAN[part];
@@ -417,6 +470,8 @@ export async function run(ctx, part, product = false) {
         await empty(); await halt(); throw Object.assign(new Error(`${r.void}: ${JSON.stringify(row.openings.asked)}`), { stopAll: true });
       }
       if (!Object.keys(row.openings.asked).length) throw new Error('not counted: no opening seen at all, so the spy did not run');
+      // No save refused, so the phone was not full (Android freed room): a spare try takes its place. A loss always counts.
+      if (part === 'done' && !row.lost && !row.doneMissing && /none refused/.test(row.burst?.end || '')) { s.notFull = (s.notFull || 0) + 1; lab.record(row); log('NOT FULL', JSON.stringify(row)); continue; }
       s.tries++;
       if (row.lost) s.lost++;
       if (row.starts.slice(0, -1).some((x) => !['today', 'stopped at the close'].includes(x.shown) && !x.loss && x.shown !== 'lost')) s.notOpened++;
