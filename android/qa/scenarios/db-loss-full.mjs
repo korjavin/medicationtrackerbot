@@ -255,7 +255,7 @@ export async function run(ctx, part, product = false) {
         row.cuts = await lab.processCuts(tTry);
         await empty();
         const t = await lab.now();
-        if (row.heldText) await (await page()).evaluate(() => [...document.querySelectorAll('.wg-held button')].find((x) => /Try again/.test(x.textContent)).click());
+        if (row.heldText) await (await page()).evaluate(() => { const b = [...document.querySelectorAll('.wg-held button')].find((x) => /Try again/.test(x.textContent)); if (!b) throw new Error('no Try again'); setTimeout(() => b.click(), 300); }); // later: the tap ends this page
         const after = row.heldText ? await settle(t) : o; row.afterTry = after.shown;
         await ctx.shot(`loop-after-${i}`);
         if (/ today$/.test(after.shown.at(-1) || '')) {
@@ -412,7 +412,7 @@ export async function run(ctx, part, product = false) {
       await empty();
       if (c.alone) { // the app still stands as the full phone left it: with room again, the person taps Try again
         const t = await lab.now();
-        const tapped = (await lab.alive()) && await (await page()).evaluate(() => { const b = [...document.querySelectorAll('.wg-held button')].find((x) => /Try again/.test(x.textContent)); b?.click(); return Boolean(b); });
+        const tapped = (await lab.alive()) && await (await page()).evaluate(() => { const b = [...document.querySelectorAll('.wg-held button')].find((x) => /Try again/.test(x.textContent)); if (b) setTimeout(() => b.click(), 300); return Boolean(b); });
         if (tapped) row.alone.push(await alone(t, 'Try again with room'));
         await halt();
       }
