@@ -11,7 +11,7 @@ import {
     afterEach, beforeEach, describe, expect, it, vi
 } from 'vitest';
 import { loadFrontendEnv, createMockResponse } from './helpers/frontend-harness.js';
-import { createShellLog } from './helpers/shell-log.js';
+import { createShellLog, expectLogEqualsStore as expectEqual } from './helpers/shell-log.js';
 import { localRecordsPort, mintLogGen, onLocalStoreGone, readAllLocalRecords, replaceAllRecords } from '../../../cloud/js/sync.js';
 import { cancelReminderRecompute } from '../../../cloud/js/reminders.js';
 import { materializationSettled } from '../../../cloud/js/apishim.js';
@@ -163,13 +163,9 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
     });
     const waitingIds = async () => Object.keys(await logKeys()).filter((k) => k.startsWith('logWait,')).map((k) => k.slice(8)).sort();
 
-    // Every stored row, delete entries included, is in the log with its stamp
-    // and body, and nothing else is.
-    async function expectLogEqualsStore() {
-        const store = Object.fromEntries((await readAllLocalRecords()).map((r) => [JSON.stringify(r.recordId), [r.clientTs, r]]));
-        const log = Object.fromEntries([...shell.log.entries()].map(([id, e]) => [id, [e.ts, JSON.parse(e.body)]]));
-        expect(log).toEqual(JSON.parse(JSON.stringify(store)));
-    }
+    // Called where a test needs it, not after each one as in the other local-mode
+    // suites (useShellLog): many tests here end with a log that must differ.
+    const expectLogEqualsStore = () => expectEqual(shell.log);
     async function settled() {
         await vi.waitFor(async () => {
             expect(shell.log.active?.complete).toBe(true);
@@ -183,7 +179,7 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
 
     const port = () => localRecordsPort();
     const put = (weight, id = `w-${weight}`) => port().put('weight', { recordId: id, clientTs: Date.now(), deleted: false, weight, measured_at: '2026-12-20T08:00:00Z' });
-    const entry = (id, of) => shell.log.entries(of).get(JSON.stringify(id));
+    const entry = (id, of) => shell.log.entries(of).find((e) => e.id === JSON.stringify(id));
     const bodyOf = (id) => { const e = entry(id); return e && JSON.parse(e.body); };
     const sentIds = () => logCalls('log.append').flatMap((c) => c.args.rows.map((r) => JSON.parse(r.id)));
     // The answer limit of a log call runs out after 30 ms.
@@ -463,7 +459,7 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             await settled();
             expect(atBegin[0]).toMatch(/^[A-Za-z0-9_-]{8,64}$/);
             expect(atBegin[1]).toBe(atBegin[0]);
-            expect(shell.log.entries().size).toBeGreaterThan(0); // the start's own rows
+            expect(shell.log.entries().length).toBeGreaterThan(0); // the start's own rows
             await expectLogEqualsStore();
         });
 
@@ -680,7 +676,7 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             expect(logCalls('log.append')).toEqual([]);
             shell.on = {};
             await logged();
-            expect(shell.log.entries().size).toBeGreaterThan(1);
+            expect(shell.log.entries().length).toBeGreaterThan(1);
             await expectLogEqualsStore();
         });
 
@@ -711,10 +707,20 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             await put(80);
             await port().del('weight', 'w-80');
             await put(81);
+            // As the screens save: rows of several types, one of them edited, one deleted.
+            const { apiCall } = env.window;
+            const bp = await apiCall('/api/bp', 'POST', { systolic: 118, diastolic: 76, pulse: 64, measured_at: new Date().toISOString() });
+            await apiCall(`/api/bp/${bp.id}`, 'PUT', { systolic: 150, diastolic: 95, pulse: 64 });
+            const weight = await apiCall('/api/weight', 'POST', { weight: 80 });
+            await apiCall(`/api/weight/${weight.id}`, 'DELETE');
+            const med = await apiCall('/api/medications', 'POST', { name: 'Metformin', dosage: '500mg', schedule: JSON.stringify({ type: 'as_needed' }), inventory_count: 5 });
+            await apiCall('/api/medications/log-past', 'POST', { medication_id: med.id, taken_at: new Date(Date.now() - 3_600_000).toISOString() });
             await wait();
             expect(failed).toBe(true);
             expect(logCalls()).toEqual([]);
-            expect(await waitingIds()).toEqual(['w-80', 'w-81']);
+            const waiting = await waitingIds();
+            for (const id of ['w-80', 'w-81', bp.id, weight.id]) expect(waiting).toContain(String(id));
+            expect(waiting.length).toBeGreaterThanOrEqual(6); // and the medicine and its intake
             shell.on = {};
             await logged();
             expect(logCalls('log.begin')).toEqual([]);
@@ -763,6 +769,24 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             await expectLogEqualsStore();
         });
 
+        it('30,000 rows, years of heart rate: all of them, in calls the shell takes, with a save in the middle', async () => {
+            const start = Date.parse('2024-01-01T00:00:00Z');
+            await replaceAllRecords(Array.from({ length: 30_000 }, (_, i) => ({
+                recordId: `hrsample-${start + i * 1_800_000}`, recordType: 'hrsample', clientTs: start + i * 1_800_000, deleted: i % 100 === 0,
+                measured_at: new Date(start + i * 1_800_000).toISOString(), bpm: 50 + (i % 90), source: 'import',
+            })));
+            await boot();
+            await vi.waitFor(() => expect(shell.log.entries().length).toBeGreaterThan(0), { timeout: 20_000 });
+            expect(shell.log.active.complete).toBe(false); // the save lands in the fill
+            await put(80);
+            await vi.waitFor(() => expect(shell.log.active.complete).toBe(true), { timeout: 60_000 });
+            await settled();
+            expect(shell.log.entries().length).toBeGreaterThan(30_000);
+            expect(logCalls('log.begin')).toHaveLength(1);
+            for (const { args } of logCalls('log.append')) expect(args.rows.reduce((n, r) => n + r.body.length, 0)).toBeLessThanOrEqual(shell.log.maxAppend);
+            await expectLogEqualsStore();
+        }, 120_000);
+
         it('a send that failed in the middle goes on at the next save', async () => {
             for (let i = 0; i < 40; i += 1) await put(i, `row-${i}`);
             shell.log.maxAppend = 1500;
@@ -770,7 +794,7 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             shell.on['log.append'] = () => { n += 1; if (n > 2) throw new Error('bridge'); };
             await boot();
             await wait();
-            expect(shell.log.entries().size).toBeGreaterThan(0);
+            expect(shell.log.entries().length).toBeGreaterThan(0);
             expect(shell.log.active.complete).toBe(false);
             shell.on = {};
             await put(80);
@@ -1046,6 +1070,33 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             expectOldLogKept();
             await expectLogEqualsStore();
         });
+    });
+
+    // The check the local-mode suites run after each test must be able to fail
+    // (bd med-4kmt.14.4). Past sync.js: a writer that goes around stampAndPut.
+    it.each([
+        ['adds a row', (rows) => rows.put({ recordId: 'around', recordType: 'weight', clientTs: 5, deleted: false, weight: 1 })],
+        ['changes a body under the same stamp', (rows, row) => rows.put({ ...row, weight: 99 })],
+        ['changes a stamp', (rows, row) => rows.put({ ...row, clientTs: row.clientTs + 1 })],
+        ['changes the type', (rows, row) => rows.put({ ...row, recordType: 'bp' })],
+        ['removes a row', (rows, row) => rows.delete(row.recordId)],
+    ])('a writer that goes around the waiting list and %s: the check fails', async (_, write) => {
+        await logged();
+        const row = await put(80);
+        await settled();
+        await expectLogEqualsStore();
+        await new Promise((resolve, reject) => {
+            const req = indexedDB.open('medtracker-cloud');
+            req.onerror = () => reject(req.error);
+            req.onsuccess = () => {
+                const tx = req.result.transaction('records', 'readwrite');
+                write(tx.objectStore('records'), row);
+                tx.oncomplete = () => { req.result.close(); resolve(); };
+            };
+        });
+        await expect(expectLogEqualsStore()).rejects.toThrow('the log equals the store');
+        await logged(); // nor does the next start hide it
+        await expect(expectLogEqualsStore()).rejects.toThrow('the log equals the store');
     });
 
     // Rule P7: a row the app writes by itself over an empty store with the current

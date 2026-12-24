@@ -34,6 +34,7 @@ import { createWorkoutDomain } from '../../../domain/workout.js';
 import { createHealthImportDomain } from '../../../domain/healthimport.js';
 import { healthNumericId } from '../../../domain/healthsource.js';
 import { allowConsoleNoise } from '../../../static/js/tests/helpers/setup.js';
+import { useShellLog } from '../../../static/js/tests/helpers/shell-log.js';
 
 const U1 = '11111111-2222-4333-8444-555555555555';
 const U2 = '66666666-7777-4888-9999-aaaaaaaaaaaa';
@@ -1754,6 +1755,7 @@ describe('Apple Health import', () => {
 // bd med-8f4s.1: "Also write my entries" — the ledger and its executor over
 // the real write path (sync.js stampAndPut → onLocalWrite, on-device store).
 describe('Health write-back', () => {
+    const appLog = useShellLog(); // the local store runs with the app's own log
     let storage;
     let health;
     let records;
@@ -1809,6 +1811,7 @@ describe('Health write-back', () => {
             req.onsuccess = resolve;
             req.onerror = () => reject(req.error);
         });
+        appLog.start();
         storage = memStorage();
         storage.setItem('wg.health.enabled', 'true');
         storage.setItem('wg.health.write', 'true');

@@ -12,6 +12,7 @@ import {
     afterEach, beforeEach, describe, expect, it, vi
 } from 'vitest';
 import { loadCloudShimFrontendEnv, createInMemoryRecordsPort, applyIncomingReplica } from './helpers/cloud-shim-harness.js';
+import { holdTapPause } from './helpers/frontend-harness.js';
 import { mergeTzFloor } from '../../../domain/settings.js';
 import { mergeRecords, recordsToVault, vaultToRecords } from '../../../domain/vault.js';
 import { createApiRouter, materializationSettled } from '../../../cloud/js/apishim.js';
@@ -3882,6 +3883,7 @@ describe('acting on undone doses from Focus and Today (bd med-2l38)', () => {
         window.loadMeds = async () => {};
         window.medications = MED_IDS.map((id) => ({ id, name: `Med ${id}`, dosage: '10mg' }));
         window.eval(fs.readFileSync(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../features/today.js'), 'utf8'));
+        const tapPause = holdTapPause(window);
         const acts = [];
         const realApiCall = window.apiCall;
         window.apiCall = async (p, method, body) => {
@@ -3934,6 +3936,8 @@ describe('acting on undone doses from Focus and Today (bd med-2l38)', () => {
         // Focus now holds the last dose: its Take writes that one; both
         // surfaces empty, the Focus card is done.
         await vi.waitFor(() => expect(focusRow().dataset.occIds).toBe(rest[0]));
+        await vi.waitFor(() => expect(document.getElementById('med-confirm-modal').classList.contains('hidden')).toBe(true));
+        tapPause.end();
         focusRow().querySelector('.wg-btn--primary').click();
         await vi.waitFor(() => expect(acts).toHaveLength(2));
         expect(acts[1]).toMatchObject({ updated: 1, failed: 0 });
@@ -3964,6 +3968,7 @@ describe('testscenarios: meds release flows (editor → Today → Timeline)', ()
         e.window.featureSettings = { medication: true, bp: false, weight: false, food: false, workout: false, health: false, gamification: false };
         e.window.featureSettingsLoaded = true;
         e.window.eval(fs.readFileSync(TODAY_JS, 'utf8'));
+        e.tapPause = holdTapPause(e.window);
         return e;
     };
     // Today's Next up rows for the med, as the page shows them now.
@@ -3973,7 +3978,9 @@ describe('testscenarios: meds release flows (editor → Today → Timeline)', ()
             .filter((r) => r.querySelector('.wg-row__title')?.textContent === 'Metformin');
     };
     // Open the Today tab (loadToday: cache paint, refetch, repaint); it stays current.
+    // Coming back to it is later than a tap pause (bd med-jr5c).
     const openToday = async (w) => {
+        env.tapPause.end();
         w.AppStore.set('currentTab', 'today');
         await w.loadToday();        return nextUp(w);
     };
@@ -4054,7 +4061,7 @@ describe('testscenarios: meds release flows (editor → Today → Timeline)', ()
             return call;
         });
         expect(type).toBe('success');
-        expect(opts).toMatchObject({ detail: '09:00 dose · logged 09:01', duration: 8000, action: { label: 'Undo' } });
+        expect(opts).toMatchObject({ detail: '09:00 dose · logged 09:01', duration: 8000, tapPause: true, action: { label: 'Undo' } });
         expect(msg).toBe('Metformin taken');
         await opts.action.onClick();
         expect(acts.at(-1)).toMatchObject({ action: 'undo', occ_ids: acts[0].occ_ids });
@@ -4087,6 +4094,70 @@ describe('testscenarios: meds release flows (editor → Today → Timeline)', ()
         expect(focusDone(window)).toBe(true);
         await window.readPendingDoses(clock);
         expect(await openToday(window)).toHaveLength(0);
+    });
+
+    // testscenarios/common/med-second-tap.yaml (bd med-jr5c): after a Take the
+    // whole of Next up moves up under the finger, a workout's Start included.
+    it.each(['Take', 'Skip all', 'Mark all taken'])('after %s the whole of Next up ignores taps for a moment, across its redraws', async (first) => {
+        clock = at(8, 50);
+        env = boot();
+        globalThis.fetch = vi.fn().mockResolvedValue({ ok: true });
+        const { window, document, tapPause } = env;
+        window.featureSettings.workout = true;
+        const start = vi.fn();
+        window.WorkoutSessions = { start };
+        for (const [name, time] of [['Aspirin', '09:00'], ['Ibuprofen', '09:10'], ['Metformin', '09:57'], ['Zinc', '09:58']]) {
+            await window.apiCall('/api/medications', 'POST', { name, dosage: '1mg', schedule: JSON.stringify({ type: 'daily', times: [time] }) });
+        }
+        const realApiCall = window.apiCall;
+        const acts = [];
+        window.apiCall = async (p, method, body, ...rest) => {
+            if (p === '/api/doses/act') acts.push(body);
+            return realApiCall(p, method, body, ...rest);
+        };
+        await window.DataStore.setCachedWithTags('workout_next', {
+            group_name: 'Legs', group_id: 1, variant_id: 1,
+            session: { id: 7, status: 'pending', is_today: true, scheduled_date: '2026-10-26', scheduled_time: '10:30' },
+        }, ['workout']);
+        clock = at(10, 0);
+        await window.readPendingDoses(clock);
+        await openToday(window);
+        const section = () => document.querySelector('#today-content [data-section="next-up"]');
+        const titles = () => [...section().querySelectorAll('.wg-row__title')].map((t) => t.textContent);
+        const buttons = () => [...section().querySelectorAll('.wg-btn')];
+        const by = (label) => buttons().find((b) => b.textContent.trim() === label);
+        await vi.waitFor(() => expect(titles()).toEqual(['2 missed doses', 'Metformin', 'Zinc', 'Legs']));
+        expect(buttons().some((b) => b.hasAttribute('aria-disabled'))).toBe(false);
+        const toast = vi.spyOn(window, 'safeToast');
+        by(first).click();
+        await vi.waitFor(() => expect(titles()).toHaveLength(3));
+        await vi.waitFor(() => expect(toast).toHaveBeenCalledTimes(1)); // the write landed
+        const written = acts.length;
+        await window.loadToday(); // a redraw of its own meanwhile
+        const starts = tapPause.starts();
+        expect(buttons().length).toBeGreaterThan(2);
+        expect(buttons().every((b) => b.getAttribute('aria-disabled') === 'true')).toBe(true);
+        section().querySelectorAll('.wg-row, .wg-btn').forEach((el) => {
+            el.click();
+            el.dispatchEvent(new window.KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+        });
+        await materializationSettled();
+        expect(acts).toHaveLength(written);
+        expect(start).not.toHaveBeenCalled();
+        expect(document.getElementById('med-confirm-modal').classList.contains('hidden')).toBe(true);
+        expect(tapPause.starts()).toBe(starts);
+
+        tapPause.end();
+        expect(buttons().some((b) => b.hasAttribute('aria-disabled'))).toBe(false);
+        by('Start').click();
+        expect(start).toHaveBeenCalledTimes(1);
+        by('Take').click();
+        await vi.waitFor(() => expect(toast).toHaveBeenCalledTimes(2));
+        expect(acts).toHaveLength(written + 1);
+        // Undo (dead for its own first moment, offline-ui.test.js) puts it back.
+        toast.mock.calls.at(-1)[2].action.onClick();
+        await vi.waitFor(() => expect(acts.at(-1)).toMatchObject({ action: 'undo', occ_ids: acts[written].occ_ids.map(String) }));
+        await materializationSettled();
     });
 
     // testscenarios/web/today-offline-take-grouped.yaml (bd med-s2q8): a card
@@ -4411,7 +4482,7 @@ describe('testscenarios: meds release flows (editor → Today → Timeline)', ()
         expect(acts.map((a) => [a.action, a.taken_at, a.occ_ids.length])).toEqual([
             ['take', iso(day(24, 9, 0)), 1], ['take', iso(day(25, 9, 0)), 1],
         ]);
-        expect(lastToast()[2]).toMatchObject({ detail: 'At their planned times', duration: 8000, action: { label: 'Undo' } });
+        expect(lastToast()[2]).toMatchObject({ detail: 'At their planned times', duration: 8000, tapPause: true, action: { label: 'Undo' } });
         await vi.waitFor(() => expect(fold()).toBeNull());
         await materializationSettled();
         expect(await stock()).toBe(8);
