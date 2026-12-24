@@ -13,7 +13,7 @@ import { growLog, parseLog, repairSize } from '../leveldb-log.mjs';
 export const retry = false;
 const REAL = 3_997_132; // the largest log the app itself produced (run 51481883095)
 const MB = 1 << 20;
-const PLAN = { healthy: 50, cut: 20, parts: 20, first: 5 };
+const PLAN = { healthy: 50, cut: 20, parts: 20, first: 10 };
 const APK = { debug: 'android/app/build/outputs/apk/debug/app-debug.apk', release: 'android/app/build/outputs/apk/release/app-release.apk' };
 const BUILDS = ['debug', 'release installed', 'release compiled'];
 const at = (x, q) => [...x].sort((a, b) => a - b)[Math.max(0, Math.ceil(x.length * q) - 1)];
@@ -28,12 +28,13 @@ export async function run(ctx, TRIES) {
   const halt = async () => { await lab.stop(); await lab.gone(); };
   log('PART', 'rtime', await shell('dumpsys webviewupdate | grep -i "current webview package"'));
 
-  // Stores, made with the debug build. An older copy of the shell's memory goes with each.
-  await lab.seedApp();
-  await lab.fullStart(app, { act: async (p, t) => { await lab.saveByHand(app, p, 1); await lab.waitSaved(t, 1); await sleep(1500); } });
-  await lab.keepAll(app, 'whole');
-  const name = lab.newest(await lab.files(app), /\.log$/); const clean = lab.readFile(app, name);
+  // Stores from a saved folder of the app, not through its page: the stock WebView of Android 12 is too old for that.
+  await lab.wake(20_000).catch((e) => log('first wake', e.message)); await halt(); // makes shared_prefs
+  await lab.load(app, new URL('../fixtures/db-loss-app/real-124-29', import.meta.url).pathname);
+  const name = lab.newest(await lab.files(app), /\.log$/); const saved = lab.readFile(app, name);
+  const clean = saved.subarray(0, repairSize(saved) ?? saved.length);
   if (repairSize(clean) !== null) throw new Error('the healthy store is not healthy');
+  await lab.putFile(app, name, clean); await lab.keepAll(app, 'whole');
   const half = clean.subarray(parseLog(clean).last.off).subarray(0, 27);
   const big = growLog(clean, REAL);
   await lab.putFile(app, name, big); await lab.keep(app, 'big');
@@ -47,7 +48,7 @@ export async function run(ctx, TRIES) {
     await shell(`rm -rf ${app.dir} ${root}/shared_prefs; cp -r --preserve=a ${root}/dbl/app-${slot} ${app.dir}; cp -r --preserve=a ${root}/dbl/prefs-whole ${root}/shared_prefs; rm -f ${root}/shared_prefs/diag.xml; sync`);
   };
   let now = '';
-  const use = async (build) => {
+  const use = async (build, warm = true) => {
     if (now === build) return;
     await halt();
     const apk = APK[build.split(' ')[0]];
@@ -58,6 +59,8 @@ export async function run(ctx, TRIES) {
     if (/DEBUGGABLE/.test(flags) !== (build === 'debug')) throw new Error(`not the build it should be: ${flags}`);
     log('BUILD', build, flags.replace(/\s+/g, ' ').slice(0, 400));
     await sleep(3000);
+    // The start right after an install is a row of its own, so one goes uncounted here.
+    if (warm) { await place('big'); await shell(`am start -W -n ${pkg}/${app.activity}`); await sleep(5000); await halt(); }
   };
   const dev = parseInt((await shell('stat -c %D /data')).trim(), 16);
   const throttle = (bps) => shell(`echo "${dev >> 8}:${dev & 255} ${bps}" > /dev/blkio/blkio.throttle.read_bps_device 2>&1; true`);
@@ -110,7 +113,7 @@ export async function run(ctx, TRIES) {
     await once('what for: 4 MB, in memory', b, 'big', { cached: true });
   });
   show('what for');
-  for (let i = 0; i < TRIES.first; i++) for (const b of ['debug', 'release installed']) { now = ''; await use(b); await once('first start after install', b, 'big'); }
+  for (let i = 0; i < TRIES.first; i++) for (const b of ['debug', 'release installed']) { now = ''; await use(b, false); await once('first start after install', b, 'big'); }
   show('first start');
   const anr = (await shell(`logcat -d -b all | grep -E "ANR in ${pkg}|am_anr.*${pkg}"; true`)).trim();
   log('NOT RESPONDING', anr || 'never');
