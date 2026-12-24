@@ -15,6 +15,7 @@ const MESSENGER_ADAPTER_JS = path.join(REPO_ROOT, 'web/static/js/core/messenger-
 const MT_ELEMENTS_JS = path.join(REPO_ROOT, 'web/static/js/components/mt-elements.js');
 const EMPTY_STATE_JS = path.join(REPO_ROOT, 'web/static/js/components/empty-state.js');
 const WG_ROW_ACTIONS_JS = path.join(REPO_ROOT, 'web/static/js/components/wg-row-actions.js');
+const WG_SNAP_STRIP_JS = path.join(REPO_ROOT, 'web/static/js/components/wg-snap-strip.js');
 const WG_ICONS_JS = path.join(REPO_ROOT, 'web/static/js/components/wg-icons.js');
 const WG_PAGE_JS = path.join(REPO_ROOT, 'web/static/js/components/wg-page.js');
 const WG_SHEET_JS = path.join(REPO_ROOT, 'web/static/js/components/wg-sheet.js');
@@ -266,6 +267,7 @@ export function loadFrontendEnv({ withWorkout = false, withSync = false, url = '
   evalFileCached(window, MT_ELEMENTS_JS);
   evalFileCached(window, EMPTY_STATE_JS);
   evalFileCached(window, WG_ROW_ACTIONS_JS);
+  evalFileCached(window, WG_SNAP_STRIP_JS);
   evalFileCached(window, WG_ICONS_JS);
   evalFileCached(window, WG_PAGE_JS);
   evalFileCached(window, WG_SHEET_JS);
