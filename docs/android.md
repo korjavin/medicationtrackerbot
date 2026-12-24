@@ -457,8 +457,9 @@ section, url}`, the last one the "Open the app to keep reminders running" notice
   within those 5 minutes; tracker reminders are not in `openTags`; a dose snoozed, or a
   workout moved to later the same day, in those seconds still rings for its old time;
   a dose taken within about 2 s before the late ring rings briefly and clears itself
-  (med-ldz3); a page that gets no `shell.ops` answer in time sends no `openTags`, and
-  the due dose is dropped (med-409x); after the clock is set back, reminders stay silent
+  (med-ldz3); a page that gets no `shell.ops` answer within 3 s sends no `openTags`:
+  the due dose is dropped and nothing is cleared, so the reminder of a taken dose stays
+  until the next complete list (med-409x); after the clock is set back, reminders stay silent
   until the time of the last ring is reached again (med-wxc5). A list that names a dose only
   as a passed item was built before its time: a reminder that has rung by then stays in the
   shade (bd med-yrpo). So a dose taken in the app while such a list waits keeps its reminder
@@ -534,6 +535,40 @@ section, url}`, the last one the "Open the app to keep reminders running" notice
   page schedules its own.
 - **Not in v1:** Confirm/Snooze actions. The web copy around the toggle still
   says iPhone/iOS Settings.
+
+### Today widget (bd med-3p2h.2)
+
+A home-screen widget, 4 x 2 and resizable to 2 x 2 or taller, with today's open doses
+([`TodayWidget.kt`](../android/app/src/main/java/com/example/medtracker/TodayWidget.kt) stores, draws
+and re-arms; [`WidgetList.kt`](../android/app/src/main/java/com/example/medtracker/WidgetList.kt) is
+the grammar and the pure list → frame function; states WD1-WD16 in
+[`screens-meds-widget.html`](design/claude-design/ui_kits/app-v2/screens-meds-widget.html)). Display
+only so far: a tap opens the app on Today.
+
+- **`widget.set {v: 1, generatedAtUnix, timeZone, fixedZone?, rules, days}`** → `{stored}`. `stored: false`: no
+  widget on the home screen, or this vault has sent no `notifications.schedule` since the last
+  clear, or the phone has no room for the list; nothing is kept, the old list included, so a full
+  phone shows "Open Med Tracker" until a list fits (deleting needs no room; storage that refuses to
+  delete and to write alike can bring the old list back with the next process). Any breach of the grammar, or a list older than the stored one, answers
+  `refused` and the stored list stays. A stored list more than 5 minutes ahead of the phone's clock
+  (the clock was corrected since) refuses nothing: the next list is taken. Unknown item kinds are
+  skipped.
+- **Store:** `shared_prefs/widget.xml` holds medicine names in plaintext, so it is in
+  credential-encrypted storage (nothing opens it before the first unlock), outside the backup
+  rules, and exists only while a widget does. Removing the last widget deletes it, also at the next
+  app start when that broadcast was missed; `Notifications.clear` deletes it and redraws every
+  widget as "Open Med Tracker"; a widget that fails there never stops the wipe. Logs carry the state, counts and times only.
+- **Honest states:** a list that does not cover today or was made for another time zone shows "Open
+  the app to see today's doses", without names or a count. Zones compare by their rules: the page
+  and Android may name one zone differently.
+- **`fixedZone: true`** (the zone is the vault's own; nearly every list): the widget uses the list's
+  zone for everything, "Updated" included, and never compares it with the phone's. A zone Android
+  does not know reads as out of date. Absent or `false`: the phone's zone must match, as above. Any
+  other value, `null` included, refuses the list.
+- **Redraw without the app:** one inexact `setAndAllowWhileIdle` alarm at the next moment the frame
+  changes, `TIMEZONE_CHANGED`, `TIME_SET`, and every 30 minutes as a backstop.
+- **Colours** follow the phone's theme (`res/values*/widget.xml`); the app itself stays dark only.
+- **QA:** `android-qa` scenario `today-widget`, on the debug-only `QaWidgetHost` instead of a launcher.
 
 ### Native push (FCM) (bd med-erq1.5)
 
@@ -853,6 +888,7 @@ stays the acceptance device.
 gh workflow run android-qa.yml --ref <branch> -f scenario=all            # or firstrun, native-screens, native-dark, native-lock, native-fontscale, back-exit, back-stack, claim-page, not-found, external-link, authn-probe, local-smoke, smoke, reminders-offline, local-visual, local-app, local-backup, local-spike, local-to-cloud, local-to-cloud-seamless, move-ops
 # Also: core-local, meds-focus (testscenarios meds-focus-whole-slot) and offline-account (in all; offline-account claims its own invite, no retry); degraded-boot, update-banner, update-resume, eu-register, notifications-no-ask (standalone, one invite, no retry).
 # B3: file-backup and local-lock (invite-free, in all); file-backup-age is standalone and adds encrypted export/restore. health-connect stays standalone.
+# today-widget is standalone and invite-free: it moves the clock and the time zone.
 # food-photo is standalone: it clears the app and checks the Food Photo and Gallery paths.
 gh workflow run android-qa.yml --ref <branch> -f scenario=firstrun -f font_scale=1.3 -f dark=true -f landscape=true
 gh run download <run-id> -n android-qa-<scenario> -D /tmp/qa             # then Read the PNGs
@@ -1363,6 +1399,13 @@ at a fixed time, so a slow emulator meets them too. Each try is one line of even
 `ORDERS` in the script says which order a case needs; a try in another order is made
 again (`results.reminderDueStart.tries`).
 
+**`extra-dose-not-taken`** (bd med-25pa; dispatch alone): an extra dose, logged by
+hand, is set to "Not taken" on the Meds timeline before or after a planned dose of the
+same medication rings. The extra one never rings, has no row in the shell and is not due
+on Today; the planned one rings once and stays in the shade
+(`results.extraDose.tries`). In the same second both share one row and one notification:
+there it checks only one ring, and that the extra one is skipped and not due.
+
 **`reminder-restricted`** (bd med-nt9p.78; dispatch alone, it opens the run's
 invite without claiming it): `notifications.restriction` follows the app's
 battery use (set through its app op) in local mode and on an account page; a
@@ -1670,7 +1713,7 @@ and `<device-transfer>`) and the same list in
 Everything else is **out**: every account origin's WebView data (decrypted
 records, the warm-unlock key — cloud mode's posture is unchanged), the shared
 `Local Storage` leveldb (all origins write it), every other prefs file
-(`shell` = account host, `diag` = PII log, `reminders`, `health` anchors,
+(`shell` = account host, `diag` = PII log, `reminders`, `widget` = medicine names, `health` anchors,
 `wg_local_state` = `local.state`, so a restored phone starts at `none`), and
 the local → cloud move stash (`no_backup/move/`, bd med-nt9p.32.17 — the
 platform never backs up `no_backup/` either). So
@@ -1944,10 +1987,21 @@ is, in the same place as the cut: under the engine's lock, before the first WebV
 - **Deleted by an erase only,** the kept ends of repaired logs too: `local.reset` (Settings → Erase) and the wipe of "Join and
   erase" (`LocalWipe`). When a file can't be deleted, both answer an error; Settings then says
   that the erase did not finish. Until the next try or a restart that page saves nothing; the next
-  try, also after a restart in the empty app (past its first-run screen), deletes the rest. "Start new" and a restore
-  on the loss screen keep it: the page sends `local.reset {keep: true}` there, and only there.
+  try, also after a restart in the empty app (past its first-run screen), deletes the rest. "Start new"
+  on the loss screen keeps it: the page sends `local.reset {keep: true}` there, and only there. A restore there
+  keeps it too: it sends no `local.reset`.
   Uninstalling removes it.
 - **Nothing reads it yet.** A repair is planned (bd med-4kmt.23).
+
+**Known limit in 1.0: the loss screen although the records are still on the phone.** After a save that a
+full phone refused, the engine's own mark "undo finished" can stand behind the half entry. The mark is
+harmless, but it is a write, so the repair above counts it as `behind` and the folder is set aside.
+The person sees the loss screen, and in 1.0 it stays after there is room again, until a restore or "Start
+new": nothing opens the folder yet, and 1.0 has no log of its own to rebuild from (later versions with a
+usable one do: [cloud-mode.md](cloud-mode.md), *Rebuild*). Seen once in 75 tries on WebView 161, never in 180 on 113 and 124; every confirmed save was in the
+folder. It survives "Start new" and goes only with an erase (Settings, or "Join and erase"), with
+the app's data cleared in Android's settings, or with uninstalling. Planned for the first update: repair this shape
+(bd med-4kmt.28) and bring the folder back (bd med-4kmt.23).
 
 Limits: each further damage adds a folder of a few MB until an erase, also on a full phone,
 where the engine's deletion used to make room for a restore. A restore that such a phone refuses can
@@ -2233,6 +2287,7 @@ Twin of iOS `Shell.swift` (bd med-o7zq.5, .9), in
   (gates, stash, kept into local mode, take/clear, `local.reset`, `open()`).
 
   Both modes: `ping`, `chrome`, `diag.append`, `diag.read` (replies the same text Copy diagnostics copies: redacted device header plus the stored log, with legacy `health … error <Class>: <message>` text cut by `Diag.scrub`; bd med-vjxz.2), `notifications.*`, `health.*`,
+  `widget.set` ([Today widget](#today-widget-bd-med-3p2h2)),
   `invite.pending` / `invite.clear` / `clipboard.read` ([Invite links](#the-shell-bd-med-nt9p5)),
   `app.openSettings` (no args → `true` once launched; bd med-r1j2.19: the camera-denied
   *Allow camera in Settings*, `media-capture.js` `openSettings`) — this app's page in system

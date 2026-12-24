@@ -1,3 +1,4 @@
+import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync, readdirSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
@@ -6,6 +7,7 @@ import * as realVault from '../../../domain/vault.js';
 import { loadFrontendEnv } from '../../../static/js/tests/helpers/frontend-harness.js';
 import { allowConsoleNoise } from '../../../static/js/tests/helpers/setup.js';
 import { reloadProviderDocument } from '../update-check.js';
+import { device, fixtureAccount, syncServer } from './helpers/two-devices.js';
 import { invalidateAndRefresh, evictTags, allRecordTags, notifyRecordsChanged, ORIGIN_UI } from '../sync.js';
 
 // cloud-boot.js is a self-executing classic script (not an ES module) that
@@ -1521,6 +1523,7 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
         readAllLiveRecords: async () => [],
         readAllRawRecords: async () => [],
         bootstrapIfNeeded: async () => {},
+        healMarkedStore: async () => true,
         // A merge passes a function of the current rows (read inside the
         // records lock); readAllRawRecords stands in for those rows here.
         replaceAllRecords: async (input, opts) => {
@@ -1571,6 +1574,242 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
     expect(sync.calls.forceSnapshot).toBe(0);
     expect(sync.calls.markForceSnapshotPending).toBe(0);
     expect(sync.calls.dropPendingForTypes).toHaveLength(0);
+  });
+
+  // bd med-w614: a store marked incomplete. Against the real sync.js:
+  // sync.test.js "a restore on a marked store".
+  it.each([
+    ['the server cannot be reached: a merge is refused', false, 'merge', 'This device couldn\'t load all of your account\'s records yet, so nothing was merged. Your account is not changed.'],
+    ['the server cannot be reached: a replace is refused', false, 'replace', /^Nothing was replaced\. This device must first load/],
+    ['the saved state stays unreadable: a merge is refused', true, 'merge', /so nothing was merged/],
+    ['the saved state stays unreadable: a replace goes through', true, 'replace', null],
+  ])('a store marked incomplete, %s', async (_what, healed, mode, refused) => {
+    const sync = syncModule({
+      isBootstrapped: async () => true,
+      healMarkedStore: async () => healed,
+      getSyncStatus: async () => ({ authExpired: false, integrityErrors: 1 }),
+    });
+    const window = await bootWithSync(sync);
+    const run = window.CloudVault.importAll(VAULT_JSON, { mode });
+    if (refused) await expect(run).rejects.toThrow(refused); else await run;
+    expect(sync.calls.order).toEqual(refused ? [] : ['mark', 'drop', 'replace', 'evict', 'snapshot', 'evict']);
+  });
+
+  // The same with the real sync.js: B's saved state holds the mailbox key, which
+  // no backup file carries, and this device could not read that saved state.
+  describe('a replace on a device that could not read the saved state', () => {
+    afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.resetModules(); });
+
+    async function markedDevice({ opened = true } = {}) {
+      const server = syncServer();
+      const ctx = await fixtureAccount();
+      const b = await device(server, ctx);
+      await b.sync.pullOnOpen(ctx);
+      await b.sync.writeRecord(ctx, 'inboxkey', { recordId: 'inboxkey', clientTs: 1, deleted: false, key: 'k' });
+      await b.sync.writeRecord(ctx, 'bp', { recordId: 'bp-1', clientTs: 1, deleted: false, systolic: 120, diastolic: 80 });
+      expect(await b.sync.flushConfirmed(ctx)).toBe(true);
+      expect(await b.sync.forceSnapshot(ctx)).toBe('synced');
+      server.snapshotGarbled = true;
+      const a = await device(server, ctx);
+      if (!opened) vi.stubGlobal('fetch', async () => { throw new TypeError('offline'); }); // the app starts offline
+      const { window } = await runBoot({
+        modules: {
+          'unlock.js': { warmUnlock: async () => ctx },
+          'apishim.js': { installApiShim: () => () => Promise.resolve(null), withMaterializationStopped: (fn) => fn() },
+          'sync.js': { ...a.sync, startReconnectAutoDrain: () => () => {} },
+          '/domain/vault.js': realVault,
+          'reminders.js': { scheduleReminderRecompute: () => {}, recomputeAndPush: async () => {} },
+          'mcp-responder.js': { refreshResponder: () => {} },
+        },
+      });
+      if (opened) await a.sync.pullOnOpen(ctx);
+      else await vi.waitFor(async () => expect((await a.sync.getSyncStatus(ctx)).offline).toBe(true));
+      expect((await a.sync.getSyncStatus(ctx)).integrityErrors).toBe(opened ? 1 : 0);
+      vi.stubGlobal('fetch', server.fetch);
+      const idb = indexedDB;
+      return { server, ctx, a: { ...a, use: () => vi.stubGlobal('indexedDB', idb) }, b, importAll: (opts, file = VAULT_JSON) => window.CloudVault.importAll(file, opts) };
+    }
+
+    it('readable by now: loaded first, so the mailbox key stays on the server and on B', async () => {
+      const { server, ctx, b, importAll } = await markedDevice();
+      server.snapshotGarbled = false;
+      expect((await importAll()).upload).toBe('synced');
+      b.use();
+      await b.sync.pullOnOpen(ctx);
+      expect(await b.ids(/^(inboxkey|bp-1)$/)).toEqual(['inboxkey']);
+      const c = await device(server, ctx);
+      await c.sync.pullOnOpen(ctx);
+      expect(await c.ids(/^(inboxkey|bp-1)$/)).toEqual(['inboxkey']);
+    });
+
+    it('offline: refused, nothing changed', async () => {
+      const { server, ctx, a, importAll } = await markedDevice();
+      await a.sync.writeRecord(ctx, 'bp', { recordId: 'bp-2', clientTs: 2, deleted: false, systolic: 120, diastolic: 80 });
+      const before = [...server.snapshots];
+      vi.stubGlobal('fetch', async () => { throw new TypeError('offline'); });
+      await expect(importAll()).rejects.toMatchObject({ alertTitle: 'Backup not restored' });
+      vi.stubGlobal('fetch', async () => new Response('{"snapshot_seq":')); // breaks off
+      await expect(importAll()).rejects.toMatchObject({ alertTitle: 'Backup not restored' });
+      expect(await a.ids(/^bp-/)).toEqual(['bp-2']);
+      expect(await a.sync.getSyncStatus(ctx)).toMatchObject({ integrityErrors: 1, importPending: false });
+      expect(server.snapshots).toEqual(before);
+    });
+
+    describe('the import is the first to load the account, unreadable', () => {
+      async function first() {
+        const m = await markedDevice({ opened: false });
+        m.server.requests.length = 0;
+        const later = Date.now() + 3600_000; // past the bootstrap backoff
+        vi.spyOn(Date, 'now').mockImplementation(() => later);
+        return m;
+      }
+
+      it('a merge is refused', async () => {
+        const { server, ctx, a, importAll } = await first();
+        const before = [...server.snapshots];
+        await expect(importAll({ mode: 'merge' })).rejects.toThrow(/so nothing was merged/);
+        expect(server.requests).toContain('GET snapshot');
+        expect((await a.sync.getSyncStatus(ctx)).integrityErrors).toBe(1);
+        expect(server.snapshots).toEqual(before);
+      });
+
+      it('a replace keeps what the readable changes above it hold', async () => {
+        const { server, ctx, a, b, importAll } = await first();
+        b.use();
+        await b.sync.writeRecord(ctx, 'voiceprovisioning', { recordId: 'voiceprovisioning', clientTs: 1, deleted: false, token: 't' });
+        expect(await b.sync.flushConfirmed(ctx)).toBe(true);
+        a.use();
+        expect((await importAll()).upload).toBe('synced');
+        server.snapshotGarbled = false;
+        const c = await device(server, ctx);
+        await c.sync.pullOnOpen(ctx);
+        expect(await c.ids(/^voiceprovisioning$/)).toEqual(['voiceprovisioning']);
+      });
+    });
+
+    // Restored here and refused by the server for good: this device has the only copy.
+    describe('a restore the server refused', () => {
+      const BACKUP = JSON.stringify({ format: 'medtracker-vault', version: 1, data: { diary: { notes: [{ content: 'only here', created_at: '2026-07-01T10:00:00Z' }] } } });
+      const texts = async (d, ctx) => (await d.sync.readAllLiveRecords(ctx)).filter((r) => r.recordType === 'note').map((r) => r.content);
+
+      async function refused() {
+        const m = await markedDevice();
+        m.server.snapshotStatus = 400; // too large: PostSnapshot, internal/cloudserver/sync.go
+        expect((await m.importAll({}, BACKUP)).upload).toBe('rejected');
+        expect(await texts(m.a, m.ctx)).toEqual(['only here']);
+        m.server.snapshotGarbled = false; // a reload would succeed now
+        return m;
+      }
+      async function restart(m) {
+        m.a.use();
+        const idb = indexedDB;
+        const again = await device(m.server, m.ctx);
+        vi.stubGlobal('indexedDB', idb);
+        return again;
+      }
+
+      it('stays at the next start, and is still called local-only', async () => {
+        const m = await refused();
+        const again = await restart(m);
+        await again.sync.pullOnOpen(m.ctx);
+        expect(await texts(again, m.ctx)).toEqual(['only here']);
+        expect(await again.sync.getSyncStatus(m.ctx)).toMatchObject({ importRejected: true });
+        expect(await again.sync.describeSyncStatus(m.ctx)).not.toContain('close the app and open it again'); // it would not help
+      });
+
+      it('stays when a second replace is refused offline', async () => {
+        const m = await refused();
+        vi.stubGlobal('fetch', async () => { throw new TypeError('offline'); });
+        await expect(m.importAll()).rejects.toMatchObject({ alertTitle: 'Backup not restored' });
+        vi.stubGlobal('fetch', async () => new Response('{"snapshot_seq":')); // breaks off
+        await expect(m.importAll()).rejects.toMatchObject({ alertTitle: 'Backup not restored' });
+        expect(await texts(m.a, m.ctx)).toEqual(['only here']);
+        expect(await m.a.sync.getSyncStatus(m.ctx)).toMatchObject({ importRejected: true });
+      });
+
+      it('stays when a merge is refused', async () => {
+        const m = await refused();
+        await expect(m.importAll({ mode: 'merge' })).rejects.toThrow(/so nothing was merged/);
+        expect(await texts(m.a, m.ctx)).toEqual(['only here']);
+      });
+
+      it('a second replace that lands keeps the mailbox key', async () => {
+        const m = await refused();
+        m.server.snapshotStatus = 0;
+        expect((await m.importAll()).upload).toBe('synced');
+        const c = await device(m.server, m.ctx);
+        await c.sync.pullOnOpen(m.ctx);
+        expect(await c.ids(/^(inboxkey|bp-1)$/)).toEqual(['inboxkey']);
+        expect(await texts(c, m.ctx)).toEqual([]);
+      });
+
+      it('a replace over an import that still waits keeps the mailbox key', async () => {
+        const m = await markedDevice();
+        await m.a.sync.markForceSnapshotPending(); // as an older version left it
+        m.server.snapshotGarbled = false;
+        expect((await m.importAll()).upload).toBe('synced');
+        const c = await device(m.server, m.ctx);
+        await c.sync.pullOnOpen(m.ctx);
+        expect(await c.ids(/^(inboxkey|bp-1)$/)).toEqual(['inboxkey']);
+      });
+
+      it('made in one tab while another starts, whichever status read it lands after: stays', async () => {
+        const get = IDBObjectStore.prototype.get;
+        for (let nth = 1; nth <= 6; nth += 1) {
+          const m = await markedDevice();
+          const again = await restart(m);
+          m.server.snapshotGarbled = false;
+          let reads = 0;
+          IDBObjectStore.prototype.get = function patched(key) {
+            const req = get.call(this, key);
+            if (key === 'importRejected' && ++reads === nth) { // readMeta's last key
+              const tx = this.transaction.db.transaction(['records', 'sync_meta'], 'readwrite'); // queued right behind that read
+              tx.objectStore('records').clear();
+              tx.objectStore('records').put({ recordId: 'note-1', recordType: 'note', clientTs: 1, deleted: false, content: 'only here' });
+              tx.objectStore('sync_meta').put('another-import', 'importGen');
+              tx.objectStore('sync_meta').put(true, 'importRejected');
+            }
+            return req;
+          };
+          try { await again.sync.pullOnOpen(m.ctx); } finally { IDBObjectStore.prototype.get = get; }
+          expect(reads).toBeGreaterThanOrEqual(nth);
+          expect(await texts(again, m.ctx), `after read ${nth}`).toEqual(['only here']);
+        }
+      });
+
+      it('made in one tab while another is reloading the store: stays', async () => {
+        const m = await markedDevice();
+        const again = await restart(m);
+        let release;
+        const asked = new Promise((resolve) => {
+          vi.stubGlobal('fetch', async (url, init) => {
+            const res = await m.server.fetch(url, init);
+            if (String(url).endsWith('/snapshot') && !init?.method && !release) await new Promise((r) => { release = r; resolve(); });
+            return res;
+          });
+        });
+        m.server.snapshotGarbled = false;
+        const reload = again.sync.pullOnOpen(m.ctx);
+        await asked;
+        m.server.snapshotGarbled = true;
+        m.server.snapshotStatus = 400;
+        expect((await m.importAll({}, BACKUP)).upload).toBe('rejected');
+        m.server.requests.length = 0;
+        release();
+        await reload;
+        expect(m.server.requests).toEqual([]); // no pull over it either
+        expect(await texts(again, m.ctx)).toEqual(['only here']);
+      });
+    });
+
+    it('still unreadable: goes through, as the way out', async () => {
+      const { server, ctx, importAll } = await markedDevice();
+      expect((await importAll()).upload).toBe('synced');
+      server.snapshotGarbled = false;
+      const c = await device(server, ctx);
+      await c.sync.pullOnOpen(ctx);
+      expect((await c.sync.getSyncStatus(ctx)).integrityErrors).toBe(0);
+    });
   });
 
   it('wipes and forces a snapshot once bootstrapped', async () => {
