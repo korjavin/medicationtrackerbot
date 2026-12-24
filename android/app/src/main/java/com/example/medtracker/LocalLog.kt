@@ -45,6 +45,9 @@ object LocalLog {
     private val logs = HashMap<File, LogFile>() // worker only
     internal val told = HashSet<String>() // worker only: the failure kinds that already have their line
 
+    /** Tests, on [worker]: the next op looks at the files again, as after a start. */
+    internal fun forget() = logs.clear()
+
     private fun dir(c: Context, address: String): File {
         require(LocalOrigin.validHost(address)) // one directory name, whatever the caller
         return File(File(c.noBackupFilesDir, "log"), address)
@@ -239,7 +242,10 @@ class LogFile(
         return gen to again(s, bodies = true).second.map { it.body!! }
     }
 
-    /** True only when nothing is left, also after a power loss. The log itself goes last: false mostly leaves it whole. */
+    /**
+     * True only when nothing is left, also after a power loss. The log itself goes last: false mostly leaves
+     * it whole. Never reads the file: a damaged or unreadable log goes the same way.
+     */
     fun erase(): Boolean {
         known = null
         dir.listFiles()?.sortedBy { it == file }?.all { it.delete() }

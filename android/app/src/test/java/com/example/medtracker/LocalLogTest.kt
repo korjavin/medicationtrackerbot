@@ -221,6 +221,36 @@ class LocalLogTest {
         }
     }
 
+    /** An erase never reads the log first: one nobody can read must still go, or fail and change nothing. */
+    @Test
+    fun aLogThatCannotBeReadIsErasedToo() {
+        val file = File(dir, "active")
+        val faults = mapOf<String, () -> Unit>(
+            "damaged" to { file.writeBytes(file.readBytes().also { it[20] = (it[20] + 1).toByte() }) },
+            "unreadable" to { assertTrue(file.setReadable(false)) },
+            "empty" to { file.writeBytes(ByteArray(0)) },
+            "nothing but noise" to { file.writeBytes(ByteArray(5000) { it.toByte() }) },
+            "only a temp file" to { file.delete() },
+        )
+        for ((fault, make) in faults) for ((name, erase) in erasers) for (looked in listOf(false, true)) {
+            val what = "$fault, $name, $looked"
+            start()
+            File(dir, "active.tmp").writeText("left by a stop")
+            make()
+            LocalLog.worker.submit(Runnable { LocalLog.forget() }).get() // as after a start
+            if (looked) assertEquals(what, if (fault == "only a temp file") "no log" else "read failed", error("log.read"))
+            LocalState.set(c, LocalState.HAS_DATA)
+            val stuck = File(dir, "stuck/x").apply { mkdirs() }
+            val length = file.length()
+            assertFalse("$what: stuck", erase(::drain))
+            assertEquals("$what: stuck", LocalState.HAS_DATA, LocalState.get(c))
+            assertEquals("$what: stuck", length, file.length())
+            stuck.parentFile!!.deleteRecursively()
+            assertTrue(what, erase(::drain))
+            assertFalse(what, dir.exists())
+        }
+    }
+
     /** S9a: what a kill finds between the steps. The log goes first; the state, and so the wipe, only after it. */
     @Test
     fun aKillRightAfterTheLogIsGoneLeavesTheStateAndTheStore() {
@@ -424,8 +454,12 @@ class LocalLogTest {
         for ((op, args) in ops - "log.erase") {
             assertEquals(op, if (op == "log.info" || op == "log.read") "read failed" else "write failed", error(op, args))
         }
-        assertEquals("write failed", error("log.begin", JSONObject().put("gen", "generation-2").put("old", "drop")))
         assertEquals(broken.toList(), file.readBytes().toList())
+        for (old in listOf(null, "drop", "keep", "aside", "other")) for (g in listOf(GEN, "generation-2")) {
+            val want = if (old == null || old == "drop") "write failed" else "unsupported: old"
+            assertEquals("$old", want, error("log.begin", JSONObject().put("gen", g).put("old", old)))
+            assertEquals("$old", broken.toList(), file.readBytes().toList())
+        }
         // The way to start over on purpose.
         ok("log.erase")
         start()
