@@ -1,14 +1,16 @@
-// A dose reminder that falls due while the app sends its lists (bd med-9chj), local mode, a real medication:
-// 1. repeats on, 2. repeats off: the app was closed and is opened just before the dose is due. A list the page
-//    sends then sets the alarm again, and Android lets that go off 5 s later at the earliest; the next list (the
-//    same start's, or the one of a short look at the home screen) comes after the dose's time, before the alarm.
-//    The reminder rings, once.
-// 3. the same with the page open and the dose taken just before its time: it stays quiet.
+// A dose reminder that falls due while the app starts (bd med-9chj), local mode, a real medication:
+// 1. repeats on, 2. repeats off: the closed app is opened some seconds before the dose is due, nothing else. The
+//    page's list then comes after the dose's time and before its alarm: a start sends up to three lists, each sets
+//    the alarm again and Android lets that go off 5 s later at the earliest, or the alarm waits for the app's busy
+//    main thread. The reminder rings, once, and opening the app again does not ring it a second time.
+// 3. the page open, its list 2-3 s before the time, the dose taken after it: it stays quiet.
 // The order is read from the shell's own log lines (Notifications: arm / fire); a try in which it did not come
 // about proves nothing and is made again. results.reminderDueStart has every try.
 
 const DE_PREFS = `/data/user_de/0/${process.env.QA_PKG || 'com.example.medtracker'}/shared_prefs/reminders.xml`;
-const MAX_TRIES = 6;
+/** Seconds from the opening to the dose, less the usual time to the first list: one per try. */
+const SHIFTS = [1.5, 0, 2, -1, 1, -2, 2.5, 0.5];
+const WANT = 2;
 
 // No retry: a run that lost a ring must stay red.
 export const retry = false;
@@ -62,18 +64,14 @@ export default async function reminderDueStart(ctx) {
     }
     return { slot, id, tag: `s:${slot}` };
   };
-  /**
-   * What the log says of the dose: `forced` = a list set its alarm less than 5 s before the time, so
-   * the alarm could not go off in time, and a later list came after the time and before any fire.
-   */
+  /** What the log says of the dose: `forced` = a list came after its time and before the reminder had rung. */
   const verdict = async (slot, from) => {
     const l = await lines(from);
-    const rel = l.map((x) => ({ ...x, t: +(x.t - slot).toFixed(2) }));
     const rings = l.filter((x) => x.fire === slot && x.due > 0);
-    const lastBefore = l.filter((x) => x.arm === slot && x.t < slot).at(-1);
     const after = l.find((x) => x.arm && x.t >= slot);
-    const forced = !!lastBefore && lastBefore.t > slot - 5 && !!after && !(rings[0]?.t < after.t);
-    return { forced, rings: rings.length, ringAt: rings[0] && +(rings[0].t - slot).toFixed(2), log: rel.filter((x) => x.t > -15 && x.t < 30) };
+    const forced = !!after && !(rings[0]?.t < after.t);
+    return { forced, rings: rings.length, ringAt: rings[0] && +(rings[0].t - slot).toFixed(2),
+      log: l.map((x) => ({ ...x, t: +(x.t - slot).toFixed(2) })).filter((x) => x.t > -15 && x.t < 60) };
   };
 
   await shell(`pm clear ${pkg}`);
@@ -87,7 +85,7 @@ export default async function reminderDueStart(ctx) {
   });
 
   // How long this device's starts take from the tap to the first list.
-  let lead = 3;
+  let usual = 0;
   await ctx.step('how soon a start sends its lists', async () => {
     await newDose(page);
     r.starts = [];
@@ -103,59 +101,64 @@ export default async function reminderDueStart(ctx) {
     }
     const first = r.starts.map((s) => s[0]).sort((a, b) => a - b)[1];
     expect(first > 0, `no list after a start: ${JSON.stringify(r.starts)}`);
-    lead = first + 2;
-    r.lead = lead;
+    usual = first;
   });
 
-  async function until(name, one) {
-    for (let i = 1; i <= MAX_TRIES; i++) {
-      const t = { name, try: i, ...(await one()) };
+  const failures = [];
+  /** Tries until the order came about WANT times; `check` judges a try, `always`: one without the order too. */
+  async function until(name, check, one, always) {
+    let n = 0;
+    for (const [i, shift] of SHIFTS.entries()) {
+      const t = { name, try: i + 1, ...(await one(shift)) };
       r.tries.push(t);
       ctx.log('due-start', JSON.stringify(t));
-      if (t.forced) return t;
+      if ((t.forced || always) && !check(t)) failures.push(`${name}, try ${t.try}: rang ${t.rings} times, in the shade: ${t.inShade}`);
+      if (t.forced && ++n === WANT) return;
     }
-    throw new Error(`${name}: the order never came about in ${MAX_TRIES} tries`);
+    failures.push(`${name}: the order came about ${n} times in ${SHIFTS.length} tries, not ${WANT}`);
   }
+  const once = (t) => t.rings === 1 && t.inShade;
+  const quiet = (t) => !t.rings && !t.inShade;
 
-  const opened = async () => {
+  const opened = async (shift) => {
     page = await open();
     const { slot, tag } = await newDose(page);
     await close();
+    const lead = Math.max(usual + shift, 0.5);
     const go = slot - lead;
     await at(Math.floor(go), (go % 1) * 1000, main);
-    // A short look at the home screen and back: the page sends its list again, as on every return.
-    await at(slot, 300, `input keyevent KEYCODE_HOME; ${main}`);
-    await sleep(25_000);
-    return { ...(await verdict(slot, slot - 15)), inShade: await posted(tag) };
+    await sleep((lead + 15) * 1000);
+    const inShade = await posted(tag);
+    // Opened again: what has rung stays silent.
+    await close();
+    await open();
+    await sleep(10_000);
+    return { lead: +lead.toFixed(2), ...(await verdict(slot, slot - 15)), inShade };
   };
 
-  const failures = [];
-  const rings = (t) => { if (t.rings !== 1 || !t.inShade) failures.push(`${t.name}: rang ${t.rings} times, in the shade: ${t.inShade}`); };
-
-  await ctx.step('opened just before the dose is due, repeats on', async () => rings(await until('repeats on', opened)));
+  await ctx.step('opened just before the dose is due, repeats on', () => until('repeats on', once, opened, true));
   await ctx.shot('after-repeats-on');
   await ctx.step('the same with repeats off', async () => {
     page = await open();
     r.repeatPref = await page.evaluate(() => window.apiCall('/api/reminders/repeat', 'POST', { med: 'off' }));
     await sleep(3000);
-    rings(await until('repeats off', opened));
+    await until('repeats off', once, opened, true);
   });
   await ctx.shot('after-repeats-off');
 
   await ctx.step('taken just before its time: quiet', async () => {
-    const t = await until('taken', async () => {
+    await until('taken', quiet, async () => {
       page = await open();
       const { slot, id, tag } = await newDose(page);
-      // A return to the front sets the alarm again 3 s before the time, then the dose is taken.
-      await at(slot - 4, 0, `input keyevent KEYCODE_HOME; ${main}`);
-      await at(slot - 2, 0, 'true');
+      // The return to the front sends a list 2-3 s before the time; taking the dose sends the next one 2 s later.
+      await at(slot - 5, 0, `input keyevent KEYCODE_HOME; sleep 2; ${main}`);
+      await at(slot - 1, 0, 'true');
       const taken = await page.evaluate(([s, m]) => window.apiCall('/api/medications/confirm-schedule', 'POST', {
         scheduled_at: new Date(s * 1000).toISOString(), medication_ids: [m],
       }).then(() => Date.now() / 1000), [slot, id]);
       await sleep(25_000);
       return { ...(await verdict(slot, slot - 15)), takenAt: +(taken - slot).toFixed(2), inShade: await posted(tag) };
     });
-    if (t.rings || t.inShade) failures.push(`taken: rang ${t.rings} times, in the shade: ${t.inShade}`);
   });
   await ctx.shot('after-taken');
   ctx.log('reminderDueStart', JSON.stringify(r, null, 2));
