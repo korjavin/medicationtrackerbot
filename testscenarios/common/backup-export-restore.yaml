@@ -9,10 +9,10 @@ steps:
   - Restore from the file
 invariants:
   - 'Every record is back: medications and doses, BP, weight, food, workouts, sleep, settings'
-  - With the passphrase field focused, the export button is fully above the keyboard and its bar, and one tap exports
+  - On iOS, with the passphrase field focused, the export button is fully above the keyboard and its bar, and one tap exports
   - A wrong or corrupt file is refused and nothing is replaced
   - Restore from a file replaces this device’s records after the typed REPLACE confirm; it offers no Merge
 covered_by:
   web: 'web/static/js/tests/settings.importexport.test.js#testscenarios: Settings → Backup over the real account store'  # export → erase → restore vs tests/fixtures/vault-v1.json; wrong/corrupt refused; typed file Replace (move-pickup Merge is separate, ruling17664/17666)
   android: android/qa/scenarios/file-backup.mjs#fileBackup  # real SAF Save/readback/erase/same-file Replace/corrupt refusal; Replace-only catalogue ruling Archie17664/Miles17666
-  ios: ios/UITests/FlowQABackupTests.swift#testBackupExportRestoreChain  # data part: native saved file, erase, typed Replace and no Merge, vault counts/settings, corrupt refusal
+  ios: manual  # ios/UITests/FlowQABackupTests.swift#testBackupExportRestoreChain (data part) covers the native saved file, erase, typed Replace and no Merge, vault counts/settings, corrupt refusal; it closes the keyboard first, so check by hand the export button above the keyboard's bar and the one tap (med-ip52)
