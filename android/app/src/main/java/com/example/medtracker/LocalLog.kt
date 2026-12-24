@@ -576,7 +576,6 @@ class LogFile(
         // An append without its last row is a stop's and was never answered. Where answered rows went bad, those
         // still whole count, but none behind the answered end: a failed append that could not be taken back.
         val to = sign?.name?.substringAfterLast('-')?.toLongOrNull() ?: if (answered.first == tag) answered.second else 0L
-        append.removeAll { (start, _) -> start >= to }
         take()
         return Seen(State(gen, complete || was, damaged, end, rows.size, rows.values.sumOf { it.chars.toLong() }), rows.values, stale)
     }
