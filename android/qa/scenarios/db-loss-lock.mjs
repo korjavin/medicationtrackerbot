@@ -12,7 +12,9 @@ export const retry = false;
 const FIRST = 20;
 const ODD = 5;
 
-export default async function dbLossLock(ctx) {
+export default (ctx) => run(ctx);
+/** `heldOnly`: only the two rows in which another process holds the lock (their first runs held it too briefly). */
+export async function run(ctx, heldOnly = false) {
   const { shell, sleep, log, pkg } = ctx;
   const lab = await makeLab(ctx);
   const { app } = lab.subjects;
@@ -36,7 +38,9 @@ export default async function dbLossLock(ctx) {
     }
     throw new Error(`the helper never said ${re}`);
   };
-  const send = (hold = 0) => shell(`am broadcast --include-stopped-packages -n ${pkg}/com.example.medtracker.DblLock --ei hold ${hold} > /dev/null`);
+  // In the background: `am broadcast` comes back only when the receiver has finished, so after the lock was let go.
+  const send = (hold = 0) => shell(`(am broadcast --include-stopped-packages -n ${pkg}/com.example.medtracker.DblLock --ei hold ${hold} > /dev/null 2>&1 &)`);
+  const stillHeldSince = async (t) => !/lock (free|in-use|error)/.test(await shell(`logcat -d -v epoch -T ${t} -s dbl; true`)) && Boolean(await shell(`pidof ${pkg}:qalock; true`));
   const tryLock = async () => { const t = await lab.now(); await sleep(20); await send(); return (await said(t, /lock (in-use|free|error \S+) pid=/))[1]; };
   const expect = (key, ok, ...more) => { count(key, ok ? 'ok' : 'WRONG'); if (!ok) wrong++; log(ok ? 'LOCK' : 'LOCK WRONG', key, ...more); };
   /** Starts the app without asking anything of the page; what it shows and what the engine says. */
@@ -48,19 +52,19 @@ export default async function dbLossLock(ctx) {
     for (const end = Date.now() + ms; Date.now() < end && !shown; await sleep(500)) shown = /dbl shown (\w+)/.exec(await shell(`logcat -d -v epoch -T ${t} | grep "dbl shown" | tail -1; true`))?.[1] || '';
     await sleep(2000);
     const l = await lab.logs(t);
-    return { shown: shown || 'nothing', alive: Boolean(await lab.alive()), deleted: l.lossLine || l.opens.some((o) => o.dataLoss === 'total'), opens: l.opens.map((o) => `${o.db}:${o.ev}${o.error ? ` ${o.error}` : ''}`).slice(0, 8), engine: l.chromium.slice(0, 4).map((x) => x.slice(0, 220)) };
+    return { shown: shown || 'nothing', alive: Boolean(await lab.alive()), deleted: l.chromium.some((x) => /corrupted \(and deleted\)|Got corruption/.test(x)) || l.opens.some((o) => o.dataLoss === 'total'), opens: l.opens.map((o) => `${o.db}:${o.ev}${o.error ? ` ${o.error}` : ''}`).slice(0, 8), engine: l.chromium.slice(0, 4).map((x) => x.slice(0, 220)) };
   };
 
   log('PART', 'lock', await shell('dumpsys webviewupdate | grep -i "current webview package"'));
   const has = await lab.hasCut();
-  const STARTS = has ? 200 : 25;
+  const STARTS = heldOnly ? 0 : has ? 200 : 25;
   /** The cut's own words now, all of them: the main process and the helper's write into the same list. */
   const kinds = async () => (await lab.cutLines()).map((l) => l.kind);
   await lab.seedApp(); await lab.keepAll(app, 'whole');
   await lab.place(app, 'whole'); const base = (await lab.fullStart(app)).ids;
   const kept = (f) => !f.loss && base.every((x) => f.ids.includes(x));
 
-  for (let i = 0; i < FIRST; i++) await attempt('engine first', i, async () => {
+  if (!heldOnly) for (let i = 0; i < FIRST; i++) await attempt('engine first', i, async () => {
     await lab.place(app, 'whole');
     const page = await lab.start(app); await sleep(1500);
     if (i % 2) { await lab.stream(app, page, 1_000_000 + i * 10_000); await sleep(800); }
@@ -88,7 +92,7 @@ export default async function dbLossLock(ctx) {
     const t = await lab.now(); await sleep(20); await send(55_000);
     const holder = (await said(t, /lock holding pid=(\d+)/))[1];
     const held = await look(12_000);
-    const stillHeld = /lock free/.test(await shell(`logcat -d -v epoch -T ${t} -s dbl; true`)) ? 'no' : 'yes';
+    const stillHeld = (await stillHeldSince(t)) ? 'yes' : 'no';
     const during = await lab.whole(app);
     await halt();
     const f = await lab.fullStart(app);
@@ -104,6 +108,7 @@ export default async function dbLossLock(ctx) {
     await lab.putFile(app, name, Buffer.concat([b, b.subarray(p.last.off, p.last.off + 7 + Math.floor(p.last.len / 2))]));
     await lab.clearLines(); const before = await lab.whole(app);
     const first = await lab.wake(); const same = before === (await lab.whole(app));
+    if (!(await stillHeldSince(t))) throw new Error('the helper let go too early: not a try');
     await halt(); await lab.clearLines();
     const next = await lab.wake(); await halt();
     const f = await lab.fullStart(app);
@@ -132,7 +137,7 @@ export default async function dbLossLock(ctx) {
     'not readable': [(l) => `chmod 000 ${l}`, (l) => `chmod 600 ${l}`],
     folder: [(l) => `rm ${l}; mkdir ${l}`, (l) => `rmdir ${l}; touch ${l}`],
   };
-  if (!has) for (let i = 0; i < ODD; i++) for (const [name, [spoil, mend]] of Object.entries(odd)) await attempt(`odd | ${name}`, i, async () => {
+  if (!has && !heldOnly) for (let i = 0; i < ODD; i++) for (const [name, [spoil, mend]] of Object.entries(odd)) await attempt(`odd | ${name}`, i, async () => {
     const lock = `${app.dir}/LOCK`;
     await lab.place(app, 'whole'); await lab.as(spoil(lock));
     const java = await tryLock(); await halt();
