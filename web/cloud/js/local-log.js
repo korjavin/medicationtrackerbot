@@ -44,6 +44,10 @@ const OP = 'log.append';
 // Past it a call counts as failed; sent again it is harmless (the log keeps the
 // highest stamp per id).
 export const LOG_ANSWER_MS = 15_000;
+// The sender's log.info: at a start the shell may check and rewrite the whole
+// log first (5 s for 50,000 entries on WebView 113). Only the sends wait for
+// it; the reminders have their own limit (lossChecked).
+export const LOG_INFO_ANSWER_MS = 60_000;
 // Rows per read: a save waits for the read it meets, so it stays small.
 const READ_ROWS = 500;
 // What an entry costs beside its body, id and type.
@@ -174,7 +178,7 @@ export function startLog({ win }) {
     try {
       return await Promise.race([
         native.call(op, args),
-        new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('no answer')), LOG_ANSWER_MS); }),
+        new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('no answer')), op === 'log.info' ? LOG_INFO_ANSWER_MS : LOG_ANSWER_MS); }),
       ]);
     } finally {
       clearTimeout(timer);

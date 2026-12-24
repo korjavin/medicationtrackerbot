@@ -15,7 +15,7 @@ import { createShellLog, expectLogEqualsStore as expectEqual } from './helpers/s
 import { localRecordsPort, mintLogGen, onLocalStoreGone, readAllLocalRecords, replaceAllRecords } from '../../../cloud/js/sync.js';
 import { cancelReminderRecompute } from '../../../cloud/js/reminders.js';
 import { materializationSettled } from '../../../cloud/js/apishim.js';
-import { LOG_ANSWER_MS } from '../../../cloud/js/local-log.js';
+import { LOG_ANSWER_MS, LOG_INFO_ANSWER_MS } from '../../../cloud/js/local-log.js';
 import { allowConsoleNoise } from './helpers/setup.js';
 
 const read = (path) => readFileSync(fileURLToPath(new URL(path, import.meta.url)), 'utf8');
@@ -191,9 +191,9 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
     const bodyOf = (id) => { const e = entry(id); return e && JSON.parse(e.body); };
     const sentIds = () => logCalls('log.append').flatMap((c) => c.args.rows.map((r) => JSON.parse(r.id)));
     // The answer limit of a log call runs out after 30 ms.
-    function shortLimit() {
+    function shortLimit(limits = [LOG_ANSWER_MS, LOG_INFO_ANSWER_MS]) {
         const real = globalThis.setTimeout;
-        vi.spyOn(globalThis, 'setTimeout').mockImplementation((fn, ms, ...rest) => real(fn, ms === LOG_ANSWER_MS ? 30 : ms, ...rest));
+        vi.spyOn(globalThis, 'setTimeout').mockImplementation((fn, ms, ...rest) => real(fn, limits.includes(ms) ? 30 : ms, ...rest));
     }
     async function loseDatabase() {
         closePage();
@@ -1658,6 +1658,40 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
             await vi.waitFor(() => expect(shell.state).toBe('lost'));
             await wait();
             expect(env.window.LocalNotifications.schedule).not.toHaveBeenCalled();
+        });
+
+        it('a shell that needs 20 s for its first answer: reminders are set at once, saves wait, then all is sent', async () => {
+            await withLog();
+            shell.on['log.info'] = () => wait(20000);
+            await boot();
+            expect(env.window.LocalNotifications.schedule).toHaveBeenCalled();
+            await put(90);
+            await wait(16000);
+            expect(logCalls().map((c) => c.op)).toEqual(['log.info']);
+            expect(await waitingIds()).toContain('w-90');
+            await vi.waitFor(() => expect(bodyOf('w-90')).toBeDefined(), { timeout: 10000 });
+            await settled();
+            await expectLogEqualsStore();
+        }, 40000);
+
+        it('a shell that tells of the loss after the limit of the reminders: the same as in time, and what was saved meanwhile stays', async () => {
+            const before = await withLog();
+            await loseDatabase();
+            shell.state = 'none';
+            shortLimit([LOG_ANSWER_MS]);
+            let answer;
+            shell.on['log.info'] = () => new Promise((resolve) => { answer = resolve; });
+            await boot();
+            expect(env.window.LocalNotifications.schedule).toHaveBeenCalled();
+            const added = await put(90);
+            shell.on = {};
+            answer();
+            await vi.waitFor(() => expect(shell.state).toBe('lost'));
+            vi.restoreAllMocks();
+            await boot();
+            expect(verdict).toBe('lost');
+            expect(await rebuild({ auto: true })).toBe('done');
+            expect(await stored()).toEqual(expect.arrayContaining([...before, expect.objectContaining({ recordId: added.recordId })]));
         });
 
         it('a silent shell stops the reminders of an empty app for 15 s only, and the loss screen will not say that the old ones ring', async () => {
