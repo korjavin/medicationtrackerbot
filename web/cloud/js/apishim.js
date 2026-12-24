@@ -1132,6 +1132,21 @@ export function createApiRouter(ctx, {
     const doseAct = async (args) => {
       const res = await intake.act(args).catch((err) => {
         if (err && err.code === 'bad_request') err.status = 400;
+        // The doses before the one the store failed are saved: they must not ring again.
+        if (saveFailure(err)?.saveUnsure) {
+          scheduleReminderRecompute(ctx, { records, timeZone });
+          // Telegram's chain too (an account only). Only for slots with a dose the
+          // store shows as acted on, so an empty store ends no chain; a dose still
+          // due there keeps ringing. Not awaited: the message comes first.
+          if (!portFactory && ['take', 'skip'].includes(args.action)) {
+            const ids = new Set(args.occIds.map(String));
+            records.listRaw('intake')
+              .then((rows) => reconcileChains(rows
+                .filter((r) => !r.deleted && ids.has(String(r.recordId)) && ['TAKEN', 'SKIPPED'].includes(r.status))
+                .map((r) => Date.parse(r.scheduled_at))))
+              .catch((e) => console.error('[cloud shim] chain reconcile after a failed save', e));
+          }
+        }
         throw err;
       });
       // A snooze uploads its snooze-end reminder at once, alongside the chain
@@ -1966,7 +1981,10 @@ export function createApiRouter(ctx, {
       }
       return result;
     } catch (err) {
-      throw method === 'GET' ? err : saveFailure(err); // the whole tap, all its reads and saves
+      if (method === 'GET') throw err;
+      // opts.deleting: the person pressed Delete. Not the method: saving a plan
+      // or un-ticking a tracker sends a DELETE too.
+      throw saveFailure(err, { deleting: opts.deleting }); // the whole tap, all its reads and saves
     }
   }
 
@@ -2058,8 +2076,16 @@ export function installApiShim(ctx, {
   // to the AI + search endpoints) call these directly, entirely outside the
   // router's route table: the AI provider call and the food-DB search both go
   // straight from the browser, never through any /api surface.
-  targetWindow.CloudFoodAI = foodAI;
-  targetWindow.CloudWorkoutSheetAI = workoutSheetAI;
+  // Their saves don't pass shimCall either, and they count a failed item instead
+  // of throwing: one that the store failed gets its text here (bd med-e20g).
+  const unsure = (res) => [res, ...(res?.errors || [])].map((e) => saveFailure(e)).find((e) => e?.saveUnsure);
+  const directSave = (save) => async (...args) => {
+    const res = await save(...args).catch((err) => { throw unsure(err) || err; });
+    if (unsure(res)) throw unsure(res);
+    return res;
+  };
+  targetWindow.CloudFoodAI = { ...foodAI, logParsedItems: directSave(foodAI.logParsedItems) };
+  targetWindow.CloudWorkoutSheetAI = { ...workoutSheetAI, logSheetAsSession: directSave(workoutSheetAI.logSheetAsSession) };
   // The operator's and the trial AI provider's public names for the classic
   // scripts' copy (bd med-w6gx.43).
   targetWindow.operatorName = () => operatorName(targetWindow.document);

@@ -1263,7 +1263,7 @@ async function unlogPastIntake(intakeId) {
     const handles = [await _applyOptimisticTimeline((rows) => rows.filter((r) => String(r.occId) !== String(intakeId)))];
     let res;
     try {
-        res = await apiCall(`/api/medications/log-past/${encodeURIComponent(intakeId)}`, 'DELETE');
+        res = await apiCall(`/api/medications/log-past/${encodeURIComponent(intakeId)}`, 'DELETE', null, { deleting: true });
     } catch (e) {
         await _rollbackOptimistic(handles);
         throw e;
