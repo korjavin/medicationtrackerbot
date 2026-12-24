@@ -1308,7 +1308,7 @@
 
     function trackerToast(message, detail, onUndo) {
         const toast = (typeof window !== 'undefined' && typeof window.safeToast === 'function')
-            ? window.safeToast(message, 'success', { detail, action: { label: 'Undo', onClick: onUndo } })
+            ? window.safeToast(message, 'success', { detail, action: { label: 'Undo', onClick: onUndo }, tapPause: true })
             : null;
         const sheet = doc().getElementById(TRACKER_SHEET_ID);
         if (toast && toast.root && toast.root.parentElement && sheet && !sheet.classList.contains('hidden')) {

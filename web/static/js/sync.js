@@ -228,10 +228,10 @@ const SyncManager = {
     //   action    — { label, onClick } button (e.g. Undo); clicking dismisses
     //   actions   — several of those (e.g. Undo + Retry)
     //   duration  — ms before auto-dismiss; 0 keeps it up. Default 3s, 5s with an action
-    //   tapPause  — true after a dose action: the toast can appear under the
+    //   tapPause  — true when a tap brings it up: the toast can appear under the
     //               finger that just tapped, so its buttons are dead for the
     //               first 1.5 s (bd med-jr5c), and again when a tap moves it (a new
-    //               toast, or a newer one's button); duration doesn't count that time
+    //               toast, or a newer one's button; not with duration 0); duration doesn't count that time
     //   onDismiss — called once when the toast leaves (timeout, action, dismiss())
     //   className — extra class on the toast root (a JS hook for callers)
     // Returns { root, dismiss }.
@@ -270,7 +270,7 @@ const SyncManager = {
         let gone = false;
         // The older toasts sit above this one: when it comes, or its button is
         // pressed and it goes, they move, perhaps under the finger that just
-        // tapped, so a dose action's Undo there pauses again.
+        // tapped, so such an Undo there pauses again.
         const olderMove = () => {
             for (let t = toast.previousElementSibling; t; t = t.previousElementSibling) if (t._wgPause) t._wgPause();
         };
@@ -331,7 +331,9 @@ const SyncManager = {
         toast._wgDismiss = dismiss;
 
         if (o.tapPause && actions.length) {
-            toast._wgPause = pause;
+            // duration 0: the caller ends it (a row delete's timer), so it can't stay
+            // longer; a second pause would only take the time to press Undo.
+            if (duration > 0) toast._wgPause = pause;
             pause();
         } else if (duration > 0) timer = setTimeout(dismiss, duration);
         return { root: toast, dismiss };
