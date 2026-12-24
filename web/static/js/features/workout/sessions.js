@@ -434,6 +434,7 @@ function _emptyOtherSessionBoxes(strip, keep) {
 function _placeSessionStrip(strip) {
     const at = _sessionBox();
     _emptyOtherSessionBoxes(strip, at);
+    strip._snap.keep(null);
     if (!_stripStandsOn(strip, at)) strip.scrollLeft = strip.children[at].offsetLeft;
 }
 

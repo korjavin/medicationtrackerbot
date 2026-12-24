@@ -35,7 +35,8 @@
             if (off()) return;
             if (kept && !held.size) {
                 if (far(strip, kept) > 1 && tries-- > 0) { place(kept); return; }
-                kept = null;
+                // Standing there can still be before the engine's snap back: a few quiet times more.
+                if (late-- > 0) wait(); else kept = null;
             }
             if (opts.now && opts.now()) { tries = 3; return; }
             const left = strip.scrollLeft;
@@ -92,7 +93,7 @@
             reset: () => { held.clear(); tries = 3; kept = null; },
             // The box a button went to while a finger holds the page: at its lift the engine
             // still snaps for that finger, back to where it was.
-            keep: (box) => { if (held.size) kept = box; },
+            keep: (box) => { kept = held.size ? box : null; },
             held: () => held.size > 0,
             // To wait for before a moving strip is hidden or replaced (null: nothing).
             // Chromium 141 keeps a snap that is cut short, and the next touch, even on

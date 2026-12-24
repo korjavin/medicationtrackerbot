@@ -1469,6 +1469,29 @@ describe('Workout session takeover (med-xso6.21)', () => {
             await later(400);
             expect([window._sessionBox(), view().at, live()]).toEqual([1, 1, [1]]);
 
+            // A slow phone: the press's own scrollend comes after the lift, the snap back later still.
+            touch('touchstart', 0, [0]);
+            dragTo(1.7);
+            foot('prev').click();
+            touch('touchend', 0, []);
+            strip().dispatchEvent(new window.Event('scrollend'));
+            await later(200);
+            dragTo(2);
+            strip().dispatchEvent(new window.Event('scrollend'));
+            await later(400);
+            expect([window._sessionBox(), view().at, live()]).toEqual([1, 1, [1]]);
+
+            // Next pressed again right after that lift counts on from there.
+            touch('touchstart', 0, [0]);
+            dragTo(0.3);
+            foot('next').click();
+            touch('touchend', 0, []);
+            await later(50);
+            foot('next').click();
+            await later(900);
+            expect([window._sessionBox(), view().at, live()]).toEqual([2, 2, [2]]);
+            foot('prev').click();
+
             // A new finger ends that: its swipe goes where it goes.
             touch('touchstart', 0, [0]);
             dragTo(1.3);

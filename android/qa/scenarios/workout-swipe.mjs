@@ -766,7 +766,7 @@ async function swipes(ctx, r) {
       await points('touchEnd', []);
       const s = await settled();
       tries.push({ at, dir, box: s.box });
-      expectAt(s, to, `${dir} from ${at}`);
+      expectAt(s, to, `${dir} from ${at}, the touch: ${JSON.stringify(await page.evaluate(() => window.__swipeTrace.at(-1)))}`);
     }
     return { tries };
   });
