@@ -1789,9 +1789,13 @@ opened it again; Android 15, WebView 124). So the page opens nothing, calls
   phone a past row on the disk may have rung already, and the dose been taken. So a past
   row rings only if it came due in the last minute, or while the phone was off or
   starting (up to an hour ago, as after every boot), and never if the old process knew
-  that it was posted: the launch carries that. Without the exact-alarm grant any past row
-  of the last hour rings that the old process didn't know as posted: its late alarm may
-  still have been to come. Before the end the shell writes the list again, if the disk
+  that it was posted: the launch carries that. Without the exact-alarm grant, after a
+  restart that started the app again, any past row of the last hour rings that the old
+  process didn't know as posted: its late alarm may still have been to come. After an end
+  without a start no launch tells what was posted. Opened by hand, a past row then rings
+  only by the first rule, also without the grant: one whose late alarm was still to come
+  is dropped, rather than ringing for a dose already taken. Later repeats still ring; with
+  reminders set to ring only once there is none, and only Today shows the dose. Before the end the shell writes the list again, if the disk
   takes it now, and an end without a start sets the alarm again too.
   Limits, all on a phone that stays full: a later repeat of a dose already taken can ring
   while no page starts (app lock, "can't be opened"), because the old list still names it;
