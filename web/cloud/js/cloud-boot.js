@@ -68,6 +68,7 @@ const ERROR_LINE_MESSAGES = new Set([
     '[cloud-boot] degraded banner failed',
     '[cloud shim] timezone resolve failed',
     '[cloud shim] measure refire cancel failed',
+    '[cloud shim] chain reconcile after a failed save',
     '[cloud shim] ledger cut write failed',
 ]);
 // "/api" and one ":id" per further segment: a segment can be anything the

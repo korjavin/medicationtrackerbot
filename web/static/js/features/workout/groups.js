@@ -827,20 +827,21 @@ function _planExerciseBody(variantId, staged, order) {
 // Writes the draft in order: group, removed Days, then per Day its row and
 // exercises. Each successful write is folded back into the draft, so a retry
 // after a failure resumes instead of duplicating. Resolves false on the first
-// failed write (apiCall's null).
+// failed write (apiCall's null); throws what the storage failed (saveUnsure).
 async function _writePlanDraft(draft, groupPayload, active, rotating) {
+    const write = (url, method, body = null) => apiCall(url, method, body, { throwUnsure: true });
     if (draft.groupId == null) {
-        const created = await apiCall('/api/workout/groups/create', 'POST', groupPayload);
+        const created = await write('/api/workout/groups/create', 'POST', groupPayload);
         if (!created || created.id == null) return false;
         draft.groupId = created.id;
         window.WorkoutEdit.editingGroupId = created.id;
     } else {
-        const updated = await apiCall(`/api/workout/groups/update?id=${draft.groupId}`, 'PUT', { ...groupPayload, active });
+        const updated = await write(`/api/workout/groups/update?id=${draft.groupId}`, 'PUT', { ...groupPayload, active });
         if (!updated) return false;
     }
 
     while (draft.removedDays.length) {
-        const ok = await apiCall(`/api/workout/variants/delete?id=${draft.removedDays[0]}`, 'DELETE');
+        const ok = await write(`/api/workout/variants/delete?id=${draft.removedDays[0]}`, 'DELETE');
         if (!ok) return false;
         draft.removedDays.shift();
     }
@@ -856,18 +857,18 @@ async function _writePlanDraft(draft, groupPayload, active, rotating) {
         else if (!rotating && day.id == null) order = null;
         const vPayload = { group_id: draft.groupId, name: day.name, rotation_order: order, description: day.description || '' };
         if (day.id == null) {
-            const created = await apiCall('/api/workout/variants/create', 'POST', vPayload);
+            const created = await write('/api/workout/variants/create', 'POST', vPayload);
             if (!created || created.id == null) return false;
             day.id = created.id;
         } else if (day.name !== day.orig.name || (day.description || '') !== day.orig.description || order !== day.rotation_order) {
-            const ok = await apiCall(`/api/workout/variants/update?id=${day.id}`, 'PUT', vPayload);
+            const ok = await write(`/api/workout/variants/update?id=${day.id}`, 'PUT', vPayload);
             if (!ok) return false;
         }
         day.rotation_order = order;
         day.orig = { name: day.name, description: day.description || '' };
 
         while (day.removed.length) {
-            const ok = await apiCall(`/api/workout/exercises/delete?id=${day.removed[0]}`, 'DELETE');
+            const ok = await write(`/api/workout/exercises/delete?id=${day.removed[0]}`, 'DELETE');
             if (!ok) return false;
             day.removed.shift();
         }
@@ -879,7 +880,7 @@ async function _writePlanDraft(draft, groupPayload, active, rotating) {
             const exOrder = renumberEx ? j : (Number(view.order_index) || 0);
             if (entry.id == null) {
                 const body = _planExerciseBody(day.id, entry.payload, exOrder);
-                const created = await apiCall('/api/workout/exercises/create', 'POST', body);
+                const created = await write('/api/workout/exercises/create', 'POST', body);
                 if (!created || created.id == null) return false;
                 entry.id = created.id;
                 entry.rec = { ...body, ...created };
@@ -894,7 +895,7 @@ async function _writePlanDraft(draft, groupPayload, active, rotating) {
                         target_reps_max: entry.rec.target_reps_max,
                         target_weight_kg: entry.rec.target_weight_kg,
                     }, exOrder);
-                const ok = await apiCall(`/api/workout/exercises/update?id=${entry.id}`, 'PUT', body);
+                const ok = await write(`/api/workout/exercises/update?id=${entry.id}`, 'PUT', body);
                 if (!ok) return false;
                 entry.rec = { ...entry.rec, ...body };
                 entry.payload = null;
@@ -949,6 +950,7 @@ async function saveWorkoutGroup() {
     const groupId = draft.groupId;
     let handle = null;
     let ok = false;
+    let failure = null;
     try {
         handle = window.DataStore && typeof window.DataStore.applyOptimistic === 'function'
             ? await window.DataStore.applyOptimistic('workout_groups', (prev) => {
@@ -959,13 +961,13 @@ async function saveWorkoutGroup() {
         ok = await _writePlanDraft(draft, payload, active, isRotating);
     } catch (e) {
         console.error('[workout] plan save failed', e);
-        ok = false;
+        failure = e;
     }
     draft.saving = false;
     if (draft.page) draft.page.setPrimaryEnabled(true);
     if (!ok) {
         try { if (handle) await handle.rollback(); } catch (_) { /* best-effort */ }
-        safeToast('Couldn\'t save the plan — your changes are still here. Try again.', 'error');
+        tellWriteFailed(failure, () => safeToast('Couldn\'t save the plan — your changes are still here. Try again.', 'error'));
         return;
     }
     try { if (handle) await handle.commit(null); } catch (_) { /* the reload below covers it */ }
@@ -1120,7 +1122,7 @@ async function _deleteWorkoutGroupApi(groupId, opts) {
     let result;
     try {
         const url = `/api/workout/groups/delete?id=${groupId}${cancelSessions ? '&cancel_sessions=true' : ''}`;
-        result = await apiCall(url, 'DELETE', null, { suppressWriteAlert: true });
+        result = await apiCall(url, 'DELETE', null, { suppressWriteAlert: true, throwUnsure: true, deleting: true });
     } catch (e) {
         const openCount = e && e.code === 'precondition_failed' ? e.openSessionCount : 0;
         if (!cancelSessions && Number.isInteger(openCount) && openCount > 0) {
@@ -1133,7 +1135,7 @@ async function _deleteWorkoutGroupApi(groupId, opts) {
             return;
         }
         await settle(false);
-        safeAlert('Error: ' + (e && e.message ? e.message : e));
+        tellWriteFailed(e, () => safeAlert('Error: ' + (e && e.message ? e.message : e)));
         return;
     }
     if (result === null) {

@@ -24,6 +24,7 @@ import { createInMemoryRecordsPort } from './helpers/cloud-shim-harness.js';
 import { allowConsoleNoise } from './helpers/setup.js';
 import { useShellLog } from './helpers/shell-log.js';
 import { recordsToVault, vaultToRecords } from '../../../domain/vault.js';
+import { createVitalsDomain } from '../../../domain/vitals.js';
 import { TRIALCONSENT_VERSIONS } from '../../../domain/settings.js';
 
 const LOCAL_BOOT_SRC = readFileSync(
@@ -201,12 +202,42 @@ describe('local-only mode boot + records port (med-o7zq.2)', () => {
     // transaction.", the browser closed the connection, and the next save's
     // request failed with AbortError while tx.error was still null, so apiCall
     // failed on null.message and the person got no message.
+    const UNSURE = "This may not have been saved. Check that it's there before you save it again.";
+    const UNSURE_FULL = `${UNSURE} Your phone may be full.`;
+    const alerts = () => [...env.window.document.querySelectorAll('.mt-confirm-modal')];
+    const alertTexts = () => alerts().map((a) => a.querySelector('.mt-confirm-modal__message').textContent);
+    const { put } = globalThis.IDBObjectStore.prototype;
+    afterEach(() => { globalThis.IDBObjectStore.prototype.put = put; });
+
+    // The next save of the type fails (`nth`: that one). 'refused': the browser
+    // aborts the save, so the pending put fails with AbortError before tx.error
+    // is set. 'disk full': the error comes at the commit, and the row is stored
+    // all the same. 'closed': the same without an error object, on a connection
+    // that is gone.
+    function failNextSave(how, type = 'weight', nth = 1) {
+        let seen = 0;
+        globalThis.IDBObjectStore.prototype.put = function (...args) {
+            const req = put.apply(this, args);
+            if (this.name !== 'records' || args[0]?.recordType !== type) return req;
+            seen += 1;
+            if (seen < nth) return req;
+            globalThis.IDBObjectStore.prototype.put = put;
+            const tx = this.transaction;
+            if (how === 'refused') queueMicrotask(() => tx.abort());
+            else tx.oncomplete = () => {
+                if (how === 'closed') tx.db.close();
+                else if (how === 'closing') tx.error = new DOMException('Connection is closing.', 'UnknownError');
+                else tx.error = new DOMException('Encountered disk full while committing transaction.', 'QuotaExceededError');
+                tx.onabort({ target: tx });
+            };
+            return req;
+        };
+    }
+
     describe.each(['local', 'account'])('a save the store itself fails (%s mode)', (mode) => {
-        const TEXT = "This may not have been saved. Check that it's there before you save it again.";
-        const FULL = `${TEXT} Your phone may be full.`;
-        const alerts = () => [...env.window.document.querySelectorAll('.mt-confirm-modal')];
+        const TEXT = UNSURE;
+        const FULL = UNSURE_FULL;
         const weights = async () => (await env.window.apiCall('/api/weight?days=0&limit=1000')).map((w) => w.weight);
-        const { put } = globalThis.IDBObjectStore.prototype;
         afterEach(async () => {
             globalThis.IDBObjectStore.prototype.put = put;
             vi.restoreAllMocks();
@@ -215,27 +246,6 @@ describe('local-only mode boot + records port (med-o7zq.2)', () => {
             await deleteDb();
             appLog.lost();
         });
-
-        // The next weight fails. 'refused': the browser aborts the save, so the
-        // pending put fails with AbortError before tx.error is set. 'disk full':
-        // the error comes at the commit, and the row is stored all the same.
-        // 'closed': the same without an error object, on a connection that is gone.
-        function failNextSave(how) {
-            globalThis.IDBObjectStore.prototype.put = function (...args) {
-                const req = put.apply(this, args);
-                if (args[0]?.recordType !== 'weight') return req;
-                globalThis.IDBObjectStore.prototype.put = put;
-                const tx = this.transaction;
-                if (how === 'refused') queueMicrotask(() => tx.abort());
-                else tx.oncomplete = () => {
-                    if (how === 'closed') tx.db.close();
-                    else if (how === 'closing') tx.error = new DOMException('Connection is closing.', 'UnknownError');
-                    else tx.error = new DOMException('Encountered disk full while committing transaction.', 'QuotaExceededError');
-                    tx.onabort({ target: tx });
-                };
-                return req;
-            };
-        }
 
         beforeEach(async () => {
             allowConsoleNoise();
@@ -316,11 +326,319 @@ describe('local-only mode boot + records port (med-o7zq.2)', () => {
             expect(open.mock.calls.filter(([name]) => name === 'medtracker-cloud')).toEqual([]);
         });
 
+        // Telegram's repeat for a slot runs on the relay, for an account only.
+        if (mode === 'account') it.each([
+            ['A is taken, B is not: the repeat goes on for B alone', 'refused', 2, ['B'], 0],
+            ['the save of B failed but is stored: no repeat', 'disk full', 2, [], 1],
+            ['nothing is stored: the repeat stays as it is', 'refused', 1, null, 0],
+        ])('Take for A and B, a save fails; %s', async (_name, how, nth, left, cancels) => {
+            const cancelMedRefire = vi.fn();
+            const rearmMedRefire = vi.fn();
+            let nowMs = Date.now();
+            const call = createApiRouter({ accountId: 'amber-falcon-8k3q9x' }, {
+                timeZone: 'UTC', origin: 'ui', now: () => nowMs,
+                effects: { scheduleReminderRecompute: () => {}, cancelMedRefire, rearmMedRefire, openMedSlots: async () => new Set() },
+            });
+            const slot = Math.ceil(nowMs / 60_000) * 60 + 3600;
+            const times = [new Date(slot * 1000).toISOString().slice(11, 16)];
+            const ids = {};
+            for (const name of ['A', 'B']) {
+                ids[name] = (await call('/api/medications', 'POST', { name, dosage: '1', schedule: JSON.stringify({ type: 'daily', times }) })).id;
+            }
+            nowMs = slot * 1000 + 60_000;
+            const occIds = ['A', 'B'].map((name) => `intake-${ids[name]}-${slot}`);
+            failNextSave(how, 'intake', nth);
+            await expect(call('/api/doses/act', 'POST', { occ_ids: occIds, action: 'take' })).rejects.toMatchObject({ saveUnsure: true });
+            await new Promise((done) => { setTimeout(done, 300); });
+            expect(cancelMedRefire.mock.calls).toEqual(cancels ? [[slot * 1000]] : []);
+            expect(rearmMedRefire.mock.calls.map(([ms, meds]) => [ms, meds.map(String)]))
+                .toEqual(left && left.length ? [[slot * 1000, left.map((n) => String(ids[n]))]] : []);
+        });
+
         it('a refusal that is not the store\'s keeps its own text', async () => {
             expect(await env.window.apiCall('/api/doses/act', 'POST', { occ_ids: [], action: 'nothing' })).toBeNull();
             expect(alerts()).toHaveLength(1);
             expect(alerts()[0].textContent).toContain('Error: action must be');
             expect(alerts()[0].textContent).not.toContain(TEXT);
+        });
+    });
+
+    // bd med-e20g: a screen with a failure text of its own ("Stock wasn't
+    // updated. Try again."). A save the storage failed can be stored all the
+    // same, so doing it again can store it twice.
+    describe('a save the store fails, screen by screen', () => {
+        const GONE = "This may not have been deleted. If it's still there, delete it again.";
+        const recompute = vi.fn();
+        const plan = {
+            v: 1,
+            plan: {
+                name: 'Push', is_rotating: false, days_of_week: '[1]', scheduled_time: '18:00', library: [],
+                days: [{ name: 'Main', exercises: [{ name: 'Bench press', sets: 3, reps_min: 8 }] }],
+            },
+        };
+        const gym = { v: 1, location: { name: 'Gym A', equipment: [{ name: 'Hex DBs', kind: 'fixed', implement: 'dumbbell', loads_kg: [10] }] } };
+        const curl = { name: 'Curl', default_sets: 3, default_reps_min: 8 };
+        const rows = (type) => localRecordsPort().list(type);
+        const api = (...args) => env.window.apiCall(...args);
+        const addMed = () => api('/api/medications', 'POST', {
+            name: 'Metformin', dosage: '500mg', schedule: JSON.stringify({ type: 'as_needed' }), inventory_count: 5,
+        });
+        const count = async () => (await api('/api/medications'))[0].inventory_count;
+        let errorToasts;
+
+        beforeEach(async () => {
+            allowConsoleNoise();
+            env.cleanup();
+            env = loadFrontendEnv({ withWorkout: true });
+            const { window } = env;
+            recompute.mockClear();
+            installApiShim({ accountId: 'local' }, {
+                recordsPort: localRecordsPort, effects: { ...LOCAL_EFFECTS, scheduleReminderRecompute: recompute },
+                rxnorm: null, registerEgress: async () => null, win: window, timeZone: 'UTC',
+            });
+            window.safeConfirm = async (_msg, cb) => (cb ? cb(true) : true);
+            window.safePrompt = async () => 'Gym A';
+            // The screens' own reads would outlive the test.
+            window.requestTabRefresh = vi.fn();
+            for (const load of ['loadWorkoutEquipment', 'loadWorkoutHistoryTab', 'loadExerciseLibrary', 'loadNextWorkout', 'loadWeightLogs', 'loadBPReadings']) {
+                window[load] = vi.fn(async () => {});
+            }
+            errorToasts = [];
+            window.SyncManager = { showToast: (msg, tone) => { if (tone === 'error') errorToasts.push(msg); } };
+        });
+
+        const stock = async (w) => {
+            await addMed();
+            w.medications = await api('/api/medications');
+            w.openStockSheet(w.medications[0]);
+            const add = w.document.querySelector('.wg-meds-stocksheet__save');
+            return async () => {
+                add.click();
+                await vi.waitFor(() => expect(add.hasAttribute('data-submit-in-flight')).toBe(false));
+            };
+        };
+        const addEquipment = (w) => {
+            w.showAddWorkoutEquipmentModal(null);
+            w.document.getElementById('workout-equipment-name').value = 'Hex DBs';
+            w.document.getElementById('workout-equipment-loads').value = '10, 12';
+            return () => w.saveWorkoutEquipmentItem();
+        };
+        const newPlan = async (w) => {
+            await w.openWorkoutPlanPage(null);
+            w.document.getElementById('workout-group-name').value = 'Push';
+            w.document.getElementById('workout-group-time').value = '18:00';
+            return () => w.saveWorkoutGroup();
+        };
+        const SCREENS = [
+            ['stock', 'stock', stock],
+            ['add equipment', 'equipment', addEquipment],
+            ['add a gym', 'location', (w) => () => w.addWorkoutLocation()],
+            ['save a new plan', 'workoutgroup', newPlan],
+            ['import a plan', 'workoutgroup', (w) => async () => w.receiveSharedPlan(await w.WorkoutShare.encode(plan))],
+            ['import a gym', 'location', (w) => () => w.receiveSharedGym(gym)],
+            ['add an exercise', 'exerciselibrary', (w) => () => w._writeExerciseLibraryItem({ payload: curl, name: 'Curl', bodyPart: 'arms' })],
+            ['start an ad-hoc workout', 'workoutsession', (w) => () => w.startAdHocWorkout()],
+            ['a new exercise in a workout', 'exerciselibrary', async (w) => {
+                const { session } = await api('/api/workout/sessions/adhoc', 'POST');
+                await w.showWorkoutSessionModal(session.id);
+                return () => w.saveNewSessionExercise({ name: 'Curl' });
+            }],
+        ];
+
+        it.each(SCREENS)('%s: that text once and no "try again"; the screen reads the row that was stored', async (_name, type, prepare) => {
+            const { window } = env;
+            const act = await prepare(window);
+            const before = (await rows(type)).length;
+            failNextSave('disk full', type);
+            await act();
+            expect(alertTexts()).toEqual([UNSURE_FULL]);
+            expect(errorToasts).toEqual([]);
+            expect(window.requestTabRefresh).toHaveBeenCalled();
+            expect((await rows(type)).length).toBe(before + 1);
+        });
+
+        it.each(SCREENS)('%s: any other failure keeps its own text', async (_name, _type, prepare) => {
+            const { window } = env;
+            const act = await prepare(window);
+            const { offlineAwareApiCall } = window;
+            window.offlineAwareApiCall = async (url, method = 'GET', ...rest) => {
+                if (method !== 'GET') throw new Error('Network request failed');
+                return offlineAwareApiCall(url, method, ...rest);
+            };
+            await act();
+            expect([...alertTexts(), ...errorToasts].join(' ')).toMatch(/try again|Failed to (start|add)/i);
+        });
+
+        it('start a planned workout: that text once', async () => {
+            const { window } = env;
+            const { session } = await api('/api/workout/sessions/adhoc', 'POST');
+            failNextSave('disk full', 'workoutsession');
+            await window.startWorkoutSession(session.id);
+            expect(alertTexts()).toEqual([UNSURE_FULL]);
+            expect(errorToasts).toEqual([]);
+        });
+
+        it('a new exercise in a workout, not stored: that text once', async () => {
+            const act = await SCREENS.find(([name]) => name === 'a new exercise in a workout')[2](env.window);
+            failNextSave('refused', 'exerciselibrary');
+            await act();
+            expect(alertTexts()).toEqual([UNSURE]);
+            expect(errorToasts).toEqual([]);
+        });
+
+        it('a plan saved without one of its days: the text of a save, though a DELETE carries it', async () => {
+            const { window } = env;
+            const { id } = await api('/api/workout/groups/create', 'POST', {
+                name: 'Push', description: '', is_rotating: false, days_of_week: '[1]', scheduled_time: '18:00', notification_advance_minutes: 15,
+            });
+            const day = await api('/api/workout/variants/create', 'POST', { group_id: id, name: 'Main', rotation_order: null, description: '' });
+            await window.openWorkoutPlanPage(id);
+            window.WorkoutEdit.planDraft.removedDays.push(day.id);
+            window.WorkoutEdit.planDraft.days = [];
+            failNextSave('refused', 'workoutvariant');
+            await window.saveWorkoutGroup();
+            expect(alertTexts()).toEqual([UNSURE]);
+            expect(errorToasts).toEqual([]);
+        });
+
+        it('a meal logged again after one item failed: every item is there once', async () => {
+            const { CloudFoodAI } = env.window;
+            const items = ['Rice', 'Beans', 'Fish'].map((name, i) => ({ name, weight: 100, carbs_100g: 28, recordId: `foodlog_1_a-${i}` }));
+            for (const how of ['disk full', 'refused']) {
+                failNextSave(how, 'foodlog', 2);
+                await expect(CloudFoodAI.logParsedItems(items)).rejects.toMatchObject({ saveUnsure: true });
+            }
+            await CloudFoodAI.logParsedItems(items);
+            expect((await rows('foodlog')).map((r) => r.name).sort()).toEqual(['Beans', 'Fish', 'Rice']);
+            expect((await rows('foodproduct')).map((r) => r.name).sort()).toEqual(['Beans', 'Fish', 'Rice']);
+        });
+
+        it.each(['disk full', 'refused'])('a meal changed after a failed Log (%s): the second one stores what the person sees', async (how) => {
+            const { CloudFoodAI } = env.window;
+            const items = ['Rice', 'Beans', 'Fish'].map((name, i) => ({ name, weight: 100, carbs_100g: 28, recordId: `foodlog_1_b-${i}` }));
+            failNextSave(how, 'foodlog', 2);
+            await expect(CloudFoodAI.logParsedItems(items)).rejects.toMatchObject({ saveUnsure: true });
+            const seen = [{ ...items[0], name: 'Basmati', weight: 150 }, { ...items[1], name: 'Lentils' }];
+            for (let tap = 0; tap < 2; tap += 1) {
+                await CloudFoodAI.logParsedItems(seen, { removedIds: [items[2].recordId, 'foodlog_1_b-9'] });
+                expect((await rows('foodlog')).map((r) => [r.name, r.weight]).sort()).toEqual([['Basmati', 150], ['Lentils', 100]]);
+                expect((await rows('foodproduct')).filter((r) => ['Basmati', 'Lentils'].includes(r.name))).toHaveLength(2);
+            }
+        });
+
+        it.each([
+            ['the workout itself, not stored', 'refused', 'workoutsession', 1],
+            ['the workout itself, stored all the same', 'disk full', 'workoutsession', 1],
+            ['the second exercise', 'refused', 'exerciselog', 2],
+            ['the last save, which finishes it', 'refused', 'workoutsession', 2],
+        ])('a scanned sheet logged again after a failed save (%s): one workout with the corrected values', async (_name, how, type, nth) => {
+            const { CloudWorkoutSheetAI } = env.window;
+            const log = (reps) => CloudWorkoutSheetAI.logSheetAsSession({
+                planContext: { groupId: 1 },
+                scanId: 'a',
+                sets: ['Curl', 'Row'].map((exerciseName, i) => ({ variantId: 1, exerciseId: i + 1, exerciseName, setIndex: 0, reps, weightKg: 10 })),
+            });
+            failNextSave(how, type, nth);
+            await expect(log(8)).rejects.toMatchObject({ saveUnsure: true });
+            expect(await log(9)).toMatchObject({ logged: 2, failed: 0 });
+            const sessions = await rows('workoutsession');
+            expect(sessions.map((s) => s.status)).toEqual(['completed']);
+            expect((await rows('exerciselog')).map((l) => [l.session_id, l.exercise_name, l.reps_completed]).sort())
+                .toEqual([[sessions[0].id, 'Curl', 9], [sessions[0].id, 'Row', 9]]);
+        });
+
+        it('several items at once (a meal, a scanned sheet): one that the store failed is told, not only counted', async () => {
+            const { CloudFoodAI, CloudWorkoutSheetAI } = env.window;
+            const items = ['Rice', 'Beans'].map((name) => ({ name, weight: 100, carbs_100g: 28 }));
+            for (const nth of [1, 2]) {
+                failNextSave('disk full', 'foodlog', nth);
+                await expect(CloudFoodAI.logParsedItems(items)).rejects.toMatchObject({ saveUnsure: true, message: UNSURE_FULL });
+            }
+            const sets = [{ variantId: 1, exerciseId: 1, exerciseName: 'Curl', setIndex: 1, reps: 8, weightKg: 10 }];
+            failNextSave('disk full', 'exerciselog');
+            await expect(CloudWorkoutSheetAI.logSheetAsSession({ planContext: { groupId: 1 }, sets }))
+                .rejects.toMatchObject({ saveUnsure: true, message: UNSURE_FULL });
+            // A later exercise refused for its own sake doesn't hide it.
+            const refused = { variantId: 1, exerciseId: 2, exerciseName: 'Row', setIndex: 1, reps: -1, weightKg: 10 };
+            expect(await CloudWorkoutSheetAI.logSheetAsSession({ planContext: { groupId: 1 }, sets: [...sets, refused] }))
+                .toMatchObject({ logged: 1, failed: 1 });
+            failNextSave('disk full', 'exerciselog');
+            await expect(CloudWorkoutSheetAI.logSheetAsSession({ planContext: { groupId: 1 }, sets: [...sets, refused] }))
+                .rejects.toMatchObject({ saveUnsure: true, message: UNSURE_FULL });
+        });
+
+        it('Take for two doses, the second save fails: the reminders are planned again, the first dose is taken', async () => {
+            await api('/api/medications', 'POST', { name: 'A', dosage: '1', schedule: JSON.stringify({ type: 'daily', times: ['00:00'] }) });
+            await api('/api/medications', 'POST', { name: 'B', dosage: '1', schedule: JSON.stringify({ type: 'daily', times: ['00:00'] }) });
+            const day = 24 * 60 * 60 * 1000;
+            const doses = await api(`/api/doses?from=${new Date(Date.now()).toISOString()}&to=${new Date(Date.now() + day).toISOString()}`);
+            const occIds = (doses.doses || doses).map((d) => d.occ_id || d.occId);
+            expect(occIds).toHaveLength(2);
+            recompute.mockClear();
+            failNextSave('refused', 'intake', 2);
+            expect(await api('/api/doses/act', 'POST', { occ_ids: occIds, action: 'take' })).toBeNull();
+            expect(alertTexts()).toEqual([UNSURE]);
+            expect((await rows('intake')).filter((r) => r.status === 'TAKEN')).toHaveLength(1);
+            expect(recompute).toHaveBeenCalledTimes(1);
+        });
+
+        it('a day of heart-rate samples that fails is not read back with all the other days', async () => {
+            const port = localRecordsPort();
+            await port.put('hrsample', { recordId: 'hrsample-2026-07-08', clientTs: 1, deleted: false, samples: [] });
+            const getAll = vi.spyOn(globalThis.IDBIndex.prototype, 'getAll');
+            failNextSave('refused', 'hrsample');
+            await expect(port.put('hrsample', { recordId: 'hrsample-2026-07-09', clientTs: 2, deleted: false, samples: [] })).rejects.toThrow();
+            expect(getAll).not.toHaveBeenCalled();
+            getAll.mockRestore();
+        });
+
+        it('a day of heart-rate samples stored though its save failed: the next import adds to it', async () => {
+            const vitals = createVitalsDomain({ records: localRecordsPort(), now: Date.now, timeZone: 'UTC' });
+            const at = (time) => ({ hr: [{ date_time: `2026-07-09T${time}:00Z`, tz_offset: 0, value: 60 }] });
+            await vitals.importSamples({ hr: [{ date_time: '2026-07-08T10:00:00Z', tz_offset: 0, value: 60 }] });
+            await rows('hrsample'); // the memo from before
+            failNextSave('disk full', 'hrsample');
+            await expect(vitals.importSamples(at('10:00'))).rejects.toThrow();
+            await vitals.importSamples(at('11:00'));
+            const days = Object.fromEntries((await rows('hrsample')).map((r) => [r.recordId, r.samples.length]));
+            expect(days).toEqual({ 'hrsample-2026-07-08': 1, 'hrsample-2026-07-09': 2 });
+        });
+
+        // "delete it again" is safe advice only while the second one changes nothing.
+        it.each(['disk full', 'refused'])('a dose deleted again after a failed delete (%s) gives its unit back once', async (how) => {
+            await addMed();
+            const log = await api('/api/medications/log-past', 'POST', { medication_id: (await api('/api/medications'))[0].id, taken_at: new Date(Date.now() + 1000).toISOString() });
+            expect(await count()).toBe(4);
+            const del = () => env.window.unlogPastIntake(log.id);
+            failNextSave(how, 'intake');
+            expect(await del()).toBeNull();
+            expect(alertTexts()).toEqual([how === 'refused' ? GONE : `${GONE} Your phone may be full.`]);
+            expect(await del()).toBeTruthy();
+            expect(await count()).toBe(5);
+            await del();
+            expect(await count()).toBe(5);
+        });
+
+        it.each([
+            ['one', 1, GONE],
+            ['several', 2, 'Some entries you deleted may still be there. Check your lists and delete them again if needed.'],
+        ])('deletes that the next start finishes, %s failed: one message', async (_name, n, text) => {
+            const { window } = env;
+            const ids = [];
+            for (const weight of [80, 81].slice(0, n)) ids.push((await api('/api/weight', 'POST', { weight })).id);
+            window.localStorage.setItem('wg-pending-deletes', JSON.stringify(
+                ids.map((id) => ({ id: `j${id}`, fn: '_deleteWeightApi', arg: id, at: 1, ttl: 1 }))));
+            globalThis.IDBObjectStore.prototype.put = function (...args) {
+                const req = put.apply(this, args);
+                if (args[0]?.recordType === 'weight') queueMicrotask(() => this.transaction.abort());
+                return req;
+            };
+            await window.replayPendingDeletes();
+            expect(alertTexts()).toEqual([text]);
+            globalThis.IDBObjectStore.prototype.put = put;
+            await window.replayPendingDeletes();
+            expect(alertTexts()).toEqual([text]);
+            expect(await rows('weight')).toEqual([]);
         });
     });
 
@@ -2619,7 +2937,6 @@ describe('local-only mode anonymous trial opt-in (med-o7zq.16)', () => {
             allowConsoleNoise(); // the refused parse, and jsdom's location.reload
             env.window.safeAlert = vi.fn();
         });
-        afterEach(() => new Promise((r) => setTimeout(r, 20))); // the Add sheet's own reads
 
         it('asks with our hosts off the list and nothing sent; Allow stores the new version, registers them and reloads, no replay', async () => {
             const { window, document } = env;

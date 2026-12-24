@@ -217,7 +217,7 @@ describe('Workouts exercises library (Phase 7, Task 6)', () => {
         for (let i = 0; i < 8; i += 1) await Promise.resolve();
 
         expect(window.safeConfirm).toHaveBeenCalled();
-        expect(apiSpy).toHaveBeenCalledWith('/api/workout/exercise-library/delete?id=99', 'DELETE');
+        expect(apiSpy).toHaveBeenCalledWith('/api/workout/exercise-library/delete?id=99', 'DELETE', null, { deleting: true });
         expect(window.loadExerciseLibrary).toHaveBeenCalled();
     });
 
