@@ -155,7 +155,7 @@ class LogFile(
 ) {
     /** The answer is [message]. */
     class Refused(message: String) : Exception(message)
-    /** A broken record with a readable one behind it (S2): nothing is cut or appended. */
+    /** Broken elsewhere than at an end a stop cut short (S2): nothing is cut, appended, answered or replaced. */
     class Damaged : IOException()
 
     class Entry(val id: String, val type: String, val ts: Double, val del: Boolean, val body: String)
@@ -176,15 +176,25 @@ class LogFile(
         return scan(Long.MAX_VALUE).first.also { known = it }
     }
 
+    /** [state] of a log that is whole up to its end; [Damaged] otherwise, so nobody takes it for one to throw away. */
+    private fun whole(): State = state().also { if (it.damaged) throw Damaged() }
+
     fun info(): State {
-        val s = state()
-        if (s.entries >= 0) return s
-        return scan(s.end).first.also { known = it }
+        val s = whole()
+        return if (s.entries >= 0) s else again(s).first.also { known = it }
     }
 
-    /** Replaces any log. A stop leaves the old one or the new one. */
+    /** What was whole when it was last looked at. */
+    private fun again(s: State, bodies: Boolean = false) =
+        scan(s.end, bodies).also { (now, _) -> if (now.damaged || now.end != s.end) throw Damaged() }
+
+    /**
+     * Replaces a whole log or none; one that is damaged or can't be read stays, and only [erase] drops it.
+     * A stop leaves the old one or the new one.
+     */
     fun begin(gen: Any?) {
         if (gen !is String || !GEN_FORM.matches(gen)) throw Refused("invalid gen")
+        whole()
         dir.mkdirs()
         known = null
         val tmp = File(dir, "active.tmp")
@@ -224,10 +234,9 @@ class LogFile(
     fun read(): Pair<String, List<String>> {
         val s = info()
         val gen = s.gen ?: throw Refused("no log")
-        if (s.damaged) throw Damaged()
         if (!s.complete) throw Refused("not complete")
         if (s.chars > MAX) throw Refused("too large")
-        return gen to scan(s.end, bodies = true).second.map { it.body!! }
+        return gen to again(s, bodies = true).second.map { it.body!! }
     }
 
     /** True only when nothing is left, also after a power loss. The log itself goes last: false mostly leaves it whole. */
@@ -240,14 +249,13 @@ class LogFile(
         return true
     }
 
-    private fun of(gen: Any?): State = state().also { if (it.gen == null || it.gen != gen) throw Refused("wrong generation") }
+    private fun of(gen: Any?): State = whole().also { if (it.gen == null || it.gen != gen) throw Refused("wrong generation") }
 
     /**
      * Whatever lies behind the last whole append (a stop, a write that failed) is cut off first. A failed
      * write is taken back at once; if that fails too, [known] still ends before it and the next one cuts it.
      */
     private fun add(s: State, bytes: ByteArray, then: (State) -> State) {
-        if (s.damaged) throw Damaged()
         RandomAccessFile(file, "rw").use { f ->
             if (f.length() > s.end) f.setLength(s.end)
             f.seek(s.end)
@@ -315,6 +323,18 @@ class LogFile(
                     rows[key] = Row(ts, chars, if (bodies) String(p, from, p.size - from) else null)
                 }
                 append.clear()
+            }
+            // A broken end is a stop's and is cut (S2), with two exceptions no stop leaves. The first line is
+            // there from the start (begin renames a synced file). And a "complete" line of the full length
+            // with a wrong byte was whole once: cut, a good log would pass for one that never got complete.
+            val g = gen
+            if (g == null) damaged = true
+            else if (!complete) {
+                val line = records(listOf(COMPLETE to mark(g)))
+                if (size - end == line.size.toLong()) {
+                    val there = ByteArray(line.size).also { from(end).readFully(it) }
+                    if (line.indices.count { line[it] == there[it] } > line.size / 2) damaged = true
+                }
             }
         }
         return State(gen, complete, damaged, end, rows.size, rows.values.sumOf { it.chars.toLong() }) to rows.values

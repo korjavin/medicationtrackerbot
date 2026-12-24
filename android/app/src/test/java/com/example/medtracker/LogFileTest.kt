@@ -128,23 +128,61 @@ class LogFileTest {
         }
     }
 
+    /**
+     * One wrong byte, each in turn, anywhere but in the last append: the generation line, the first row, the
+     * "complete" line, a middle row, one of a batch, the row right before the end. No op answers, nothing
+     * changes, and a new generation does not replace it. Only an erase does.
+     */
     @Test
-    fun aBrokenEntryBeforeAGoodOneIsNeverCut() {
-        started(entry("a", 1, "kept"))
-        val from = file.length().toInt()
-        log().append(GEN, listOf(entry("b", 1, "bad")))
-        val to = file.length().toInt()
-        log().append(GEN, listOf(entry("c", 1, "good")))
+    fun aBrokenEntryAnywhereButAtTheEndStopsEveryOp() {
+        started(entry("a", 1, "first"))
+        log().append(GEN, listOf(entry("b", 1, "middle")))
+        log().append(GEN, listOf(entry("c", 1, "one"), entry("d", 1, "two")))
+        log().append(GEN, listOf(entry("e", 1, "right before the end")))
+        val last = file.length().toInt()
+        log().append(GEN, listOf(entry("f", 1, "end")))
         val whole = file.readBytes()
-        for (n in from until to) {
-            val broken = whole.copyOf().also { it[n] = (it[n] + 1).toByte() }
-            file.writeBytes(broken)
-            val l = log()
-            repeat(2) { damaged { l.append(GEN, listOf(entry("d", 1, "next"))) } }
-            damaged { l.read() }
-            assertTrue("$n", l.info().damaged)
-            assertArrayEquals("$n", broken, file.readBytes())
+        for (n in 0 until last) stopped("$n", whole.copyOf().also { it[n] = (it[n] + 1).toByte() })
+        assertTrue(log().erase())
+        started()
+    }
+
+    /** The two lines no stop breaks, with nothing readable behind them. */
+    @Test
+    fun aBrokenGenerationOrCompleteLineAtTheEndIsDamageToo() {
+        log().begin(GEN)
+        val begun = file.readBytes()
+        for (n in begun.indices) stopped("$n", begun.copyOf().also { it[n] = (it[n] + 1).toByte() })
+        stopped("empty", ByteArray(0))
+        file.writeBytes(begun)
+        log().append(GEN, listOf(entry("a", 1, "x")))
+        val from = file.length().toInt()
+        log().complete(GEN)
+        val whole = file.readBytes()
+        for (n in from until whole.size) stopped("$n", whole.copyOf().also { it[n] = (it[n] + 1).toByte() })
+        // What a stop in the middle of "complete" leaves was never answered: cut, not complete.
+        for (left in (from until whole.size).map(whole::copyOf) + whole.copyOf(from).copyOf(whole.size)) {
+            file.writeBytes(left)
+            assertFalse("${left.size}", log().info().complete)
+            log().complete(GEN)
+            assertArrayEquals("${left.size}", whole, file.readBytes())
         }
+    }
+
+    private fun stopped(what: String, broken: ByteArray) {
+        file.writeBytes(broken)
+        val l = log()
+        repeat(2) {
+            damaged { l.info() }
+            damaged { l.read() }
+            for (gen in listOf(GEN, "generation-2")) {
+                damaged { l.append(gen, listOf(entry("n", 1, "next"))) }
+                damaged { l.complete(gen) }
+                damaged { l.begin(gen) }
+            }
+        }
+        assertArrayEquals(what, broken, file.readBytes())
+        assertEquals(what, listOf("active"), dir.list()!!.toList())
     }
 
     /** No room halfway: the write puts down part of the bytes and fails; taking them back may fail too. */

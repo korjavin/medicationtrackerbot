@@ -323,10 +323,13 @@ class LocalLogTest {
         send(a, "log.append", rows(row("before")), out)
         send(a, "log.begin", JSONObject().put("gen", "generation-2"), out)
         send(a, "log.append", rows(row("late")), out)
+        // Two pages at once: the first one's "complete" must not complete what the second one began.
+        send(a, "log.complete", gen, out)
         go.countDown()
         drain()
-        assertEquals("wrong generation", out[2].getString("error"))
-        ok("log.complete", JSONObject().put("gen", "generation-2"))
+        for (r in out.drop(2)) assertEquals("wrong generation", r.getString("error"))
+        assertFalse(ok("log.info").getBoolean("complete"))
+        ok("log.complete",JSONObject().put("gen", "generation-2"))
         assertEquals(emptyList<String>(), bodies())
     }
 
@@ -417,8 +420,16 @@ class LocalLogTest {
         drain()
         assertEquals(List(3) { null to "write failed" }, answers)
         assertEquals(listOf("shell log.append write failed Damaged rows 2"), lines)
+        // Never "not complete" or "no log" (the page would begin a new one), and a begin leaves it.
+        for ((op, args) in ops - "log.erase") {
+            assertEquals(op, if (op == "log.info" || op == "log.read") "read failed" else "write failed", error(op, args))
+        }
+        assertEquals("write failed", error("log.begin", JSONObject().put("gen", "generation-2").put("old", "drop")))
         assertEquals(broken.toList(), file.readBytes().toList())
-        assertFalse(ok("log.info").getBoolean("damaged"))
+        // The way to start over on purpose.
+        ok("log.erase")
+        start()
+        assertEquals(listOf("body of a"), bodies())
     }
 
     private val ops = mapOf("log.info" to null, "log.begin" to gen, "log.append" to rows(row("x")), "log.complete" to gen, "log.read" to null, "log.erase" to null)
