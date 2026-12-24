@@ -473,6 +473,8 @@ export async function run(ctx, part, product = false) {
         if (await lab.alive()) await picture('saved');
       }
       await halt();
+      // The stream goes on after the look above when nothing was refused: every save the page called complete before the stop counts (51579632037).
+      if (c.burst) for (const x of (await lab.logs(tTry)).saved) if (x > 100_000 && !done.includes(x)) done.push(x);
       // What a write of the app still gets, in KB, just after the stop: written until refused, then removed.
       row.writableAfter = await (async () => { const p = `/data/data/${pkg}/dbl-probe`; await lab.as(`dd if=/dev/zero of=${p} bs=4096 2>&1; sync; true`); const kb = (await lab.size(p)) / 1024; await shell(`rm -f ${p}; sync`); return kb; })();
       row.freeAfter = await free();
