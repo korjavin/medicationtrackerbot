@@ -1,6 +1,6 @@
 # {{NAME}} — Privacy Policy
 
-Effective 2026-12-31. This policy covers the {{NAME}} web app at
+Effective 2026-12-24. This policy covers the {{NAME}} web app at
 `{{HOST}}` and the {{NAME}} iPhone and Android apps (shown as
 "Med Tracker" on your home screen), which open the same web app. "We" is the
 operator of that service. The policy is written by category: what kind of data
@@ -443,7 +443,7 @@ create accounts for them.
 - 2026-12-22: the names of Settings pages and buttons corrected to match the app, with and without an account; section 2 says what "Attach the app log" sends.
 - 2026-12-24: sections 3, 5 and 7 say more exactly what AI, voice, Telegram and connected assistants receive: food, exercise and plan names, workout-sheet photos, every record the assistant looks up, and imported Apple Health or Health Connect data; who the free trial's AI provider is; what our ElevenLabs account keeps of a trial call. Sections 2, 3c, 7 and 8: which few items our server can read, how long the text of a coming Telegram reminder is stored, and what can remain of deleted data. The short version and sections 4, 5, 7 and 9 say where the optional features are an exception.
 - 2026-12-24: section 4: on Android, a damaged file with your records can stay on the phone; what deletes it.
-- 2026-12-31: section 2 says what the server log keeps about a voice call; sections 2, 3c and 6 say more exactly how long the text of a coming Telegram reminder is stored.
+- 2026-12-24: section 2 says what the server log keeps about a voice call; sections 2, 3c and 6 say more exactly how long the text of a coming Telegram reminder is stored.
 
 Changes to this policy are published at this address: we update the
 effective date at the top and summarise material changes here. A feature that
