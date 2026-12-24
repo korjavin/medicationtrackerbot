@@ -1489,7 +1489,7 @@ describe('CloudVault: Reset local sync and the waiting messages (med-rxhu)', () 
           getSyncStatus: async () => ({ authExpired: false }),
           resetLocalSync: async () => { calls.push('reset'); },
         },
-        'inbox.js': { getUnopenableIds: () => [3, 5], deleteUnopenable: async (ids) => { calls.push(ids); } },
+        'inbox.js': { getUnopenableIds: () => [3, 5], deleteUnopenable: async (_ctx, ids) => { calls.push(ids); return ids.length; } },
         'reminders.js': { scheduleReminderRecompute: () => {}, recomputeAndPush: async () => {} },
         'mcp-responder.js': { refreshResponder: () => {} },
       },
@@ -1497,7 +1497,7 @@ describe('CloudVault: Reset local sync and the waiting messages (med-rxhu)', () 
     await window.CloudVault.resetLocalSync();
     expect(calls).toEqual(['reset']);
     await expect(window.CloudVault.getInboxUnopenableIds()).resolves.toEqual([3, 5]);
-    await window.CloudVault.deleteInboxUnopenable([3]);
+    await expect(window.CloudVault.deleteInboxUnopenable([3])).resolves.toBe(1);
     expect(calls).toEqual(['reset', [3]]);
   });
 });

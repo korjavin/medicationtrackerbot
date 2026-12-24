@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { ackInboxEvent, claimInboxEvent, deleteUnopenable, drainInbox, ensureInboxKey, getUnopenableIds, inboxHeldError, INBOX_CLAIM_TTL_MS,listInboxEvents, readInboxKey, startInboxEventStream, startInboxPolling } from '../inbox.js';
+import { ackInboxEvent, claimInboxEvent, deleteUnopenable, drainInbox, ensureInboxKey, getUnopenableIds, inboxHeldError, INBOX_CLAIM_TTL_MS, INBOX_UNOPENABLE, listInboxEvents, readInboxKey, startInboxEventStream, startInboxPolling } from '../inbox.js';
 import { createInboxApplier } from '../inbox-apply.js';
 import { openDb } from '../localdb.js';
 import { flushConfirmed, pullOnOpen, recordsPort, resetLocalSync } from '../sync.js';
@@ -421,18 +421,18 @@ describe('inbox.js — drainInbox', () => {
             err.mockRestore();
         });
 
-        it('leaves the count untouched on a leading stall (un-openable seals sort last)', async () => {
+        it('follows the listing on a leading stall too', async () => {
             const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
             const err = vi.spyOn(console, 'error').mockImplementation(() => {});
             const poisoned = await poisonMailbox();
             await drainInbox(ctx, { apply: vi.fn(), records: poisoned.records, fetchImpl: poisoned.fetchImpl, flush: async () => true });
             expect(getUnopenableIds()).toEqual([7]);
-            // A good event whose flush never confirms: leading stall, aborted
-            // before any un-openable seal would have been observed.
-            const { fetchImpl } = mailbox([{ id: 8, created_at_unix: 2, ct: VECTOR.sealed_b64 }]);
+            // A good event whose flush never confirms aborts the drain; the
+            // listing already said that 7 is gone and 9 can't be opened.
+            const { fetchImpl } = mailbox([{ id: 8, created_at_unix: 2, ct: VECTOR.sealed_b64 }, { id: 9, created_at_unix: 2, ct: 'AAAA' }]);
             const res = await drainInbox(ctx, { apply: vi.fn(async () => {}), records: await seededRecords(), fetchImpl, flush: async () => false });
             expect(res.stalled).toBe(true);
-            expect(getUnopenableIds()).toEqual([7]);
+            expect(getUnopenableIds()).toEqual([9]);
             warn.mockRestore();
             err.mockRestore();
         });
@@ -443,23 +443,60 @@ describe('inbox.js — drainInbox', () => {
 
         it('deletes only the given messages this device still cannot open', async () => {
             vi.spyOn(console, 'error').mockImplementation(() => {});
-            await drained(mailbox(unopenable(21, 22, 23)).fetchImpl);
-            const { fetchImpl, deleted } = mailbox([]);
-            await deleteUnopenable([21, 22, 99], { fetchImpl }); // 99: opened or handled meanwhile
+            await drained(mailbox(unopenable(20, 21, 22, 23)).fetchImpl);
+            const records = await seededRecords();
+            const { fetchImpl, deleted } = mailbox(unopenable(21, 22, 23)); // 20 was handled by another device
+            await expect(deleteUnopenable(ctx, [20, 21, 22], { records, fetchImpl })).resolves.toBe(2);
             expect(deleted).toEqual([21, 22]);
-            expect(fetchImpl.mock.calls.map(([url]) => url)).toEqual(['/api/inbox/21', '/api/inbox/22']);
             expect(getUnopenableIds()).toEqual([23]);
-            // A drain that listed before the delete does not bring them back.
+            // A listing from before the delete does not bring them back.
             await drained(mailbox(unopenable(21, 22, 23, 24)).fetchImpl);
             expect(getUnopenableIds()).toEqual([23, 24]);
         });
 
+        // The key for 41 arrives while the dialog is open, and a drain is saving 41 when Delete is pressed.
+        it('never deletes a message this device can open now, nor during the drain that applies it', async () => {
+            vi.spyOn(console, 'error').mockImplementation(() => {});
+            await drained(mailbox(unopenable(41, 42)).fetchImpl);
+            expect(getUnopenableIds()).toEqual([41, 42]);
+            const records = await seededRecords();
+            const { fetchImpl, deleted } = mailbox([{ id: 41, created_at_unix: 1, ct: VECTOR.sealed_b64 }, ...unopenable(42)]);
+            // Before any drain has seen the new key:
+            await expect(deleteUnopenable(ctx, [41], { records, fetchImpl })).resolves.toBe(0);
+            let saved;
+            const drain = drainInbox(ctx, { apply: () => new Promise((resolve) => { saved = resolve; }), records, fetchImpl, flush: async () => false });
+            await vi.waitFor(() => expect(saved).toBeTypeOf('function'));
+            expect(getUnopenableIds()).toEqual([42]);
+            await expect(deleteUnopenable(ctx, [41, 42], { records, fetchImpl })).resolves.toBe(1);
+            vi.spyOn(console, 'warn').mockImplementation(() => {});
+            saved();
+            await drain; // its flush failed: 41 has to be there for the next one
+            expect(deleted).toEqual([42]);
+        });
+
         it('throws when the server does not delete one, and keeps what is left', async () => {
             vi.spyOn(console, 'error').mockImplementation(() => {});
-            await drained(mailbox(unopenable(31, 32)).fetchImpl);
-            const fetchImpl = vi.fn(async (url) => (url.endsWith('/31') ? { ok: true, status: 204 } : { ok: false, status: 500 }));
-            await expect(deleteUnopenable([31, 32], { fetchImpl })).rejects.toThrow(/500/);
+            const box = mailbox(unopenable(31, 32));
+            const fetchImpl = vi.fn(async (url, opts) => (url.endsWith('/32') ? { ok: false, status: 500 } : box.fetchImpl(url, opts)));
+            await expect(deleteUnopenable(ctx, [31, 32], { records: await seededRecords(), fetchImpl })).rejects.toThrow(/500/);
             expect(getUnopenableIds()).toEqual([32]);
+        });
+
+        it('says so on document when the list changes, and only then', async () => {
+            vi.spyOn(console, 'error').mockImplementation(() => {});
+            await drained(mailbox([]).fetchImpl);
+            const target = new EventTarget();
+            const heard = vi.fn();
+            target.addEventListener(INBOX_UNOPENABLE, heard);
+            vi.stubGlobal('document', target);
+            try {
+                const { fetchImpl } = mailbox(unopenable(51));
+                await drained(fetchImpl);
+                await drained(fetchImpl);
+                expect(heard).toHaveBeenCalledTimes(1);
+                await drained(mailbox([]).fetchImpl);
+                expect(heard).toHaveBeenCalledTimes(2);
+            } finally { vi.unstubAllGlobals(); }
         });
     });
 

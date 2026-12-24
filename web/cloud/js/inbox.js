@@ -195,29 +195,42 @@ const PASSES_HELD = new Set(['intake_slot_action', 'measure_reminder_action', 'v
 // (deletes are idempotent, applies converge) but within a tab it is pure waste.
 const draining = new Set();
 
-// Ids of the sealed events this device could not open (med-0tp). Every drain
-// that lists the mailbox refreshes them; Settings reads them so a "Queued"
-// command stuck on a superseded device key is visible instead of silent. Last
-// completed drain wins (one account per tab in practice). Drains that never list
-// (wedged, skipped, no key) or abort (a leading stall, a reset) leave them
-// untouched — unknown, not none.
+// Ids of the sealed events this device could not open (med-0tp), as of the last
+// listing. Settings reads them so a "Queued" command stuck on a superseded
+// device key is visible instead of silent, and repaints on INBOX_UNOPENABLE
+// (sent on document, only when they change). A drain that never lists (wedged,
+// skipped, no key) leaves them untouched — unknown, not none.
+export const INBOX_UNOPENABLE = 'inbox:unopenable';
 let unopenableIds = [];
+const deletedIds = new Set(); // a listing older than the delete must not bring them back
 export function getUnopenableIds() {
   return unopenableIds.slice();
 }
+function setUnopenable(ids) {
+  const next = ids.filter((id) => !deletedIds.has(id));
+  if (next.join() === unopenableIds.join()) return;
+  unopenableIds = next;
+  globalThis.document?.dispatchEvent?.(new CustomEvent(INBOX_UNOPENABLE));
+}
 
 // deleteUnopenable deletes the given events for good, on the user's word
-// (Settings, bd med-rxhu), and throws at the first one the server does not
-// delete; getUnopenableIds then says what is left. An id that is no longer on
-// the list is skipped: it was handled meanwhile, or this device can open it now.
-const deletedIds = new Set(); // a drain that listed before the delete must not bring them back
-export async function deleteUnopenable(ids, { fetchImpl = fetch } = {}) {
+// (Settings, bd med-rxhu), and returns how many it deleted. It lists the mailbox
+// again first: an event that was handled meanwhile, or that this device can open
+// now (its key arrived; a drain may be applying it), is skipped. Throws at the
+// first one the server does not delete; getUnopenableIds then says what is left.
+export async function deleteUnopenable(ctx, ids, { records, fetchImpl = fetch } = {}) {
+  const privateKey = await readInboxKey(ctx, { records });
+  if (!privateKey) throw new Error('no inbox key on this device yet');
+  setUnopenable((await listInboxEvents(ctx, privateKey, { fetchImpl })).filter((p) => p.error).map((p) => p.id));
+  let deleted = 0;
   for (const id of ids) {
     if (!unopenableIds.includes(id)) continue;
     await ackInboxEvent(id, { fetchImpl });
+    deleted++;
     deletedIds.add(id);
-    unopenableIds = unopenableIds.filter((other) => other !== id);
+    setUnopenable(unopenableIds);
   }
+  return deleted;
 }
 
 // drainInbox applies every pending event, then acks it. The binding rules
@@ -267,10 +280,10 @@ export async function drainInbox(ctx, { apply, records, fetchImpl = fetch, flush
     if (!privateKey) return { applied: 0, failed: 0 };
 
     const pending = await listInboxEvents(ctx, privateKey, { fetchImpl });
-    if (pending.length === 0) {
-      unopenableIds = [];
-      return { applied: 0, failed: 0 };
-    }
+    // Before anything is applied: Settings must not offer to delete an event
+    // this drain is about to handle.
+    setUnopenable(pending.filter((p) => p.error).map((p) => p.id));
+    if (pending.length === 0) return { applied: 0, failed: 0 };
 
     // Rule 4. Ties (same second) fall back to arrival order. An un-openable
     // event carries no sealed instant, so it sorts LAST: the events we can
@@ -281,18 +294,17 @@ export async function drainInbox(ctx, { apply, records, fetchImpl = fetch, flush
 
     let applied = 0;
     let failed = 0;
-    const unopenable = [];
+    let unopenable = 0;
     let stalled = false;
     let held = false;
     let waiting = false; // behind a held message
-    let complete = true;
     for (const { id, event, error } of pending) {
       if (error) {
         // Left QUEUED (no ack) — another device may still hold the private key
         // this was sealed to. Counted separately from an apply failure because
         // it is cheap and permanent for THIS device: the poller must not treat
         // it as the bricked-mailbox signal (see startInboxPolling).
-        unopenable.push(id);
+        unopenable++;
         failed++;
         console.error('[inbox] could not open event, leaving it queued', id, error);
         continue;
@@ -309,7 +321,6 @@ export async function drainInbox(ctx, { apply, records, fetchImpl = fetch, flush
         if (await wiped()) {
           failed++;
           stalled = true;
-          complete = false;
           console.warn('[inbox] local sync was reset during the drain; leaving the rest queued', id);
           break;
         }
@@ -322,7 +333,7 @@ export async function drainInbox(ctx, { apply, records, fetchImpl = fetch, flush
           // signal the poller to back off (med-eas.51). Once we've made
           // progress, a later flush-false is just that event's ops still
           // settling, so keep the existing leave-queued-and-continue behaviour.
-          if (applied === 0) { stalled = true; complete = false; break; }
+          if (applied === 0) { stalled = true; break; }
           continue;
         }
         await ackInboxEvent(id, { fetchImpl });
@@ -341,9 +352,8 @@ export async function drainInbox(ctx, { apply, records, fetchImpl = fetch, flush
     }
     // `unopenable`/`stalled`/`held` only appear when they happened — the report
     // is read by the poller's backoff gate and asserted verbatim by its tests.
-    if (complete) unopenableIds = unopenable.filter((id) => !deletedIds.has(id));
     const report = { applied, failed };
-    if (unopenable.length) report.unopenable = unopenable.length;
+    if (unopenable) report.unopenable = unopenable;
     if (stalled) report.stalled = true;
     if (held) report.held = true;
     return report;

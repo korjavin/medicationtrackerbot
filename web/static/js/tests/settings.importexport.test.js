@@ -717,19 +717,26 @@ describe('Settings → Import/Export section', () => {
     describe('messages this device can’t open', () => {
         const node = (id) => env.document.getElementById(`importexport-unopenable-${id}`);
         const errorText = () => (node('error').hidden ? '' : node('error').textContent.trim());
-        // inbox.js's contract: the ids still on the list, and a delete that
-        // throws at the first id the server does not delete.
+        // inbox.js's contract: the ids still on the list, an event when they
+        // change, and a delete that returns how many it deleted and throws at
+        // the first id the server does not delete.
         function messages(...ids) {
-            const box = { ids, failsAt: null };
+            const box = {
+                ids, failsAt: null,
+                changeTo(...next) { box.ids = next; env.document.dispatchEvent(new env.window.CustomEvent('inbox:unopenable')); },
+            };
             env.window.SyncManager = { showToast: vi.fn() };
             env.window.CloudVault = {
                 getInboxUnopenableIds: vi.fn(async () => box.ids.slice()),
                 deleteInboxUnopenable: vi.fn(async (wanted) => {
+                    let deleted = 0;
                     for (const id of wanted) {
                         if (!box.ids.includes(id)) continue;
                         if (id === box.failsAt) throw new Error('could not ack inbox event');
-                        box.ids = box.ids.filter((other) => other !== id);
+                        deleted++;
+                        box.changeTo(...box.ids.filter((other) => other !== id));
                     }
+                    return deleted;
                 }),
             };
             return box;
@@ -785,9 +792,29 @@ describe('Settings → Import/Export section', () => {
             await vi.waitFor(() => expect(toasts()).toEqual([[copy.toast, 'success']]));
             expect(window.CloudVault.deleteInboxUnopenable).toHaveBeenCalledWith(ids);
             expect(box.ids).toEqual([77]);
-            box.ids = [];
-            await window.SettingsImportExport.refreshUnopenableNote();
-            expect(node('note').hidden).toBe(true);
+            // The open page follows the list: the last one is handled elsewhere, a new one comes.
+            box.changeTo();
+            await vi.waitFor(() => expect(node('note').hidden).toBe(true));
+            box.changeTo(78);
+            await vi.waitFor(() => expect(node('note').hidden).toBe(false));
+        });
+
+        it('claims no delete when the messages were handled while the dialog was open', async () => {
+            const { window } = env;
+            const box = messages(4, 9);
+            window.SettingsImportExport.load();
+            await vi.waitFor(() => expect(node('note').hidden).toBe(false));
+            window.safeConfirm = vi.fn(async () => { box.changeTo(9); return true; });
+            await press();
+            await vi.waitFor(() => expect(toasts()).toEqual([['1 message deleted', 'success']]));
+            box.changeTo(5);
+            await vi.waitFor(() => expect(node('note').hidden).toBe(false));
+            window.safeConfirm = vi.fn(async () => { box.changeTo(); return true; });
+            await press();
+            await vi.waitFor(() => expect(node('delete').disabled).toBe(false));
+            await vi.waitFor(() => expect(node('note').hidden).toBe(true));
+            expect(window.CloudVault.deleteInboxUnopenable).toHaveBeenCalledTimes(2);
+            expect(toasts()).toHaveLength(1);
         });
 
         it('deletes nothing when the dialog is cancelled', async () => {
@@ -822,12 +849,14 @@ describe('Settings → Import/Export section', () => {
             await window.SettingsImportExport.refreshUnopenableNote();
             expect(errorText()).not.toBe(''); // still there when Settings opens again
 
-            // The next try: the other device handled it meanwhile, so it counts as gone.
-            box.ids = [9];
-            window.CloudVault.deleteInboxUnopenable = vi.fn(async () => { box.ids = []; throw new Error('offline'); });
+            // The next try fails too, but another device handled it meanwhile: gone, not deleted.
+            window.CloudVault.deleteInboxUnopenable = vi.fn(async () => { box.changeTo(); throw new Error('offline'); });
             node('delete').click();
-            await vi.waitFor(() => expect(toasts()).toEqual([['1 message deleted', 'success']]));
-            expect(node('note').hidden).toBe(true);
+            await vi.waitFor(() => expect(node('note').hidden).toBe(true));
+            expect(toasts()).toEqual([]);
+            // A new message does not bring the old error back.
+            box.changeTo(12);
+            await vi.waitFor(() => expect(node('note').hidden).toBe(false));
             expect(errorText()).toBe('');
         });
 

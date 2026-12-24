@@ -624,11 +624,12 @@
     // for a device key this one does not have leaves it QUEUED for another
     // device — the command sits at "Queued" with nothing in the UI saying why.
     // Say so here and offer to delete those messages. Runs on every Settings
-    // open (load → bindControls); hidden when there are none or the vault is
-    // not ready. Never throws. "may be able to": a corrupt seal counts as
-    // un-openable too, and no other device can open that one.
+    // open (load → bindControls) and when the list changes (inbox.js
+    // INBOX_UNOPENABLE); hidden when there are none or the vault is not ready.
+    // Never throws. "may be able to": a corrupt seal counts as un-openable too,
+    // and no other device can open that one.
     let deletingUnopenable = false;
-    let undeleted = 0; // how many the last try left behind; the error shows until the next try
+    let undeletedIds = []; // what the last try left behind; the error shows until the next try
 
     async function unopenableIds() {
         try {
@@ -640,10 +641,12 @@
     async function refreshUnopenableNote() {
         const note = el('importexport-unopenable-note');
         if (!note) return;
-        const count = (await unopenableIds()).length;
+        const ids = await unopenableIds();
         if (note.ownerDocument.documentElement?.hasAttribute('data-provider-reload-committed')) return;
+        const count = ids.length;
+        const undeleted = undeletedIds.filter((id) => ids.includes(id)).length;
         note.hidden = count === 0;
-        if (count === 0) { undeleted = 0; return; }
+        if (count === 0) return;
         const one = count === 1;
         el('importexport-unopenable-title').textContent = `This device can’t open ${one ? 'one' : count} of your Telegram messages.`;
         el('importexport-unopenable-text').textContent = one
@@ -680,22 +683,20 @@
         );
         if (!confirmed) return;
         deletingUnopenable = true;
-        undeleted = 0;
+        undeletedIds = [];
         await refreshUnopenableNote();
-        let failed = false;
+        // Only what this deleted: a message that was handled meanwhile, or that
+        // this device can open now, is not counted.
+        let deleted = 0;
         try {
-            await window.CloudVault.deleteInboxUnopenable(ids);
+            deleted = await window.CloudVault.deleteInboxUnopenable(ids);
         } catch (e) {
             console.error('Deleting unopenable messages failed:', e);
-            failed = true;
+            undeletedIds = ids;
         }
         deletingUnopenable = false;
-        if (failed) {
-            const left = await unopenableIds();
-            undeleted = ids.filter((id) => left.includes(id)).length;
-        }
         await refreshUnopenableNote();
-        if (!undeleted) safeToast(one ? '1 message deleted' : `${ids.length} messages deleted`, 'success');
+        if (deleted) safeToast(deleted === 1 ? '1 message deleted' : `${deleted} messages deleted`, 'success');
     }
 
     // The sheets' own controls; bound once, with the Export button.
@@ -723,6 +724,7 @@
             resetBtn.dataset.bound = '1';
             resetBtn.addEventListener('click', () => { doResetSync(); });
             el('importexport-unopenable-delete')?.addEventListener('click', () => { deleteUnopenableMessages(); });
+            document.addEventListener('inbox:unopenable', refreshUnopenableNote);
         }
 
         const exportBtn = el('importexport-export-btn');

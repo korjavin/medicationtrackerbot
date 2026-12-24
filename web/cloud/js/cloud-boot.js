@@ -685,7 +685,7 @@ window.MedTrackerCloudReady = (async function boot() {
         },
         async deleteInboxUnopenable(ids) {
             const { deleteUnopenable } = await import('/js/inbox.js');
-            await deleteUnopenable(ids);
+            return deleteUnopenable(ctx, ids);
         },
         // Leaving the account on this device (here and invite.js Switch account,
         // bd med-erq1.3): the relay stops waking this phone for it. Best-effort,
