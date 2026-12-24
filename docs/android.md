@@ -1746,15 +1746,16 @@ opened it again; Android 15, WebView 124). So the page opens nothing, calls
   stops the end; a failed write is a diagnostics line.
 - **No answer means accepted.** A refusal is always an error and comes before the
   first step. Without an answer the page opens nothing, however long it takes.
-- **Started again only in front.** In the background, or with a file picker, print or
-  Settings on top, the process only ends; the next opening is a new one. A file being
-  picked at that moment is not delivered.
+- **Started again only in front.** In the background, or with a file picker, print,
+  Settings or Android's permission window on top, the process only ends; the next
+  opening is a new one. A file being picked at that moment is not delivered. The
+  permission window stays, and closing it leads to the home screen.
 - **`restarts`** (0 to 3): automatic restarts in a row. One more than this process's
   own number when it is younger than 60 s, else 1; `{fresh: true}`, the person's own
   *Try again*, gives 2. At 3 the page stops asking; if it asks all the same within
   those 60 s, the shell ends the app and doesn't start it again; a system message
-  (Toast) then says "Your phone may be full. Free some space." The number travels in the launch,
-  never on disk, with the time since boot: it counts only in a process that started 0
+  (Toast) then says "Your phone may be full. Free some space." The number travels in
+  the launch, never on disk, with the time since boot: it counts only in a process that started 0
   to 10 s after that, and not in an activity Android rebuilt. It stays the same for
   the life of the process.
 - **`note`**: the app restarted by itself and the page has not told the person yet. In
