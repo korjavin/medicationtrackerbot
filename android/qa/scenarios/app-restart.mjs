@@ -29,7 +29,9 @@ export default async function appRestart(ctx) {
   const attach = () => (said = '') || ctx.localPage(async (p) => {
     await p.waitForFunction(() => document.readyState === 'complete' && !!window.wgNative, null, { timeout: 60_000 });
     said ||= await p.evaluate(() => {
-      const text = document.getElementById('store-reload-banner')?.textContent || '';
+      // The page shows the same banner after its own reload; that one is not the shell's (see restart for a stored one).
+      const reloaded = performance.getEntriesByType('navigation')[0]?.type === 'reload';
+      const text = (!reloaded && document.getElementById('store-reload-banner')?.textContent) || '';
       document.getElementById('app-banners')?.remove(); // on the way out it can't say it any more
       return text;
     });
@@ -51,6 +53,7 @@ export default async function appRestart(ctx) {
     if (!args.fresh && !args.quiet) owed = true;
     const answered = await Promise.race([
       page.evaluate((a) => new Promise((resolve) => {
+        sessionStorage.clear(); // no message of a page's own reload may pass for the shell's
         window.wgNative.addEventListener('message', (e) => resolve(e.data));
         window.wgNative.postMessage(JSON.stringify({ op: 'app.restart', args: a, id: 'r' }));
         window.wgNative.postMessage(JSON.stringify({ op: 'ping', id: 'p' }));
@@ -164,15 +167,16 @@ export default async function appRestart(ctx) {
       page = await inFront(page, { fresh: true }, 2, true);
       // Android runs an alarm set again 5 s later at the earliest; the rest is for a second ring.
       while (await now() < at * 1000 + 20_000) await sleep(500);
-      const lines = (await shell('logcat -d -v epoch -s Notifications:I AppRestart:I')).split('\n')
-        .filter((l) => l.includes(`through=${at} `) || l.includes(`next=${at} `) || l.includes('reminders ms=')).map((l) => l.trim());
+      const lines = (await shell('logcat -d -v epoch -s Notifications:I ActivityManager:I')).split('\n')
+        .filter((l) => l.includes(`through=${at} `) || l.includes(`next=${at} `) || (l.includes(`Process ${pkg} (pid `) && l.includes('has died'))).map((l) => l.trim());
       const time = (l) => Math.round(parseFloat(l) * 1000);
-      const last = lines.findLastIndex((l) => l.includes('reminders ms='));
-      const [ended, armed] = [lines[last], lines.slice(last).find((l) => l.includes('arm '))].map((l) => l && time(l) - at * 1000);
+      const died = lines.findLastIndex((l) => l.includes('has died'));
+      const [ended, armed] = died < 0 ? [] : [lines[died], lines.slice(died).find((l) => l.includes('arm '))].map((l) => l && time(l) - at * 1000);
+      const whileEnded = ended === undefined || armed === undefined ? 'unknown' : ended <= 0 && armed >= 0;
       const rang = lines.filter((l) => /fire posted 1 of/.test(l)).length;
       const listed = (await phone.rows()).includes(tag);
-      // ended, armed: ms from the due second to the old process's end and to the new one's alarm; before it: negative.
-      r.dueInRestart.push({ before, at, ended, armed, whileEnded: ended <= 0 && !(armed < 0), rang, listed, lines: lines.slice(-4) });
+      // ended, armed: ms from the due second to the old process's death, as Android logs it, and to the new one's alarm; before it: negative.
+      r.dueInRestart.push({ before, at, ended, armed, whileEnded, rang, listed, lines: lines.slice(-4) });
       expect(rang <= 1, `${tag} rang ${rang} times: ${lines.join(' | ')}`);
       expect(rang || !listed, `${tag} did not ring although it is still in the list: ${lines.join(' | ')}`);
     }
