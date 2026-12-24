@@ -1118,13 +1118,11 @@ describe('Meds timeline v2 (TL1–TL4)', () => {
                 const { server, fire } = await justAfterPause();
                 await fire('MouseEvent', 'click', 9400, { detail: 1 });
                 await fire('MouseEvent', 'pointerdown', 9950);
-                await fire('MouseEvent', 'pointerup', 10100);
                 await fire('MouseEvent', 'click', 10100, { detail: 1 });
                 // A second finger while the first is down changes nothing.
                 await fire('MouseEvent', 'pointerdown', 9960);
                 await fire('MouseEvent', 'pointerdown', 10050, {}, { isPrimary: false });
                 await fire('MouseEvent', 'pointercancel', 10060, {}, { isPrimary: false });
-                await fire('MouseEvent', 'pointerup', 10110);
                 await fire('MouseEvent', 'click', 10110, { detail: 1 });
                 // Nor does a mouse click elsewhere; an older WebView's click does not name its pointer.
                 for (const named of [true, false]) {
@@ -1159,6 +1157,15 @@ describe('Meds timeline v2 (TL1–TL4)', () => {
                 expect(server.posts).toHaveLength(2);
             });
 
+            // #1909's device runs had clicks of held presses without a touchend.
+            it('a held press whose lift the page missed does nothing when it clicks 3 s after it went down', async () => {
+                const { server, clock, fire } = await justAfterPause();
+                await fire('MouseEvent', 'pointerdown', 9950);
+                clock.mockReturnValue(12950);
+                await fire('MouseEvent', 'click', 12950, { detail: 1 });
+                expect(server.posts).toHaveLength(1);
+            });
+
             it('a click long after a lift that made none is not that finger\'s, also when it does not name its pointer', async () => {
                 const { server, clock, fire } = await justAfterPause();
                 await fire('MouseEvent', 'pointerdown', 9950);
@@ -1175,7 +1182,7 @@ describe('Meds timeline v2 (TL1–TL4)', () => {
                 ['a Date timeStamp', NOW, 1],
                 ['a click without its own pointerdown, after a tap in the pause', 10190, 1, 'clicked'],
                 ['a click no pointer made, a finger having gone down in the pause', 10190, 0, true],
-                ['a click without its own pointerdown, after a finger down in the pause whose lift never came', 59990, 1, true, 60000],
+                ['a click without its own pointerdown, 15 s after a finger down in the pause whose lift never came', 24950, 1, true, 24950],
                 ['a clock left behind by a sleeping phone', 5, 1, false, 11600],
             ])('a press after the pause always works: %s', async (_name, at, detail, downInPause = false, now = 10200) => {
                 const { server, clock, fire } = await justAfterPause();

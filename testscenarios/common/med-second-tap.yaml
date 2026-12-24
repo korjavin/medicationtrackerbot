@@ -13,7 +13,7 @@ invariants:
   - Each quick pair logs or skips only the dose of the first tap; the dose that moves up is neither taken nor skipped, its sheet does not open and no workout starts
   - For 1.5 s after the next dose appears, the buttons of the Timeline's doses and of Today's whole Next up are grey and ignore taps, Enter and Space, and so do the rows; names and times stay readable
   - Taps in that time do nothing later either, also when a busy phone delivers them after it (up to 3 s late), and do not make it longer; neither does a sync
-  - A finger that goes down in that time does nothing when it is lifted, however long it is held; if the phone never reports the lift, the next press after the pause still acts, also a screen reader's
+  - A finger that goes down in that time does nothing when it is lifted, however long it is held; if the phone never reports the lift, that finger counts as held for 10 s at most, so it cannot block a later press for good
   - The Undo of the message after a dose action is grey and ignores taps for its first 1.5 s; the dose stays logged, and a tap there does not reach what lies behind; the message stays its usual time after that
   - When a new message pushes an older dose message up, or Undo on the newer one lets the older one drop, the older one's Undo is grey for 1.5 s again; the dose logged earlier stays logged, and that message stays longer by the same time
   - One tap after the pause acts on the dose shown

@@ -723,16 +723,20 @@ function reportAnswer(about, lines) {
 // made now.
 const TAP_LATE_MS = 3000;
 const _madeAt = (e) => (performance.now() - e.timeStamp < TAP_LATE_MS ? e.timeStamp : 0);
-// down: per pointer type (touch, mouse, pen) when it went down and was lifted;
-// clickDownAt: the down time of the click being handled.
+// The page can miss a lift: of a held press that still clicks, or of one that never
+// will (Android's long press takes it). Without a lift a press counts as held this long.
+const TAP_HELD_MS = 10000;
+// down: per pointer type (touch, mouse, pen) when it went down (at) and how long
+// a click can be its own (until); clickDownAt: the down time of the click being handled.
 const _tap = { down: {}, lifted: '', clickDownAt: 0 };
 if (typeof document !== 'undefined') {
     // Only a type's primary pointer makes clicks: a second finger must not change its time.
     const onPrimary = (type, fn) => document.addEventListener(type, (e) => { if (e.isPrimary !== false) fn(e); }, true);
-    onPrimary('pointerdown', (e) => { _tap.down[e.pointerType] = { at: _madeAt(e) }; });
+    onPrimary('pointerdown', (e) => { const at = _madeAt(e); _tap.down[e.pointerType] = { at, until: at + TAP_HELD_MS }; });
     onPrimary('pointerup', (e) => {
         _tap.lifted = e.pointerType;
-        if (_tap.down[e.pointerType]) _tap.down[e.pointerType].liftedAt = performance.now();
+        // A click comes right after the lift; later it is not this pointer's.
+        if (_tap.down[e.pointerType]) _tap.down[e.pointerType].until = performance.now() + 1000;
     });
     onPrimary('pointercancel', (e) => { delete _tap.down[e.pointerType]; });
     document.addEventListener('click', (e) => {
@@ -742,11 +746,10 @@ if (typeof document !== 'undefined') {
         // An older WebView's click has no pointerType: it follows its pointer's lift.
         const type = e.pointerType ?? _tap.lifted;
         const down = _tap.down[type];
-        // A click comes right after the lift; later, or with no lift seen (Android's
-        // long press can take it), it is not this pointer's.
-        // ponytail: a click that names no pointer (older WebViews), within 1 s of a
-        // lift that made none, still counts as that pointer's: nothing tells them apart.
-        if (down && performance.now() - down.liftedAt <= 1000) _tap.clickDownAt = down.at;
+        // ponytail: until then a click with no finger-down of its own (assistive tech)
+        // is taken for this pointer's and ignored once; nothing tells it from the click
+        // of a held press, and a second tap costs less than a second dose.
+        if (down && performance.now() <= down.until) _tap.clickDownAt = down.at;
         delete _tap.down[type];
         _tap.lifted = '';
     }, true);
