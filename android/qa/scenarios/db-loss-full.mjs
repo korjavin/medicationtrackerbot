@@ -44,7 +44,7 @@ export function endedByAndroid(text, pkg, any = false) {
     const life = lines.slice(starts[n], starts[n + 1]); const pid = / Start proc (\d+):/.exec(life[0])[1]; const at = life.findIndex((l) => l.includes(`Killing ${pid}:${pkg}/`));
     const own = life.some((l, k) => l.includes(`ANR in ${pkg}`) || ((at < 0 || k < at) && l.includes(`Process ${pkg} (pid ${pid}) has died`)) || l.includes(`Process: ${pkg}, PID: ${pid}`) || (/Fatal signal|FATAL EXCEPTION|am_crash|>>> /.test(l) && new RegExp(`\\b${pid}\\b`).test(l)));
     if (at >= 0 && !own && /: depends on provider \S+ in dying proc /.test(life[at])) return { pid, ended: life[at].trim(), before: lines.slice(0, starts[n] + at).join('\n') };
-    if (!any || own) break; // a later process that crashed by itself is not covered by an earlier kill
+    if (!any || own || (at >= 0 && !life[at].includes(`: stop ${pkg} `))) break; // an earlier kill covers no later process that ended in another way; the test's own stop is none
   }
   return {};
 }
