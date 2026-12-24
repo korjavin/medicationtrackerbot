@@ -81,7 +81,7 @@ const errorLinePath = (path) => path.split('/')
 const ERROR_LINE_MODULES = new Set(('account-delete aiclient apishim app claim cloud-boot connectors crypto devices '
     + 'egress-hosts elevenlabs-agent elevenlabs-signed-url ema exitbar feedback-config feedback-reader feedback-submit '
     + 'feedback-ui fooddb gamification-narrator handoff-landing health-import inbox-apply inbox invite-landing kit-state '
-    + 'local-boot localdb local-lost local-policy local-state local-trial materialize-gate mcp-catalog.cloud-extra mcp-catalog.generated '
+    + 'local-boot localdb local-log local-lost local-policy local-state local-trial materialize-gate mcp-catalog.cloud-extra mcp-catalog.generated '
     + 'mcp-pairing mcp-remote mcp-responder notification-actions operator-name passkey-diag passkey-get platform print-doc privacy privacy-manifest push '
     + 'recover reminder-deeplink reminders rxnorm share-landing signup sync telegram tg-agent transfer unlock '
     + 'update-check voice-llm-responder').split(' ').map((n) => `/js/${n}.js`));

@@ -85,7 +85,7 @@ internal object LogCut {
         val dir = File(c.dataDir, DIR)
         if (!dir.isDirectory) return "no-folder"
         val lock = File(dir, "LOCK")
-        if (!lock.exists()) return "no-lock" // no engine has opened this database
+        if (!lock.exists()) return "no-lock" // nothing to take, so cut nothing: the safe side
         // WRITE alone neither creates nor empties the file. Closing it lets the lock go.
         val ch = FileChannel.open(lock.toPath(), StandardOpenOption.WRITE)
         val (t1, manifest) = try {
