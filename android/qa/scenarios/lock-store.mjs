@@ -159,7 +159,7 @@ export default async function lockStore(ctx) {
       const fresh = async (extras) => { await shell(`am force-stop ${pkg}`); await sleep(1500); const asked = await start(extras); await attach(); return asked; };
       // Both hooks: the yes arrives 0.5 s after the stop and is handled 6 s later, long after the return got the focus.
       await fresh('--ez wgQALateAnswer true --ez wgQALateHandling true');
-      await check('turn on, handled after the return', { handledAfterFocus: true, askedByItself: true, askedAfterRestart: true }, async () => {
+      await check('turn on, handled after the return', { handledAfterFocus: true, focusSeen: true, focusAgain: 0, askedByItself: true, askedAfterRestart: true }, async () => {
         await page.evaluate(() => document.querySelector('#settings-local-lock-toggle').click());
         await ctx.waitFor(CREDENTIAL_FIELD, 20_000);
         await sleep(1000);
@@ -168,13 +168,17 @@ export default async function lockStore(ctx) {
         await shell('input keyevent KEYCODE_HOME');
         await sleep(2500);
         await shell(`am start -W -n ${main}`);
-        // In front with the focus, and no prompt: from here on neither onResume nor the focus can bring one.
+        // In front with the focus, and no prompt. Without a new stop or focus after this only setLock's own call can bring one.
         const row = {};
         for (let i = 0; i < 20 && !row.focusAt; i++) {
           if ((await shell('dumpsys window displays | grep mCurrentFocus || true')).includes(main)) row.focusAt = Number(await shell('date +%s'));
           else await sleep(100);
         }
         row.askedByItself = await has(CREDENTIAL_FIELD, 12_000);
+        // Android's own log of the window focus: the return's is there (so the log is readable), and no later one.
+        const focused = (await shell("logcat -b events -d -v epoch | grep 'Focus entering' | tail -20 || true")).split('\n').filter((l) => l.includes(main)).map((l) => Number(l.trim().split(/\s+/)[0]));
+        row.focusSeen = focused.some((t) => t < row.focusAt + 1);
+        row.focusAgain = focused.filter((t) => t >= row.focusAt + 1).length;
         row.unlockButton = await has({ text: 'Unlock' }, 500);
         await ctx.shot('handled-after-return');
         // "waiting": no stop came between the return and the handling, the hook's 6 s ran out. focusAt is in whole seconds.
