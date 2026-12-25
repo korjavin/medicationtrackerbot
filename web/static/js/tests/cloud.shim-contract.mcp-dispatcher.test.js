@@ -186,7 +186,7 @@ describe.each(['voice', 'MCP'])('an assistant logs a dose of a planned medicine 
             '{"times":["09:00"]}', json('Daily', ['09:00']), json('monthly', ['09:00']),
             json('daily'), json('daily', []), json('daily', '09:00'), json('daily', [900]),
             ...['9am', '', '25:00', '09:0x', '09.30', '08:00, 20:00', '09:00:30'].map((t) => json('daily', ['08:00', t])),
-            ...[['09:00'], '09:00', 900, {}].map((times) => json('as_needed', times)),
+            ...[['09:00'], '09:00', 900, { length: 0 }].map((times) => json('as_needed', times)), json('as_needed', [], ['Mon']),
             json('daily', ['09:00'], [1, 4]), json('daily', ['09:00'], 'Mon'),
             json('weekly', ['09:00']), json('weekly', ['09:00'], []), json('weekly', [], [1]), json('weekly', ['09:00', '9pm'], [1]),
             ...['Mon', '1', 7, -1, 1.5, null].map((d) => json('weekly', ['09:00'], [1, d])),

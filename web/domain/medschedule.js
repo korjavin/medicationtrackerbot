@@ -242,14 +242,15 @@ export function checkedSchedule(schedule) {
   let cfg;
   try { cfg = typeof schedule === 'string' ? JSON.parse(schedule) : null; } catch { return null; }
   if (!cfg) return null;
-  // Times on it were meant to ring, and it never does.
-  if (cfg.type === 'as_needed') return (cfg.times ?? []).length === 0 ? schedule : null;
-  const times = Array.isArray(cfg.times) ? cfg.times.map(clearTime) : [];
+  const sent = cfg.times ?? [];
   const days = cfg.days ?? [];
-  if (!times.length || times.includes(null) || !Array.isArray(days) || !days.every((d) => WEEKDAYS.includes(d))) return null;
+  if (!Array.isArray(sent) || !Array.isArray(days) || !days.every((d) => WEEKDAYS.includes(d))) return null;
+  // Times on it were meant to ring, and it never does.
+  if (cfg.type === 'as_needed') return sent.length ? null : schedule;
+  const times = sent.map(clearTime);
   const picked = new Set(days).size;
-  if (cfg.type === 'daily' ? picked % 7 !== 0 : cfg.type !== 'weekly' || !picked) return null;
-  return times.every((t, i) => t === cfg.times[i]) ? schedule : JSON.stringify({ ...cfg, times });
+  if (!times.length || times.includes(null) || (cfg.type === 'daily' ? picked % 7 !== 0 : cfg.type !== 'weekly' || !picked)) return null;
+  return times.every((t, i) => t === sent[i]) ? schedule : JSON.stringify({ ...cfg, times });
 }
 
 // Ported from internal/store/medication/repo.go:394 (calculateDailyUsage).
