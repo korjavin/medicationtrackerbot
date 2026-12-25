@@ -1540,6 +1540,7 @@ describe('ledger v2 — doses regenerated from the cut (bd med-wi09.12)', () => 
             listRaw: async (type) => rows(type),
             put: async (type, r) => put(type, r),
             putIfAbsent: async (type, r) => store.get(`${type}|${r.recordId}`) || put(type, r),
+            putIfUnchanged: async (type, r, expected) => (store.get(`${type}|${r.recordId}`)?.clientTs === expected.clientTs ? put(type, r) : store.get(`${type}|${r.recordId}`)),
             del: async (type, id) => put(type, { recordId: id, clientTs: Date.now(), deleted: true }),
             changesSince: (type, token) => (typeof token !== 'string'
                 ? { token: String(journal.length), ids: null }
@@ -2137,6 +2138,23 @@ describe('stock ledger (bd med-wi09.13)', () => {
         }
     });
 
+    // bd med-vd9k: a pulled edit can land while the restock is being saved.
+    it('an edit that lands inside the restock is kept as it is, and the refill shows', async () => {
+        clock = T(12);
+        open({ medication: [med()] });
+        const edited = med({ dosage: '850mg', clientTs: T(11) });
+        const cas = env.records.putIfUnchanged.bind(env.records);
+        const spy = vi.spyOn(env.records, 'putIfUnchanged').mockImplementationOnce(async (...args) => {
+            await env.records.put('medication', edited);
+            return cas(...args);
+        });
+        const res = await env.window.apiCall('/api/medications/1/restock', 'POST', { quantity: 20 });
+        expect(spy).toHaveBeenCalledTimes(1);
+        expect(res.inventory_count).toBe(30);
+        expect((await env.records.list('medication'))[0]).toMatchObject({ dosage: '850mg', inventory_count: 10, clientTs: T(11) });
+        expect(await derived()).toBe(30);
+    });
+
     it('moving taken_at across a count changes the stock: a dose before the count is already in it', async () => {
         clock = T(12);
         open({ medication: [med()], stock: [audit(10, T(10))] });
@@ -2292,9 +2310,19 @@ describe('Merge across time zones shows no dose that was never planned (bd med-1
     const load = (rows) => createInMemoryRecordsPort(Object.fromEntries(
         TYPES.map((type) => [type, rows.filter((r) => r.recordType === type)])));
     const meds = (records, zone, now) => createMedicationsDomain({ records, now: () => now, timeZone: zone, rxnorm: null });
-    const addMed = async (records, zone, from, name, times, policy = 'flexible') => (await meds(records, zone, at(from)).create({
-        name, dosage: '1', schedule: daily(...times), tz_shift_policy: policy,
-    })).id;
+    // A medicine's id is its creation instant plus three random digits: on a clock
+    // that stands still two stores drew the same id in 1 of 1000 runs, and the
+    // Merge saw one medicine. Fixed digits: a pair at one instant fails every time.
+    const addMed = async (records, zone, from, name, times, policy = 'flexible') => {
+        const digits = vi.spyOn(Math, 'random').mockReturnValue(0.5);
+        try {
+            return (await meds(records, zone, at(from)).create({
+                name, dosage: '1', schedule: daily(...times), tz_shift_policy: policy,
+            })).id;
+        } finally {
+            digits.mockRestore();
+        }
+    };
     const intake = (records, zone, now) => createIntakeDomain({ records, now: () => now, timeZone: zone });
     // Every dose that came due in the last 12 h is acted on at `now`, by the
     // projection's own ids.
@@ -2327,7 +2355,7 @@ describe('Merge across time zones shows no dose that was never planned (bd med-1
     // The Berlin account: its own 09:00 medicine, taken daily up to 10 Dec.
     const berlinAccount = async () => {
         const account = store();
-        await addMed(account, BERLIN, '2026-12-01T06:00:00Z', 'Account', ['09:00']);
+        await addMed(account, BERLIN, '2026-12-01T05:59:00Z', 'Account', ['09:00']);
         await takeDaily(account, BERLIN, '2026-12-01', '2026-12-10', '08:10');
         return account;
     };
@@ -2653,7 +2681,7 @@ describe('Merge across time zones shows no dose that was never planned (bd med-1
         await addMed(phone, SYDNEY, '2026-12-01T06:00:00Z', 'Phone', ['09:00']);
         await takeDaily(phone, SYDNEY, '2026-12-01', '2026-12-08', '22:10'); // the mornings of 2–9 Dec
         const account = store();
-        await addMed(account, TOKYO, '2026-12-01T06:00:00Z', 'Account', ['09:00']);
+        await addMed(account, TOKYO, '2026-12-01T05:59:00Z', 'Account', ['09:00']);
         const first = load(await merge(account, phone, at('2026-12-10T15:30:00Z'), TOKYO)); // 11 Dec in both zones
         const third = store();
         await addMed(third, NEW_YORK, '2026-12-01T12:00:00Z', 'Third', ['09:00']);

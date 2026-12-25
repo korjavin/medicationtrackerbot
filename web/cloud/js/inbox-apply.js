@@ -1611,10 +1611,15 @@ export function createInboxRouter(ctx, { records, now, timeZone }) {
     }
     return res;
   };
+  // The stock number a dose or a restock changes on its medicine (stock.js, bd
+  // med-vd9k). The other putIfUnchanged writes are like putIfAbsent above: a
+  // read of the workouts re-points a session that way.
+  const mirrorStock = writing((...args) => records.putIfUnchanged(...args));
   return createApiRouter(ctx, {
     records: {
       ...records, put: writing(put), del: writing(records.del),
       ...(records.update ? { update: writing(records.update) } : {}),
+      putIfUnchanged: (type, ...rest) => (type === 'medication' ? mirrorStock : records.putIfUnchanged)(type, ...rest),
     },
     now, timeZone, origin: ORIGIN_EXTERNAL, via: 'telegram', canFloor: async () => false,
   });

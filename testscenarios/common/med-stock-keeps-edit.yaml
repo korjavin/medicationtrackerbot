@@ -1,0 +1,20 @@
+id: med-stock-keeps-edit
+title: An edit on one device survives a dose confirmed, a refill or a count on another
+platforms: [web, android, ios]
+preconditions:
+  - One account on two devices; a medicine with tracked stock (30 left), one time a day, a dose due now; both devices synced
+steps:
+  - On device B change the medicine's dosage and add a second time; let it sync
+  - On device A, still offline or still loading those changes, take the dose; repeat with Update stock → a refill, and with a count
+  - Repeat with Confirm on the Telegram reminder while device A is still loading the changes
+  - Bring device A online and let both devices sync
+invariants:
+  - Both devices show the new dosage and both times
+  - The dose stays logged as taken, once
+  - Both devices show the same stock, with the dose, the refill or the count in it
+  - The same holds when device A acted first and device B edited before it saw that
+covered_by:
+  web: web/cloud/js/tests/sync.test.js#a stock move keeps a medicine edit made on another device (med-vd9k)
+  android: web/cloud/js/tests/sync.test.js#a stock move keeps a medicine edit made on another device (med-vd9k)
+  ios: web/cloud/js/tests/sync.test.js#a stock move keeps a medicine edit made on another device (med-vd9k)
+source: [bd med-vd9k]
