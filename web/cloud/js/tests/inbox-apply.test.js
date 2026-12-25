@@ -4633,10 +4633,11 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
                 expect(p.replies()).toEqual([DONE_TEXT]);
             });
 
-            // Part removed, part taken: the person is sent to look.
+            // Part removed, part taken, or one named twice (another was meant?): the person is sent to look.
             it.each([
                 ['the taken one', [SLOT_UNIX], ALREADY_TEXT],
-                ['the taken one, named twice', [SLOT_UNIX, SLOT_UNIX], ALREADY_TEXT],
+                ['the taken one, named twice', [SLOT_UNIX, SLOT_UNIX], UNSURE_TEXT],
+                ['a coming one, named twice', [EVENING, EVENING], UNSURE_TEXT],
                 ['a taken and a coming one', [SLOT_UNIX, EVENING], UNSURE_TEXT],
                 ['an unknown one', [EVENING + 60], UNSURE_TEXT],
             ])('the assistant is asked to remove a dose already taken: %s (bd med-kjl9)', async (_name, slots, text) => {

@@ -1625,7 +1625,7 @@ export function createIntakeDomain({ records, now, timeZone, via = 'app', onBoun
     return {
       status: skipped.length ? 'skipped' : 'unchanged',
       skipped_count: skipped.length,
-      requested_count: ids.length,
+      requested_count: intakeIds.length, // repeats too: the Telegram assistant then sends the person to look
       doses: [...skipped, ...taken].map((d) => ({
         medication: names.get(String(d.medication_id)), scheduled_at: d.scheduled_at, status: d.status, ...(d.taken_at && { taken_at: d.taken_at }),
       })),
