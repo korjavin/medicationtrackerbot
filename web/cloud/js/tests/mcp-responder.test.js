@@ -998,7 +998,9 @@ describe('mcp-responder dispatch', () => {
     it('says so in every mcp_help answer', async () => {
       const { dispatcher } = await setup({ account: 'Europe/Berlin', device: 'UTC', at: '2026-12-24T18:00:00Z' });
       for (const params of [{}, { topic: 'medications' }, { operation_id: 'medications.log_past' }]) {
-        expect((await dispatcher.handle('mcp_help', params)).clock_times).toContain('without Z or offset');
+        const help = await dispatcher.handle('mcp_help', params);
+        expect(help.clock_times).toContain('without Z or offset');
+        expect(JSON.stringify(help).match(/count with the offsets/g)).toHaveLength(1);
       }
     });
 

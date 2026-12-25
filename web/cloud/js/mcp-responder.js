@@ -49,6 +49,8 @@ function withCloudParams(op) {
 const LOCAL_TIME_HINT = 'Pass a clock time the user says as said, without Z or offset: "today 12:00", "yesterday 23:30" '
   + 'or "2026-12-24T12:00". The app applies their time zone; never convert it yourself. Only a time you work out '
   + 'from current_time ("an hour ago") keeps the offset or Z that current_time has.';
+// In every mcp_help answer. Without it models give 13 hours for 20:05+02:00 to 09:05+01:00.
+const TIME_PASSED_HINT = 'To say how long ago something was, count with the offsets: they differ across a clock change.';
 
 // A medicine's start and end hold a day as well as a moment: the edit form reads
 // their date part, the dose plan the instant. medications.js stores a bare day
@@ -725,7 +727,7 @@ export function createDispatcher({ router, now = Date.now, saidAt }) {
       // read leaves the clock in UTC, which is still the right moment.
       let timeZone = 'UTC';
       try { timeZone = await accountTimeZone(); } catch { /* UTC */ }
-      return { ...buildHelp(params), current_time: currentTimeHint(clock(), timeZone), clock_times: LOCAL_TIME_HINT };
+      return { ...buildHelp(params), current_time: currentTimeHint(clock(), timeZone), time_passed: TIME_PASSED_HINT, clock_times: LOCAL_TIME_HINT };
     }
     if (method === 'mcp_call') {
       // Full mcp_call envelope: operation_id is

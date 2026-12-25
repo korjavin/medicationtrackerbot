@@ -1229,6 +1229,7 @@ Claude Desktop ──stdio── cmd/mcpshim ──wss:// ciphertext ──► c
   The zone's name (`tz`, `timeZone`) is left out of the answer; only `medications.tz_plan.current` names zones.
   `current_time` in every `mcp_help` answer has the same form plus the weekday (`2026-12-25T10:10:00+01:00 (Friday)`):
   beside a clock in UTC, models counted the time passed an hour short.
+  `time_passed` next to it says to count with the offsets, for the days around a clock change.
 - **The `mcp_call` envelope** (canonical definition: `createDispatcher` in `web/cloud/js/mcp-responder.js`): `operation_id` (with
   `op` kept as a back-compat alias), `params`, `path_params`, `body`, `mode`, `intent`. The three
   definitions that must stay in lockstep are `web/cloud/js/mcp-responder.js`,
