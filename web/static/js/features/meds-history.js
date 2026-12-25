@@ -63,8 +63,8 @@ function fillMedEditor(med) {
     _medEuPick = null;
     paintMedEu(null);
 
-    setMedDate('med-start-date', m.start_date ? m.start_date.split('T')[0] : '');
-    setMedDate('med-end-date', m.end_date ? m.end_date.split('T')[0] : '');
+    setMedDate('med-start-date', m.start_date);
+    setMedDate('med-end-date', m.end_date);
 
     const hasInventory = m.inventory_count !== null && m.inventory_count !== undefined;
     document.getElementById('med-track-inventory').checked = hasInventory;
@@ -204,10 +204,11 @@ function stepMedInventory(delta) {
 }
 
 // Start/End value rows: the hidden date input is only the picker the row
-// opens (kit rule 7); the row shows its value.
-function setMedDate(inputId, value) {
+// opens (kit rule 7); the row shows its value, the day of the stored date.
+function setMedDate(inputId, stored) {
     const input = document.getElementById(inputId);
-    input.value = value || '';
+    input.dataset.stored = stored || '';
+    input.value = input.dataset.stored.split('T')[0];
     input.classList.remove('wg-meds-editor__date-input--shown');
     input.setAttribute('tabindex', '-1');
     syncMedDateLabel(inputId);

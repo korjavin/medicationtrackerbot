@@ -336,6 +336,80 @@ describe('Today loader — features/today-loader.js', () => {
     // Next up's missed doses are the Meds pending set (bd med-ry7b.7):
     // features/meds.js readCachedPendingDoses paints, readPendingDoses (the
     // badge's read) refetches on every load. meds.js is not loaded here.
+    // A drawing reads the caches, then waits for "Start here": without a check
+    // the one begun first can finish last (bd med-4g8q).
+    describe('an older drawing never replaces a newer one', () => {
+        const NEXT = (names) => ({ data: { scheduled_at: names.length ? new Date(Date.now() + 3600e3).toISOString() : null, medication_names: names }, timestamp: Date.now() });
+        const shown = () => env.document.getElementById('today-content').textContent;
+        let caches;
+        let gates; // one per drawing, in the order they began
+
+        beforeEach(() => {
+            setOnline(window, true);
+            caches = {
+                settings_bundle: { data: { featureSettings: { ...FEATURES_MED_ONLY }, foodTargets: {}, weightUnitPreference: 'kg' }, timestamp: Date.now() },
+                next_intake: NEXT(['Aspirin'])
+            };
+            window.MedTrackerDB = makeApiCache(caches);
+            gates = [];
+            window.apiCall = vi.fn((url) => {
+                if (url !== START_HERE_URL) return Promise.resolve(null);
+                const gate = makeDeferred();
+                gates.push(gate);
+                return gate.promise;
+            });
+        });
+
+        it('a dose taken meanwhile stays taken, and the older load still refetches', async () => {
+            const older = window.loadToday();
+            await vi.waitFor(() => expect(gates).toHaveLength(1));
+            caches.next_intake = NEXT([]); // taken: nothing due any more
+            const newer = window.TodayLoader._todayRender(window.todayFoodKey(new Date()));
+            await vi.waitFor(() => expect(gates).toHaveLength(2));
+            gates[1].resolve(null);
+            await newer;
+            expect(shown()).not.toContain('Aspirin');
+
+            gates[0].resolve(null);
+            // The older load goes on to its refetch and its settled drawing.
+            await vi.waitFor(() => expect(gates).toHaveLength(3));
+            expect(shown()).not.toContain('Aspirin');
+            expect(window.DataStore.fetchFresh).toHaveBeenCalledWith('gamification_goal_line', expect.anything(), expect.anything());
+            const draw = vi.spyOn(window.TodayDashboard, 'renderToday');
+            gates[2].resolve(null);
+            await older;
+            expect(draw).toHaveBeenCalledTimes(1);
+            expect(draw.mock.calls[0][2].settled).toBe(true);
+        });
+
+        it('across midnight, the drawing of the day before does not come back', async () => {
+            const draw = vi.spyOn(window.TodayDashboard, 'renderToday');
+            const before = window.TodayLoader._todayRender('food_2026-05-01_day');
+            await vi.waitFor(() => expect(gates).toHaveLength(1));
+            const after = window.TodayLoader._todayRender('food_2026-05-02_day');
+            await vi.waitFor(() => expect(gates).toHaveLength(2));
+            gates[1].resolve(null);
+            await after;
+            gates[0].resolve(null);
+            await before;
+            expect(draw).toHaveBeenCalledTimes(1);
+        });
+
+        it('a newer drawing that fails leaves the older one to be drawn', async () => {
+            const key = window.todayFoodKey(new Date());
+            const older = window.TodayLoader._todayRender(key);
+            await vi.waitFor(() => expect(gates).toHaveLength(1));
+            const newer = window.TodayLoader._todayRender(key);
+            await vi.waitFor(() => expect(gates).toHaveLength(2));
+            vi.spyOn(window.TodayDashboard, 'renderToday').mockImplementationOnce(() => { throw new Error('boom'); });
+            gates[1].resolve(null);
+            await expect(newer).rejects.toThrow('boom');
+            gates[0].resolve(null);
+            expect((await older).rendered).toBe(true);
+            expect(shown()).toContain('Aspirin');
+        });
+    });
+
     describe('missed doses from the pending set', () => {
         it('renders a Missed row from the cached pending set and refetches it online', async () => {
             setOnline(window, true);

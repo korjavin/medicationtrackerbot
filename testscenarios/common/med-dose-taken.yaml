@@ -13,7 +13,7 @@ invariants:
   - 'A toast "<med> taken · <slot> dose · logged HH:MM" offers Undo for 8 s; Undo puts the dose back on Today and returns the stock'
   - Meds → Timeline shows it as "Taken HH:MM", and it stays taken after a reload
 covered_by:
-  web: web/static/js/tests/cloud.shim-contract.meds.test.js#the due dose shows with Take; one tap drops it from Next up at once; Timeline says Taken HH:MM, also after a reload
+  web: web/static/js/tests/cloud.shim-contract.meds.test.js#the due dose shows with Take; one tap drops it from Next up at once; Timeline says Taken HH:MM, also after a reload  # an older drawing of Today finishing last: web/static/js/tests/today.loader.test.js
   android: android/qa/scenarios/core-local.mjs#dose
   ios: ios/UITests/FlowQACoreLocalTests.swift#testCoreLocal
-source: [Zulip 11272, Zulip 25551, Zulip 24966, bd med-aa18.1]
+source: [Zulip 11272, Zulip 25551, Zulip 24966, bd med-aa18.1, med-4g8q]

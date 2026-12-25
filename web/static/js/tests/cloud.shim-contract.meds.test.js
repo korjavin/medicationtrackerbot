@@ -19,7 +19,7 @@ import { createApiRouter, materializationSettled } from '../../../cloud/js/apish
 import { createIntakeDomain, foldAdherence, mergeIntake } from '../../../domain/medintake.js';
 import { createMedicationsDomain } from '../../../domain/medications.js';
 import { createEMACatalogue } from '../../../domain/ema-catalogue.js';
-import { sortByEffective } from '../../../domain/medschedule.js';
+import { planDoses, sortByEffective } from '../../../domain/medschedule.js';
 import { computeReminderHorizon } from '../../../domain/reminders.js';
 import { boundary } from '../../../domain/lineage.js';
 
@@ -4036,8 +4036,15 @@ describe('testscenarios: meds release flows (editor → Today → Timeline)', ()
         const acts = [];
         window.apiCall = async (p, method, body, ...rest) => {
             if (p === '/api/doses/act') { acts.push(body); await held; }
+            if (p === '/api/today/start-here' && holdDrawing) { const wait = holdDrawing; holdDrawing = null; await wait; }
             return realApiCall(p, method, body, ...rest);
         };
+        // A drawing of Today begun with the dose still due; it ends last, after
+        // take, Undo and take again (bd med-4g8q).
+        let endOldDrawing;
+        let holdDrawing = new Promise((r) => { endOldDrawing = r; });
+        const oldDrawing = window.TodayLoader._todayRender(window.todayFoodKey(new Date(clock)));
+        await vi.waitFor(() => expect(holdDrawing).toBeNull());
         const toast = vi.spyOn(window, 'safeToast');
         take.click();
         await vi.waitFor(() => expect(acts).toHaveLength(1));
@@ -4074,6 +4081,13 @@ describe('testscenarios: meds release flows (editor → Today → Timeline)', ()
         // Take again for the rest of the flow.
         (await openToday(window))[0].querySelector('[data-action="take"]').click();
         await vi.waitFor(async () => expect((await env.records.list('intake')).filter((i) => i.status === 'TAKEN')).toHaveLength(1));
+        await materializationSettled();
+        await vi.waitFor(() => expect(nextUp(window)).toHaveLength(0));
+        endOldDrawing();
+        await oldDrawing;
+        expect(nextUp(window)).toHaveLength(0);
+        expect((await env.records.list('intake')).filter((i) => i.status === 'TAKEN')).toHaveLength(1);
+        expect(await stock()).toBe(9);
         await materializationSettled();
         expect(await stock()).toBe(9);
         window.apiCall = realApiCall;
@@ -4690,6 +4704,277 @@ describe('testscenarios: meds release flows (editor → Today → Timeline)', ()
         it('untaken 08:00 instead: 09:00 replaces it though already past; 21:00 replaces 20:00', async () => {
             const window = await setup({ takeFirst: false });
             expect(todayRows(window)).toEqual(['09:00 due', '21:00 upcoming']);
+        });
+    });
+});
+
+// bd med-69lj (testscenarios/common/meds-course-last-day-in-full.yaml): the form
+// saved a picked day as 00:00 UTC, so a course lost every dose of its last day,
+// and west of UTC began an evening early.
+describe('a course\'s first and last day are planned in full', () => {
+    const DAILY = JSON.stringify({ type: 'daily', times: ['08:00', '21:00'] });
+    const ZONES = [['Europe/Berlin', '+01:00'], ['America/New_York', '-05:00']];
+    const local = (ms, timeZone) => new Date(ms).toLocaleString('sv', { timeZone }).slice(5, 16);
+
+    describe('medications.create / update', () => {
+        const open = (timeZone) => {
+            const records = createInMemoryRecordsPort();
+            return { records, meds: createMedicationsDomain({ records, now: () => Date.parse('2026-12-24T12:00:00Z'), timeZone, rxnorm: null }) };
+        };
+        const stored = async (records) => {
+            const [{ start_date, end_date }] = await records.list('medication');
+            return [start_date, end_date];
+        };
+        const med = { name: 'Amoxicillin', dosage: '500mg', schedule: DAILY };
+
+        it.each(ZONES)('bare days are the first and the last minute in %s, and the plan has every dose between', async (timeZone, offset) => {
+            const { records, meds } = open(timeZone);
+            const want = [`2026-12-29T00:00${offset}`, `2026-12-31T23:59${offset}`];
+            const { id } = await meds.create({ ...med, start_date: '2026-12-29', end_date: '2026-12-31' });
+            expect(await stored(records)).toEqual(want);
+            await meds.update(id, { ...med });
+            expect(await stored(records)).toEqual([null, null]); // left out = cleared
+            await meds.update(id, { ...med, start_date: '2026-12-29', end_date: '2026-12-31' });
+            expect(await stored(records)).toEqual(want);
+
+            const doses = new Set();
+            for (let now = Date.parse('2026-12-27T00:00Z'); now < Date.parse('2027-01-03T00:00Z'); now += 86400000) {
+                planDoses({ medications: await records.list('medication'), timeZone, now, window: 86400000 })
+                    .forEach((d) => doses.add(local(d.scheduledAtMs, timeZone)));
+            }
+            expect([...doses].sort()).toEqual(['12-29 08:00', '12-29 21:00', '12-30 08:00', '12-30 21:00', '12-31 08:00', '12-31 21:00']);
+        });
+
+        it.each([
+            ['Europe/Berlin', '2027-03-28', 'T00:00+01:00', 'T23:59+02:00'],
+            ['Europe/Berlin', '2026-10-25', 'T00:00+02:00', 'T23:59+01:00'],
+            ['Asia/Kolkata', '2026-12-31', 'T00:00+05:30', 'T23:59+05:30'],
+            ['UTC', '2026-12-31', 'T00:00+00:00', 'T23:59+00:00'],
+            // Midnight is skipped: 00:00 -> 01:00 that day (tzdata: Egypt, last Friday of April).
+            ['Africa/Cairo', '2026-04-24', 'T01:00+03:00', 'T23:59+03:00'],
+        ])('each end has its own offset when the clocks change: %s %s', async (timeZone, day, start, end) => {
+            const { records, meds } = open(timeZone);
+            await meds.create({ ...med, start_date: day, end_date: day });
+            expect(await stored(records)).toEqual([day + start, day + end]);
+        });
+
+        it.each([
+            '2026-12-31T00:00:00.000Z', '2026-12-31T23:59-05:00', '2026-12-31T12:00', '2026-12-31T23:59:59Z', ' 2026-12-31', '2026-13-45',
+        ])('anything but a bare day is stored as sent: "%s"', async (value) => {
+            const { records, meds } = open('Europe/Berlin');
+            const { id } = await meds.create({ ...med, start_date: value, end_date: value });
+            expect(await stored(records)).toEqual([value, value]);
+            await meds.update(id, { ...med, start_date: value, end_date: value });
+            expect(await stored(records)).toEqual([value, value]);
+        });
+    });
+
+    describe('the medicine editor', () => {
+        const NOW = Date.parse('2099-12-28T17:00:00Z'); // My meds goes by the real clock: a course far ahead has not ended
+        const settle = () => new Promise((r) => { setTimeout(r, 20); });
+        let env;
+        let clock;
+        const open = (timeZone, at = NOW) => {
+            clock = at;
+            env = loadCloudShimFrontendEnv({ now: () => clock, timeZone });
+            installApiCache(env.window);
+            env.window.safeAlert = vi.fn();
+            return env;
+        };
+        afterEach(() => { env.cleanup(); env = null; });
+
+        const stored = async () => {
+            const [{ start_date, end_date }] = await env.records.list('medication');
+            return [start_date, end_date];
+        };
+        const doses = async (timeZone) => (await env.window.apiCall('/api/medications/upcoming?days=7'))
+            .map((d) => local(Date.parse(d.scheduled_at), timeZone));
+        const LAST_DAYS = ['12-30 08:00', '12-30 21:00', '12-31 08:00', '12-31 21:00'];
+
+        it.each(ZONES)('Add with a start and an end day: every dose of both days, "until" the picked day (%s)', async (timeZone, offset) => {
+            const { window, document } = open(timeZone);
+            const sent = vi.spyOn(window, 'offlineAwareApiCall');
+            window.showAddModal();
+            document.getElementById('med-name').value = 'Amoxicillin';
+            document.getElementById('schedule-type').value = 'daily';
+            document.querySelectorAll('.time-row').forEach((row) => row.remove());
+            ['08:00', '21:00'].forEach((t) => window.addTimeInput(t));
+            document.getElementById('med-start-date').value = '2099-12-30';
+            document.getElementById('med-end-date').value = '2099-12-31';
+            await window.saveMedication();
+            await settle();
+
+            expect(sent.mock.calls.find(([path, method]) => path === '/api/medications' && method === 'POST')[2])
+                .toMatchObject({ start_date: '2099-12-30', end_date: '2099-12-31' });
+            expect(await stored()).toEqual([`2099-12-30T00:00${offset}`, `2099-12-31T23:59${offset}`]);
+            expect(await doses(timeZone)).toEqual(LAST_DAYS);
+            const reminders = computeReminderHorizon({ medications: await env.records.list('medication'), timeZone, now: NOW });
+            expect(reminders.filter((e) => e.kind === 'medication').map((e) => local(e.fireAtUnix * 1000, timeZone))).toEqual(LAST_DAYS);
+            await window.loadMeds();
+            const day = (d) => new Date(2099, 11, d).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+            expect(document.querySelector('.wg-section[data-group="scheduled"]').textContent).toContain(`${day(30)} – ${day(31)}`);
+        });
+
+        it.each(ZONES.flatMap(([timeZone, offset]) => [
+            [timeZone, 'a new value', offset, `2099-12-30T00:00${offset}`, `2099-12-31T23:59${offset}`],
+            [timeZone, 'an older record', offset, '2099-12-30T00:00:00.000Z', '2099-12-31T00:00:00.000Z'],
+        ]))('Edit and Save with nothing changed keeps both days (%s, %s)', async (timeZone, _, offset, start, end) => {
+            const { window, document } = open(timeZone);
+            const { id } = await window.apiCall('/api/medications', 'POST', { name: 'Amoxicillin', dosage: '', schedule: DAILY, start_date: start, end_date: end });
+            expect(await stored()).toEqual([start, end]);
+            await window.loadMeds();
+            window.showEditModal(id);
+            expect(['med-start-date', 'med-end-date'].map((i) => document.getElementById(i).value)).toEqual(['2099-12-30', '2099-12-31']);
+            await window.saveMedication();
+            await settle();
+            expect(await stored()).toEqual([`2099-12-30T00:00${offset}`, `2099-12-31T23:59${offset}`]);
+            expect(await doses(timeZone)).toEqual(LAST_DAYS);
+        });
+
+        // Opens `stored` in the editor and saves; what changed in the dose rows.
+        const resave = async (timeZone, now, { start = null, end }, edit = () => {}, pinned = null, raw = false) => {
+            const { window, document } = open(timeZone, Date.parse('2026-12-28T05:00:00Z')); // when it is added
+            if (pinned) await env.records.put('settings', { recordId: 'settings', clientTs: now, deleted: false, timezone: pinned });
+            vi.spyOn(window.Date, 'now').mockReturnValue(now); // the page's own clock
+            const { id } = await window.apiCall('/api/medications', 'POST', { name: 'Amoxicillin', dosage: '', schedule: DAILY, start_date: start, end_date: end });
+            if (raw) { // as stored then: create() makes a bare day a moment now
+                const [med] = await env.records.list('medication');
+                await env.records.put('medication', { ...med, start_date: start, end_date: end, clientTs: med.clientTs + 1 });
+            }
+            clock = now;
+            const rows = async () => {
+                const got = await window.apiCall(`/api/doses?from=${new Date(now - 4 * 86400000).toISOString()}&to=${new Date(now + 3 * 86400000).toISOString()}`);
+                return (got.items || got.doses || got).map((r) => `${local(Date.parse(r.plannedAt), timeZone)} ${r.state}`).sort();
+            };
+            const before = await rows();
+            await window.loadMeds();
+            window.showEditModal(id);
+            edit(document);
+            await window.saveMedication();
+            await settle();
+            const after = await rows();
+            return { before, after, added: after.filter((r) => !before.includes(r)), removed: before.filter((r) => !after.includes(r)) };
+        };
+
+        it.each(ZONES)('an old course that has ended: Save with nothing changed keeps its bytes and adds no due dose (%s)', async (timeZone) => {
+            const course = { start: '2026-12-29T00:00:00.000Z', end: '2026-12-31T00:00:00.000Z' };
+            const got = await resave(timeZone, Date.parse('2027-01-01T17:00:00Z'), course);
+            expect(await stored()).toEqual([course.start, course.end]);
+            expect(got.before.length).toBeGreaterThan(0);
+            expect(got.after).toEqual(got.before);
+        });
+
+        it('an end an assistant wrote as a moment stays that moment', async () => {
+            const got = await resave('America/New_York', Date.parse('2026-12-30T17:00:00Z'), { end: '2027-01-01T04:59:59Z' });
+            expect(await stored()).toEqual([null, '2027-01-01T04:59:59Z']);
+            expect(got.before).toContain('12-31 21:00 upcoming');
+            expect(got.after).toEqual(got.before);
+        });
+
+        it.each(ZONES)('an old course still running gets its whole last day, its past start stays (%s)', async (timeZone, offset) => {
+            const got = await resave(timeZone, Date.parse('2026-12-30T17:00:00Z'), { start: '2026-12-29T00:00:00.000Z', end: '2026-12-31T00:00:00.000Z' });
+            expect(await stored()).toEqual(['2026-12-29T00:00:00.000Z', `2026-12-31T23:59${offset}`]);
+            expect(got.removed).toEqual([]);
+            expect(got.added.filter((r) => !r.endsWith('upcoming'))).toEqual([]);
+            expect(got.after.slice(-2)).toEqual(['12-31 08:00 upcoming', '12-31 21:00 upcoming']);
+        });
+
+        it.each(ZONES)('a one-day course: the timeline has both its doses, none the day before or after (%s)', async (timeZone) => {
+            await resave(timeZone, Date.parse('2027-01-01T17:00:00Z'), { start: '2026-12-31', end: '2026-12-31' });
+            await env.window.loadTimeline({ anchor: true });
+            const rows = [...env.document.querySelectorAll('#med-timeline-list .wg-timeline__row')];
+            expect(rows.map((r) => local(Number(r.dataset.occIds.split('-').pop()) * 1000, timeZone)).sort()).toEqual(['12-31 08:00', '12-31 21:00']);
+        });
+
+        it.each(ZONES)('on its last day an old course gets the rest of that day too (%s)', async (timeZone, offset) => {
+            const got = await resave(timeZone, Date.parse('2026-12-31T17:00:00Z'), { start: '2026-12-29T00:00:00.000Z', end: '2026-12-31T00:00:00.000Z' });
+            expect((await stored())[1]).toBe(`2026-12-31T23:59${offset}`);
+            expect(got.removed).toEqual([]);
+            // West of UTC the old end was already the evening before (19:00), so that evening's dose comes back too.
+            expect(got.added).toEqual([...(offset === '-05:00' ? ['12-30 21:00 due'] : []), '12-31 08:00 due', '12-31 21:00 upcoming']);
+        });
+
+        it('an old start still ahead becomes the picked day', async () => {
+            await resave('America/New_York', Date.parse('2026-12-30T17:00:00Z'), { start: '2026-12-31T00:00:00Z', end: '2027-01-02T00:00:00.000Z' });
+            expect(await stored()).toEqual(['2026-12-31T00:00-05:00', '2027-01-02T23:59-05:00']);
+        });
+
+        it('"today" is the tracked zone\'s, not the device\'s', async () => {
+            // 31 Dec in New York and Berlin, 1 Jan already in Auckland: the course has ended.
+            const end = '2026-12-31T00:00:00.000Z';
+            await resave('America/New_York', Date.parse('2026-12-31T17:00:00Z'), { end }, () => {}, 'Pacific/Auckland');
+            expect(await stored()).toEqual([null, end]);
+        });
+
+        // An assistant stored bare days before bd med-ls9g.
+        it.each(ZONES)('a bare end day already over is kept by every save, one still ahead becomes the whole day (%s)', async (timeZone, offset) => {
+            const times = (document) => { document.querySelector('.med-time-input').value = '08:30'; };
+            for (const [now, edit, want] of [
+                ['2027-01-01T17:00:00Z', undefined, '2026-12-31'],
+                ['2027-01-01T17:00:00Z', times, '2026-12-31'],
+                ['2026-12-31T17:00:00Z', undefined, `2026-12-31T23:59${offset}`],
+            ]) {
+                const got = await resave(timeZone, Date.parse(now), { end: '2026-12-31' }, edit, null, true);
+                expect((await stored())[1]).toBe(want);
+                if (want === '2026-12-31') expect(got.added).toEqual([]);
+                env.cleanup();
+            }
+            open(timeZone);
+        });
+
+        it('Save on one medicine, then another opened before it is through: each keeps its own', async () => {
+            const { window, document } = open('Europe/Berlin');
+            const add = async (name) => (await window.apiCall('/api/medications', 'POST',
+                { name, dosage: '1mg', schedule: DAILY, end_date: '2099-12-31T00:00:00.000Z' })).id;
+            const [a, b] = [await add('Amoxicillin'), await add('Bisoprolol')];
+            await window.loadMeds();
+
+            const real = window.apiCall;
+            let answer;
+            const held = new Promise((r) => { answer = r; });
+            window.apiCall = async (path, ...rest) => { if (path === '/api/settings') await held; return real(path, ...rest); };
+
+            window.showEditModal(a);
+            document.getElementById('med-dosage').value = '2mg';
+            const saving = window.saveMedication();
+            window.showEditModal(b);
+            document.getElementById('med-dosage').value = '9mg'; // typed, not saved
+            document.getElementById('med-end-date').value = '2099-12-30';
+            answer();
+            await saving;
+            await settle();
+
+            const meds = Object.fromEntries((await env.records.list('medication')).map((m) => [m.recordId, [m.name, m.dosage, m.end_date]]));
+            expect(meds[a]).toEqual(['Amoxicillin', '2mg', '2099-12-31T23:59+01:00']);
+            expect(meds[b]).toEqual(['Bisoprolol', '1mg', '2099-12-31T00:00:00.000Z']);
+            expect(document.getElementById('med-modal').classList.contains('hidden')).toBe(false);
+            expect(document.getElementById('med-dosage').value).toBe('9mg');
+        });
+
+        it('a value stored in another zone keeps its bytes when nothing changed', async () => {
+            const [start, end] = ['2026-12-29T00:00+01:00', '2026-12-31T23:59+01:00'];
+            const got = await resave('America/New_York', Date.parse('2026-12-30T17:00:00Z'), { start, end });
+            expect(await stored()).toEqual([start, end]);
+            expect(got.after).toEqual(got.before);
+        });
+
+        it.each(ZONES)('an end day picked anew is stored also when it is already over (%s)', async (timeZone, offset) => {
+            await resave(timeZone, Date.parse('2026-12-30T17:00:00Z'), { end: '2027-01-02T00:00:00.000Z' }, (document) => {
+                document.getElementById('med-end-date').value = '2026-12-29';
+            });
+            expect(await stored()).toEqual([null, `2026-12-29T23:59${offset}`]);
+        });
+
+        it.each(ZONES)('a day picked anew is the whole day, whatever was stored (%s)', async (timeZone, offset) => {
+            let sent;
+            await resave(timeZone, Date.parse('2026-12-30T17:00:00Z'), { start: '2026-12-29T00:00:00.000Z', end: '2027-01-01T04:59:59Z' }, (document) => {
+                sent = vi.spyOn(env.window, 'offlineAwareApiCall');
+                document.getElementById('med-start-date').value = '2026-12-28';
+                document.getElementById('med-end-date').value = '2027-01-02';
+            });
+            expect(sent.mock.calls.find(([path, method]) => path.startsWith('/api/medications/') && method === 'POST')[2])
+                .toMatchObject({ start_date: '2026-12-28', end_date: '2027-01-02' });
+            expect(await stored()).toEqual([`2026-12-28T00:00${offset}`, `2027-01-02T23:59${offset}`]);
         });
     });
 });
