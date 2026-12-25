@@ -221,7 +221,7 @@ def expect(step, e, zone, coming, pending, late=()):
         check('Times are' not in j, f'{step}: {part} is on the local clock', [x for x in l if 'Times are' in x])
         n_ = re.search(r'ACTIVE(?: · (\d+) PENDING)?', j)
         if n_: check(int(n_[1] or 0) == len(pending), f'{step}: {part} has {len(pending)} open doses {pending}', l)
-        head = re.search(r'TODAY · \w+ (\d\d)\.12', j)
+        head = re.search(r'TODAY · \w+ (\d\d)\.(?:12|01)', j)
         day = head and head[1] == lt(t, zone).strftime('%d')
         if head and part == 'timeline': check(day, f'{step}: {part} stands on the local day', head[0])
         elif head and not day: log('NOTE', step, 'the list left open over midnight still shows', head[0])  # the released 2839 does this too (run 51792870447, E7)
@@ -504,3 +504,50 @@ def row_added():
     look('N5-two-changes-next-morning', BER, BERLIN)
     leave(); setzone(NYC); front(); look('N6-three-changes', NYC, [d for d in WEST if d != '30 08:00 Aspirin'])
     ledger('added', [*STARTED, ('29 17:00 Cipro', BER), ('29 19:00 Zinc', BER), ('29 22:30 Doxy', BER), ('30 08:00 Aspirin', BER)])
+
+
+def open_doses(l):
+    """{(day of month, 'HH:MM')} of the rows that ask for a Take, by the day they stand under."""
+    day, o = None, set()
+    for x in l:
+        h = re.match(r'(?:TODAY · |YESTERDAY · )?[A-Z]{3} (\d\d)\.(\d\d)', x)
+        if h: day = datetime(2027 if h[2] == '01' else 2026, int(h[2]), int(h[1])); continue
+        m = re.match(r'(\d\d:\d\d) ?Alpha.*Skip Take', x)
+        if m and day:
+            ago = 1 if 'Yesterday' in x else int((re.search(r'(\d+) days ago', x) or [0, 0])[1])
+            o.add((datetime.fromtimestamp(day.timestamp() - ago * 86400).day, m[1]))
+    return o
+
+
+def row_changed():
+    """Webb's changed medicine (topic med-m7ts, 25 Dec 18:25). Berlin, 20:00 daily, taken up to 5 January; 6 January 08:30 changed to 08:00 and 20:00; 13:00 New York the phone
+    goes to New York, app in memory. Then Take on reminders only. Day 32 is 1 January. The two old doses at 02:00 are the known limit; anything beyond them is red."""
+    PLAN.clear(); PLAN['Alpha'] = '20:00'; known = {(5, '02:00'), (6, '02:00')}; taken = [f'{d} 20:00 Alpha' for d in range(32, 37)]
+    adb('uninstall', PKG); sh('rm -rf /sdcard/Download/*'); setzone(BER); clock('2027-01-01 18:30:00'); install(OLD); check(version()[0] == os.environ['OLD_CODE'], 'setup: the build under test', version()); CATAT[0] = len(catlines()) - 1
+    front(); firstrun(); allow_reminders(); addmed('Alpha', '5mg', '20:00')
+    for d in taken: leave(); clock(f'2027-01-0{int(d[:2]) - 31} 19:05:00'); front(); web(); time.sleep(6); takeapp(f'C0-berlin-{int(d[:2]) - 31}-jan', BER, d)
+    leave(); clock('2027-01-06 07:30:00'); front(); web(); time.sleep(6)
+    nav('Meds'); tap(any='My meds', scroll=False); tap(any='Alpha.*', which=0, scroll=False); wait(15, any='(?i:edit medication)'); secondtime('08:00'); shot('changed-form'); tap(id='med-modal-save-btn', scroll=False, after=2.5)
+    l = texts(); shot('changed-my-meds'); check(any(re.search('08:00.*20:00|20:00.*08:00', x) for x in l), 'setup: the medicine has 08:00 and 20:00 now', l)
+    time.sleep(6); e = read('C1-berlin-changed', BER); expect('C1', e, BER, ['37 20:00 Alpha', '38 08:00 Alpha'], [])
+    fly(NYC, '2027-01-06 18:00:00'); m = len(catlines()); coming = ['37 20:00 Alpha', '38 08:00 Alpha', '38 20:00 Alpha', '39 08:00 Alpha']
+
+    def look(step, took=()):
+        """Opened as from the icon, only read: exactly the two old doses ask for a Take."""
+        front(); web(); time.sleep(8); drawn(); e = read(step, NYC); expect(step, e, NYC, coming, ['Alpha', 'Alpha']); got = open_doses(e['timeline'])
+        for w in (r'\+\d+ more pending', 'YESTERDAY.*'):
+            if got != known and (r := find(any=w)): tapat(r[0]); time.sleep(1.2); l = tl(); got |= open_doses(l); shot(step + '-unfolded'); log('UNFOLDED', l)
+        check(got == known, f'{step}: asked for are the two doses of the known limit, 5 and 6 January 02:00, and nothing else', (sorted(got), e['timeline']))
+        for x in took: check(any(re.search(rf'{x}.*Alpha.*Taken {x[:4]}', y) for y in e['timeline']), f'{step}: the dose of {x} is listed as taken', e['timeline'])
+
+    def takes(dose):
+        hear(dose, NYC); takeshade(dose, NYC); check(not [x for x in posted() if x[1] and re.search('(?i)not (logged|saved)', x[1])], f'{dose}: Take is not refused', posted())
+
+    look('C2-newyork-1300')
+    silent('C3-1400', '37 14:00 Alpha', NYC); look('C3-newyork-1400'); leave()
+    takes('37 20:00 Alpha'); look('C4-newyork-2000', ['20:00'])
+    silent('C5-0200', '38 02:00 Alpha', NYC); look('C5-newyork-0200'); leave()
+    takes('38 08:00 Alpha'); look('C6-newyork-0800', ['08:00'])
+    r = [(lt(a, NYC).strftime('%d %H:%M'), g) for a, g in enq(m)]
+    check(r == [('06 20:00', tag('37 20:00 Alpha', NYC)), ('07 08:00', tag('38 08:00 Alpha', NYC))], 'since the landing only 20:00 and 08:00 rang, once each', r)
+    ledger('changed', [*((d, BER) for d in taken), ('37 20:00 Alpha', NYC), ('38 08:00 Alpha', NYC)])
