@@ -3482,7 +3482,7 @@ describe('a reminder tap for a dose answered on another device (med-mjlb)', () =
     const { window, sheet } = await open(phone);
     window.handleDeepLinks();
     expect(isOpen(sheet)).toBe(true);
-    expect(sheet.textContent).toContain('Checking if this is already logged…');
+    await settled(sheet, 'Checking if this is already logged…');
     await settled(sheet, answered);
     expect(offered(sheet)).toEqual([]);
     expect(isOpen(sheet)).toBe(true);

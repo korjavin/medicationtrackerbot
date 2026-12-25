@@ -2125,17 +2125,29 @@ function _medConfirmSlot(scheduledAt) {
 }
 
 // What the sheet shows: its doses, or for a tapped reminder (bd med-mjlb) only
-// a text, 'checking' (no button) or 'logged' (Close). Clears the last one's texts.
-function _setMedConfirmView(view, ...note) {
+// a text (_sayInMedConfirm), 'checking' (no button) or 'logged' (Close). Clears
+// the last one's texts.
+function _setMedConfirmView(view) {
     const doses = view === 'doses';
     ['med-confirm-list', 'med-confirm-time-edit', 'med-confirm-hint', 'med-confirm-foot'].forEach((id) => {
         document.getElementById(id).classList.toggle('hidden', !doses);
     });
     document.getElementById('med-confirm-close-foot').classList.toggle('hidden', view !== 'logged');
-    document.getElementById('med-confirm-note').replaceChildren(...note);
+    document.getElementById('med-confirm-note').replaceChildren();
     if (doses) return;
     document.getElementById('med-confirm-state').classList.add('hidden');
     document.getElementById('med-confirm-list').replaceChildren();
+}
+
+// Puts the lines into the open sheet's status region. A screen reader reads out
+// only what changes in a region that is already there, so in a sheet that has
+// just opened the words come a moment later (bd med-mjlb).
+// ponytail: fixed 100 ms, tune if a screen reader still misses the line.
+function _sayInMedConfirm(lines, wasOpen) {
+    const words = lines.map((line) => [line.lastElementChild || line, line.textContent]);
+    if (!wasOpen) words.forEach(([el]) => { el.textContent = ''; });
+    document.getElementById('med-confirm-note').replaceChildren(...lines);
+    if (!wasOpen) setTimeout(() => words.forEach(([el, text]) => { el.textContent = text; }), 100);
 }
 
 // A tapped reminder while the account is asked what other devices logged. The
@@ -2144,10 +2156,12 @@ function showMedsReminderCheck(scheduledAt) {
     const line = _medsEl('div', 'wg-ptr wg-ptr--busy');
     line.append(_medsIcon('refresh', 'wg-ico--sm'), _medsEl('span', '', 'Checking if this is already logged…'));
     line.dataset.reminderCheck = '';
-    _setMedConfirmView('checking', line);
+    const wasOpen = window.ModalManager._isVisible('med-confirm-modal');
+    _setMedConfirmView('checking');
     document.getElementById('med-confirm-eyebrow').textContent = MED_CONFIRM_EYEBROW.confirm;
     document.getElementById('med-confirm-title').textContent = _medConfirmSlot(scheduledAt);
     window.ModalManager.medConfirm.open();
+    _sayInMedConfirm([line], wasOpen);
     return line;
 }
 
@@ -2188,23 +2202,25 @@ function showMedsReminderLogged(logged, scheduledAt) {
     } else {
         note = [text('All doses for this reminder are already logged:'), ...logged.map((d) => text(`${d.med.name} · ${_loggedDoseText(d)}`))];
     }
-    _setMedConfirmView('logged', ...note);
+    const wasOpen = window.ModalManager._isVisible('med-confirm-modal');
+    _setMedConfirmView('logged');
     document.getElementById('med-confirm-eyebrow').textContent = 'Already logged';
     document.getElementById('med-confirm-title').textContent = _medConfirmSlot(scheduledAt);
     window.ModalManager.medConfirm.open();
+    _sayInMedConfirm(note, wasOpen);
 }
 
 // Above the doses a tapped reminder still offers: the ones already logged, and
 // that the other devices could not be asked.
-function showMedsReminderNotes({ logged, unchecked, due }) {
+function showMedsReminderNotes({ logged, unchecked, due, wasOpen }) {
     const lines = [];
     if (logged.length) lines.push(`Already logged: ${logged.map((d) => `${d.med.name} (${_loggedDoseText(d)})`).join(', ')}.`);
     if (unchecked) lines.push(`Couldn't check your other devices. ${due > 1 ? 'These doses' : 'This dose'} may already be logged there.`);
-    document.getElementById('med-confirm-note').replaceChildren(...lines.map((line) => {
+    _sayInMedConfirm(lines.map((line) => {
         const note = _medsEl('div', 'wg-note wg-note--info');
         note.append(_medsIcon('info'), _medsEl('span', 'wg-note__body', line));
         return note;
-    }));
+    }), wasOpen);
 }
 
 // Every confirm acts only on the sheet's own checked doses by explicit occId

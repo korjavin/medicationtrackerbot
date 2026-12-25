@@ -451,6 +451,7 @@ describe('handleDeepLinks – push-action query params', () => {
       window.handleDeepLinks();
       await vi.advanceTimersByTimeAsync(510);
 
+      await vi.advanceTimersByTimeAsync(100); // the words follow the sheet
       expect(window.document.getElementById('med-confirm-note').textContent).toBe('Aspirin was already taken.');
       expect(setBadge).toHaveBeenLastCalledWith('meds', 0);
     } finally {
@@ -530,6 +531,7 @@ describe('handleDeepLinks – push-action query params', () => {
       expect(shown('med-confirm-modal')).toBe(true);
       expect(el('med-confirm-eyebrow').textContent).toBe('Time for meds');
       expect(el('med-confirm-title').textContent).toBe(time(new Date(SLOT)));
+      await vi.advanceTimersByTimeAsync(100);
       expect(note()).toEqual(['Checking if this is already logged…']);
       expect(['med-confirm-foot', 'med-confirm-close-foot', 'med-confirm-time-edit', 'med-confirm-list'].filter(shown)).toEqual([]);
 
@@ -555,7 +557,7 @@ describe('handleDeepLinks – push-action query params', () => {
         tap(ids);
         expect(shown('med-confirm-modal')).toBe(account); // nothing to check without one
         land(true);
-        await vi.advanceTimersByTimeAsync(500);
+        await vi.advanceTimersByTimeAsync(600);
         expect(note()).toEqual(lines);
         expect(el('med-confirm-eyebrow').textContent).toBe('Already logged');
         expect(offered()).toEqual([]);
@@ -587,7 +589,7 @@ describe('handleDeepLinks – push-action query params', () => {
       doses = { 1: taken(TODAY), 2: { state: 'due' } };
       tap('1,2');
       expect(shown('med-confirm-modal')).toBe(false);
-      await vi.advanceTimersByTimeAsync(500);
+      await vi.advanceTimersByTimeAsync(600);
       expect(note()).toEqual([`Already logged: Candecor (taken ${time(TODAY)}).`]);
       expect(offered()).toEqual(['Magnesium']);
     });
@@ -637,6 +639,24 @@ describe('handleDeepLinks – push-action query params', () => {
       await vi.advanceTimersByTimeAsync(600);
       expect(shown('med-confirm-modal')).toBe(true);
       expect(env.window.PushModalState.getWorkoutSessionId()).toBe(7);
+    });
+
+    it('the words come after the sheet is open, so a screen reader reads them out', async () => {
+      doses = { 1: taken(TODAY) };
+      const region = el('med-confirm-note');
+      expect(region.getAttribute('role')).toBe('status');
+      tap('1');
+      expect([shown('med-confirm-modal'), region.textContent]).toEqual([true, '']);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(note()).toEqual(['Checking if this is already logged…']);
+      el('med-confirm-dismiss-btn').click();
+
+      delete env.window.MedTrackerCloud;
+      tap('1');
+      await vi.advanceTimersByTimeAsync(500);
+      expect([shown('med-confirm-modal'), region.textContent]).toEqual([true, '']);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(region.textContent).toMatch(/^Candecor was already taken/);
     });
 
     it('another link during the check ends it: no take sheet over that page', async () => {

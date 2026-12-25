@@ -953,7 +953,7 @@ function handlePushAction(action, params) {
             // longer line up with the doses left on it.
             showMedicationConfirmModal(ids, names, scheduled, 'confirm', fromReminder ? [] : intakeIds);
             if (!fromReminder) return;
-            showMedsReminderNotes({ logged, unchecked: current === false, due: ids.length });
+            showMedsReminderNotes({ logged, unchecked: current === false, due: ids.length, wasOpen: Boolean(check) });
             // Kit RD3 (med-mt0l, med-5vy0): once per device, Generic pref, both modes.
             window.NotifyPermission?.reminderHint(document.getElementById('med-confirm-hint'));
         }, 500);
