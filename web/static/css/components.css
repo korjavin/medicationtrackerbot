@@ -502,6 +502,8 @@ html{overscroll-behavior-y:contain}
 .wg-note>.wg-ico{margin-top:1px;color:var(--wg-fg-2)}
 .wg-note__body{flex:1;min-width:0;display:flex;flex-direction:column;gap:8px;align-items:flex-start}
 .wg-note__body b{font-weight:600}
+/* Small buttons keep their look, the tappable area is full height; the body's gap keeps two rows apart. */
+.wg-note__body .wg-btn--sm{position:relative}.wg-note__body .wg-btn--sm::after{content:"";position:absolute;left:0;right:0;top:50%;height:var(--wg-hit);transform:translateY(-50%)}
 .wg-note--info{background:var(--wg-pending-bg);border-color:var(--wg-pending-line)}.wg-note--info>.wg-ico{color:var(--wg-pending-fg)}
 .wg-note--warn{background:var(--wg-warn-bg);border-color:var(--wg-warn-line)}.wg-note--warn>.wg-ico{color:var(--wg-warn-fg)}
 .wg-note--danger{background:var(--wg-danger-bg);border-color:var(--wg-danger-line)}.wg-note--danger>.wg-ico{color:var(--wg-danger-fg)}

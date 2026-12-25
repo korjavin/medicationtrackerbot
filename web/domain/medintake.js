@@ -1316,8 +1316,8 @@ export function createIntakeDomain({ records, now, timeZone, via = 'app', onBoun
       // A repeat is the recovery path for a mirror the first call could not
       // rewrite: the bodyless tombstone no longer names its med, so every
       // tracked med's mirror is checked (mirrorOne writes only one that differs).
-      // It re-puts whole med records, so only once caught up: before the first
-      // pull a stale local copy would overwrite another device's med edit (LWW).
+      // Only once caught up: before the first pull the evidence here may be
+      // old, and so would be the number.
       if (!(await canRepair())) throw Object.assign(new Error('not caught up yet'), { code: 'not_caught_up' });
       await stock.mirrorMany((await loadMeds()).map((m) => m.recordId));
       return { status: 'unchanged', id: row.recordId };

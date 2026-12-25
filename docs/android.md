@@ -2,8 +2,9 @@
 
 The Android app (epic `med-nt9p`) is a thin Kotlin WebView shell in `android/`,
 the twin of the iOS app ([ios.md](ios.md)). It is **never built locally**:
-every build, signing and Play upload runs on a GitHub-hosted ubuntu runner via
-[`.github/workflows/android.yml`](../.github/workflows/android.yml).
+every build and signing runs on a GitHub-hosted ubuntu runner via
+[`.github/workflows/android.yml`](../.github/workflows/android.yml), and the Play
+upload via [`android-play-upload.yml`](../.github/workflows/android-play-upload.yml).
 
 **Requires Android 12 (API 31) or later** (bd med-5xx2; was 14 until then).
 Android 14+ behaves exactly as before. What is limited on Android 12 and 13:
@@ -39,11 +40,15 @@ call newer than minSdk without a version check.
 - **Triggers:** PRs/pushes touching `android/**` or `android.yml` build a
   debug APK, run the unit tests and upload the APK as the
   `medtracker-debug-apk` workflow artifact. `workflow_dispatch` (any branch)
-  also builds a release AAB signed with the upload key and uploads it to the
-  Play **internal testing** track. Web and Go changes never start it.
+  also builds a release AAB and APK signed with the upload key and keeps them
+  as run artifacts; no run of it sends a build to Google. Web and Go changes
+  never start it.
 - `deploy.yml` ignores `android/**` and `android.yml`, so an Android-only
   merge does not redeploy production.
-- versionCode = the workflow run number, so every upload is unique.
+- versionCode = `android.yml`'s run number, so every new run has a higher one. Play
+  takes each versionCode once. *Re-run jobs* keeps the number, so another
+  upload needs a new run, not a re-run. Don't rename the workflow file: a
+  new one counts from 1 again.
 - The applicationId comes from the `ANDROID_PACKAGE` variable; without it the
   build uses the placeholder `com.example.medtracker` (forks, unconfigured
   runs). The package and the base domain are never committed; the package
@@ -57,8 +62,8 @@ call newer than minSdk without a version check.
 
 The debug APK builds with none of these. On a dispatch, each missing input is
 named in a notice and its step skipped while the run stays green: without the
-variables or upload-key secrets no release AAB is built; without the service
-account the signed AAB is kept as a run artifact but not uploaded to Play.
+variables or upload-key secrets no release AAB is built; the service
+account is read only by the Play upload workflow.
 
 **Variables** (not secret):
 
@@ -115,15 +120,23 @@ steps, never job-wide.
   Artifacts → `medtracker-debug-apk`, unzip, install the APK (allow *Install
   unknown apps* for the browser/files app). A debug APK and a Play install share
   the package but not the signature — uninstall one to switch to the other.
-- **Play internal testing:** Actions → **Android** → Run workflow → pick the
-  branch. Google requires the **first** AAB of a new app to be uploaded by hand
-  in Play Console: dispatch once the upload-key secrets exist (the service
-  account is not needed yet), download the run's `medtracker-release-aab`
-  artifact and upload it in Test and release → Internal testing. After that,
-  with `ANDROID_PLAY_SERVICE_ACCOUNT_JSON` set, every green dispatch lands there
-  by itself. While the app has never passed review, Play only accepts
-  draft releases — dispatch with `release_status: draft` and roll the draft
-  out in the Console.
+- **Play internal testing** takes two runs, so that the file that goes to
+  Google is the one that was checked (bd med-ftu1):
+  1. Actions → **Android** → Run workflow → pick the branch. The run's summary
+     shows the SHA-256 of `app-release.aab`. Check the files.
+  2. Actions → **Android Play upload** → Run workflow, with that run's id and the
+     SHA-256. It stops unless the run is a green manual run of `android.yml`
+     and its AAB has this SHA-256. Only with *upload* ticked (off by default)
+     does it send the AAB to Google, always to the internal testing track.
+     Without the tick it only checks, and never reads the service account.
+
+  The AAB artifact is kept for 7 days; after that, make a new build or upload a
+  saved copy by hand in Play Console. A branch whose `android.yml` is older than
+  this split still uploads to Play on every manual run. Google requires the
+  **first** AAB of a new app to be uploaded by hand (Test and release →
+  Internal testing). While the app has never passed review, Play only
+  accepts draft releases: use `release_status: draft` and roll the draft out in
+  the Console.
 
 ## The shell (bd med-nt9p.5)
 
@@ -1461,6 +1474,16 @@ same medication rings. The extra one never rings, has no row in the shell and is
 on Today; the planned one rings once and stays in the shade
 (`results.extraDose.tries`). In the same second both share one row and one notification:
 there it checks only one ring, and that the extra one is skipped and not due.
+
+**`voice-dose`** (bd med-m5c5; dispatch alone): the tool calls of "I took it at 12:00" go to
+the dispatcher a voice call uses, with the phone in UTC, the account in Berlin and the 11:00
+reminder in the shade. The planned dose is taken at 12:00 Berlin time, its reminder goes and
+does not come back; `log_past` without `extra` and a time still ahead store nothing. No call
+is made: hearing and the model's choice are not covered.
+
+**`course-last-day`** (bd med-m5c5; dispatch alone): in Berlin and New York a course that ends
+today, one new and one saved by an older version, has today's dose and nothing after it; Edit
+and Save moves nothing; the reminder rings and its Take stores each dose once.
 
 **`reminder-restricted`** (bd med-nt9p.78; dispatch alone, it opens the run's
 invite without claiming it): `notifications.restriction` follows the app's
@@ -2806,10 +2829,13 @@ Overview answers:
 - Can users create an account? **Yes** (by invite, with a passkey).
 - Does the app contain ads? **No.**
 - Do you provide a way for users to request that their data is deleted?
-  **Yes.** Account: Settings → Account & privacy → Delete account, in the app
-  or in any browser at the account's address. On-device mode: Settings →
-  Sync & backup → Erase data on this phone, which also deletes the
-  anonymous trial record (`local-trial`). **Delete account URL:**
+  **Yes.** Account: Settings → Account & privacy → Delete account, in the app.
+  On-device mode: Settings → Sync & backup → Erase data on this phone, which
+  also deletes the anonymous trial record (`local-trial`). (A passkey made in
+  the Android app may not open the account in a browser. If the "Passkey in
+  Chrome" step of the owner checklist works, "or in any browser at the
+  account's address" can come back here and in the rejection playbook.)
+  **Delete account URL:**
   `https://<base>/delete-account` ([delete-account.md](delete-account.md): the
   account and the on-device erase; 404 until the server has `SUPPORT_CONTACT`).
 
@@ -2817,18 +2843,28 @@ Data types (every type not listed: not collected, not shared):
 
 | Play data type | Collected | Shared (with whom, manifest id) | Ephemeral | Optional / required | Purpose | Manifest ids |
 |---|---|---|---|---|---|---|
-| Health and fitness → Health info | Yes | Yes: the operator's AI provider (`trial-ai`, `trial-chat`, `local-trial`), its ElevenLabs account and AI provider (`trial-voice`, `voice-llm-relay`, `local-voice`), Telegram (`telegram-relay`: reminder text naming medications, at Detailed) | No | Optional | App functionality | `vault`, `record-type-tag`, `trial-ai`, `trial-chat`, `trial-voice`, `voice-llm-relay`, `local-trial`, `local-voice`, `mcp-hosted`, `telegram-relay`, `telegram-inbound`, `byo-openai`, `byo-elevenlabs` |
-| Health and fitness → Fitness info | Yes | Yes: `trial-ai`, `local-trial` (activity text, exercise names), `trial-voice`, `voice-llm-relay`, `local-voice` | No | Optional | App functionality | `vault`, `trial-ai`, `local-trial`, `trial-voice`, `voice-llm-relay`, `local-voice`, `mcp-hosted`, `workout-share-link` |
+| Health and fitness → Health info | Yes | Yes: the operator's AI provider (`trial-ai`, `trial-chat`, `local-trial`), its ElevenLabs account and AI provider (`trial-voice`, `voice-llm-relay`, `local-voice`), Telegram (`telegram-relay`: reminder text naming medications, at Detailed, and the assistant's answers with any health data in them) | No | Optional | App functionality | `vault`, `record-type-tag`, `trial-ai`, `trial-chat`, `trial-voice`, `voice-llm-relay`, `local-trial`, `local-voice`, `mcp-hosted`, `telegram-relay`, `telegram-inbound`, `byo-openai`, `byo-elevenlabs` |
+| Health and fitness → Fitness info | Yes | Yes: `trial-ai`, `local-trial` (activity text, exercise names), `trial-chat` (workouts the Telegram assistant looks up), `trial-voice`, `voice-llm-relay`, `local-voice`, Telegram (`telegram-relay`: the assistant's answers) | No | Optional | App functionality | `vault`, `trial-ai`, `trial-chat`, `local-trial`, `trial-voice`, `voice-llm-relay`, `local-voice`, `mcp-hosted`, `telegram-relay`, `telegram-inbound`, `byo-openai`, `byo-elevenlabs`, `workout-share-link` |
 | Photos and videos → Photos | Yes | Yes: the operator's AI provider (`trial-ai`, `local-trial`: meal and workout-sheet photos; `trial-voice`, `local-voice`: a photo sent during a call) | No | Optional | App functionality | `trial-ai`, `local-trial`, `trial-voice`, `local-voice`, `feedback`, `local-feedback` (screenshots, encrypted to the developer) |
 | Audio → Voice or sound recordings | Yes | Yes: the operator's ElevenLabs account (`trial-voice`, `local-voice`) | No | Optional | App functionality | `trial-voice`, `local-voice`, `byo-elevenlabs`, `feedback`, `local-feedback` (voice notes, encrypted to the developer) |
 | Messages → Other in-app messages | Yes | Yes: Telegram (`telegram-relay`), the operator's AI provider (`trial-chat`) | No | Optional | App functionality | `telegram-relay`, `telegram-inbound`, `trial-chat` |
 | App activity → In-app search history | Yes | Yes: RxNav (NIH) for drug names, only with "Check names in" on US register (`rxnav`; EU register sends nothing) | No (the term travels in the query string, so it can sit in HTTP access logs) | Optional | App functionality | `food-operator`, `local-food`, `rxnav`, `food-byo` |
 | App activity → Other user-generated content | Yes | Yes: the operator's AI provider (`trial-ai`, `local-trial`: meal text) | No | Optional | App functionality | `trial-ai`, `local-trial`, `feedback`, `local-feedback` (including "Report this answer"), `invite-request`, `workout-share-link` |
 | App activity → App interactions | Yes | No | No | Optional | App functionality; Fraud prevention, security, and compliance | `sync-metadata`, `push-relay`, `mcp-local`, `local-trial` (trial counters) |
+| App activity → Installed apps | Yes | No (encrypted to the developer) | No | Optional ("Attach the app log" starts off) | App functionality; Analytics (see below the table) | `feedback`, `local-feedback` (the app log's header names the phone's password and autofill services; [Google's definitions](https://support.google.com/googleplay/android-developer/answer/10787469) of "Installed apps" and "optional") |
 | Personal info → Email address | Yes | No | No | Optional | Account management | `invite-request` (the in-app "Request an invite" form) |
 | Personal info → User IDs | Yes | No | No | Optional | App functionality, Account management | `account-existence` (the account subdomain), `telegram-relay` (the Telegram chat id) |
-| Device or other IDs | Yes | Yes: Google receives a Play Integrity token at trial enrollment (`local-trial`) | No | Optional | App functionality; Fraud prevention, security, and compliance | `native-push` (the FCM push token; Google also issues a Firebase installation id when the app asks for it), `local-trial`, `local-food`, `local-voice`, `local-feedback` (the anonymous install key id) |
-| App info and performance → Diagnostics | Yes | No | No | Optional | App functionality | `feedback`, `local-feedback` (the app log, only when "Attach the app log" is on), `feedback-error-lines` (account mode, only when "Attach recent app error lines" is ticked) |
+| Device or other IDs | Yes | Yes: Google receives a Play Integrity token at trial enrollment (`local-trial`) | No | Optional | App functionality; Fraud prevention, security, and compliance | `local-trial`, `local-food`, `local-voice`, `local-feedback` (the anonymous install key id); not in the 1.0 build: `native-push` (see below) |
+| App info and performance → Diagnostics | Yes | No | No | Optional | App functionality; Analytics (see below the table) | `feedback`, `local-feedback` (the app log, only when "Attach the app log" is on), `feedback-error-lines` (account mode, only when "Attach recent app error lines" is ticked) |
+
+**Why "Analytics" on Installed apps and Diagnostics; don't take it out:** the
+app has no analytics code, but Google's purpose of that name covers what the
+attached log is for. [Google](https://support.google.com/googleplay/android-developer/answer/10787469):
+"Used to collect data about how users use the app or how it performs. For
+example, to see how many users are using a particular feature, to monitor app
+health, to diagnose and fix bugs or crashes, or to make future performance
+improvements." The log goes only with feedback a person sends, so App
+functionality stays too (Miles, Zulip message 122607).
 
 Optional assumes the submitted build ships on-device mode; account-only build
 → mark these rows Required: Health info, Fitness info, App interactions, User
@@ -2851,6 +2887,10 @@ Not declared, and why (so a later reader does not add them by mistake):
 - **Not a data type:** `telegram-bot-token` and `mcp-pairing-key` (credentials
   the user creates), `device-platform-label` (`web`/`android`/`ios`, not an
   identifier).
+- **Not in the 1.0 build:** `native-push`. The build has no Firebase
+  configuration, so it gets no push token and no Firebase installation id;
+  reminders are alarms the phone sets itself. When a build gets push (bd
+  med-erq1.7), name both under Device or other IDs; the answer there stays Yes.
 - **Not reachable today:** `gamification-narration` (Journey is hidden, bd
   med-8xw5). When it returns, add it to the Health and Fitness info rows.
 - **Android System WebView:** usage statistics are off (`MetricsOptOut` in the
@@ -2872,8 +2912,9 @@ in [`AndroidManifest.xml`](../android/app/src/main/AndroidManifest.xml), these
 14 and no others (10 read, including history; 4 write). Data is read only while
 the app is open (no background reads), on Android 14 and later, after the user
 switches Health Connect on in Settings. Read data goes into the user's own log
-(`vault`, or the phone in on-device mode); it is never used for advertising
-and never sold.
+(`vault`, or the phone in on-device mode). If the user turns on AI features,
+voice, Telegram or a connected AI app, those services can receive it too, as
+the privacy policy describes. It is never used for advertising and never sold.
 
 | Permission | Feature that uses it | Justification |
 |---|---|---|
@@ -2951,13 +2992,14 @@ Console's App bundle explorer lists them and they need no declaration.
   remove the permission from the manifest instead of arguing. History access
   → the first-import justification.
 - **Data safety mismatch:** usually an SDK collecting something undeclared
-  (Firebase Messaging's push token and installation id, Play Integrity) →
-  both are under Device or other IDs. A real gap → add a privacy-manifest
+  (Play Integrity) → it is under Device or other IDs. Firebase Messaging is in
+  the app but not configured in 1.0, so it issues no push token and no
+  installation id. A real gap → add a privacy-manifest
   entry first, then the row here, then the form.
 - **Exact alarms:** only `SCHEDULE_EXACT_ALARM`, user-granted, for medication
   reminders; no `USE_EXACT_ALARM`.
-- **Account deletion:** in the app and from any browser (Settings → Account &
-  privacy → Delete account), described at the Delete account URL.
+- **Account deletion:** in the app (Settings → Account & privacy → Delete
+  account), described at the Delete account URL.
 - **App access:** the reviewer could not sign in → on-device mode needs no
   sign-in; send fresh links from *Reviewer access*.
 
@@ -3078,4 +3120,11 @@ For the person who tests:
   the update to WebView 159 or later. The app then shows the older restored
   records as current, without a message. With the app's own log on, the newer
   ones are kept in it, but not offered yet (med-4kmt.14.8). A stopgap only.
+- **Changes made on another device reach this phone's reminders only while the app
+  runs here.** The phone rings from the list it stored. After a medicine is added,
+  changed or stopped, or a dose taken, on another device, the phone keeps the old
+  list until the app here pulls the change, normally at the next open, once it is
+  unlocked and the sync gets through. Until then a new medicine doesn't ring, and an old time or a dose
+  already taken still does. Server push (FCM) would not change this: the server
+  sends no wake for a synced change (`internal/cloudserver/relay.go`, `sendNative`).
 - Minimum Android 12 (API 31); Health Connect needs Android 14 (see the top of this doc).

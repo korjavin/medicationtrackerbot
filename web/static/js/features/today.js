@@ -1816,6 +1816,39 @@
         return note;
     }
 
+    // ---- "Sync has stopped" (kit SP1, bd med-ggsf) ---------------------------
+    //
+    // The same words for every cause, no close button: it goes when syncing works
+    // again. CloudVault.syncStopped() (cloud only) is asked once per page and
+    // again on cloud-boot's 'sync:status'; the answer outlives a redraw.
+    let syncStopped; // undefined: not read yet
+
+    async function readSyncStopped() {
+        await window.MedTrackerCloudReady;
+        syncStopped = (await window.CloudVault?.syncStopped?.()) || null;
+        doc().querySelector('[data-section="sync-stopped"]')?.classList.toggle('hidden', !syncStopped);
+    }
+
+    function renderSyncStopped() {
+        if (isLocalVault()) return null;
+        const note = el('div', 'wg-note wg-note--warn');
+        note.classList.toggle('hidden', !syncStopped);
+        note.setAttribute('data-section', 'sync-stopped');
+        note.setAttribute('role', 'status');
+        const text = el('span');
+        text.append(el('b', '', 'Sync has stopped.'), ' What you log now is only on this device. Your other devices and Telegram may remind you of doses you’ve already taken here. Doses you confirmed in Telegram may still look due here, so check your chat before you take one.');
+        const body = el('div', 'wg-note__body');
+        body.append(text, btn('What to do', { sm: true, action: 'sync-stopped-open', onClick: openBackupPage }));
+        note.append(ico('alert'), body);
+        if (syncStopped === undefined) {
+            syncStopped = null;
+            const read = () => { readSyncStopped().catch((e) => console.error('[today] sync status failed', e)); };
+            doc().addEventListener('sync:status', read);
+            read();
+        }
+        return note;
+    }
+
     // ---- Protect-your-data card (W4, bd med-ta2n.4) -------------------------
     //
     // Local mode only: the records live on this device alone until a backup
@@ -3313,6 +3346,8 @@
 
         const startKeys = startHereKeys(state && state.startHere);
         const next = renderNextUp(state, h, nowMs, startKeys.length > 0, !tzSun);
+        const stopped = renderSyncStopped();
+        if (stopped) { root.appendChild(stopped); }
         const back = renderRecordsBack();
         if (back) { root.appendChild(back); }
         if (next.node) { root.appendChild(next.node); }

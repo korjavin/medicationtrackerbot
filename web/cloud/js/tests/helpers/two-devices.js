@@ -20,6 +20,7 @@ export function syncServer() {
   let snapshot = null;
   const json = (body, status = 200) => new Response(JSON.stringify(body), { status });
   const s = {
+    appendStatus: null, // (post) => status: POST /api/sync/ops is refused with a non-zero one
     opsDown: false, // GET /api/sync/ops answers 503
     snapshotStatus: 0, // non-zero: POST /api/sync/snapshot is refused with it
     snapshotGarbled: false, // GET /api/sync/snapshot answers a ciphertext nobody can decrypt
@@ -39,6 +40,8 @@ export function syncServer() {
         if (bump && !s.old && new Headers(init.headers).get('X-Import') !== '2') return json({ error: 'update_required' }, 426);
         if (bump) s.bumps += 1;
         await s.beforeAppend?.(post);
+        const refused = s.appendStatus?.(post);
+        if (refused) return new Response('', { status: refused });
         const assigned = post.ops.map((op) => { lastSeq += 1; ops.push({ ...op, seq: lastSeq }); return lastSeq; });
         return json({ assigned });
       }
@@ -106,4 +109,63 @@ export function failRecordPut(id, times = Infinity) {
 export async function uploadStore(sync, ctx) {
   await sync.replaceAllRecords((here) => ({ records: here }), { armImport: true });
   return sync.forceSnapshot(ctx);
+}
+
+// Two devices with one medicine on both (bd med-vd9k): 100mg at 00:00, stock 30
+// unless `count` says otherwise, one dose due at STOCK_SLOT. `phone` is the one
+// that has not pulled what `laptop` edits.
+export const STOCK_SLOT = 1767225600; // 2026-01-01T00:00:00Z
+const STOCK_DOSE = `intake-1-${STOCK_SLOT}`;
+const TIMES = (...times) => JSON.stringify({ type: 'daily', times });
+export async function medicineOnTwoDevices(server, ctx, { count = 30 } = {}) {
+  // The reminder upload that follows a write is delayed: it would run in a later test.
+  vi.doMock('../../reminders.js', async (original) => ({
+    ...(await original()), scheduleReminderRecompute: () => {}, cancelMedRefire: async () => {}, rearmMedRefire: async () => {},
+  }));
+  const load = async () => {
+    const d = await device(server, ctx);
+    const { createApiRouter } = await import('../../apishim.js');
+    const router = createApiRouter(ctx, { origin: 'ui', timeZone: 'UTC', win: {}, rxnorm: null });
+    const api = (path, method, body) => { d.use(); return router(path, method, body); };
+    const med = async () => (await api('/api/medications?archived=true', 'GET'))[0];
+    return Object.assign(d, {
+      api,
+      med,
+      pull: () => { d.use(); return d.sync.pullOnOpen(ctx); },
+      flush: () => { d.use(); return d.sync.flushConfirmed(ctx); },
+      take: () => api('/api/doses/act', 'POST', { occ_ids: [STOCK_DOSE], action: 'take' }),
+      edit: async (over = { dosage: '200mg', schedule: TIMES('00:00', '12:00') }) => {
+        await api('/api/medications/1', 'POST', { ...(await med()), ...over });
+        await d.sync.flushConfirmed(ctx);
+        await new Promise((r) => { setTimeout(r, 5); }); // what the phone writes next is later
+      },
+      stored: async () => (await d.sync.recordsPort(ctx).list('medication')).find((r) => r.recordId === 1),
+      shows: async () => {
+        const m = await med();
+        const [dose] = (await d.sync.recordsPort(ctx).list('intake')).filter((r) => r.recordId === STOCK_DOSE);
+        return { dosage: m.dosage, times: JSON.parse(m.schedule).times.length, stock: m.inventory_count, dose: dose.status };
+      },
+    });
+  };
+  const phone = await load();
+  await phone.pull();
+  const put = (type, body) => phone.sync.writeRecord(ctx, type, { clientTs: Date.now() - 1e6, deleted: false, ...body }, undefined, { flush: false });
+  await put('medication', {
+    recordId: 1, name: 'A', dosage: '100mg', schedule: TIMES('00:00'), archived: false, supplement: false, start_date: null, end_date: null,
+    inventory_count: count, tz_shift_policy: 'flexible', created_at: '2025-12-01T00:00:00.000Z',
+  });
+  await put('intake', {
+    recordId: STOCK_DOSE, medication_id: 1, scheduled_at: new Date(STOCK_SLOT * 1000).toISOString(), status: 'PENDING',
+    taken_at: null, snoozed_until: null, source: 'schedule',
+  });
+  await phone.flush();
+  const laptop = await load();
+  await laptop.pull();
+  vi.doUnmock('../../reminders.js');
+  // Both sync until neither has news for the other.
+  const settle = async (show = true) => {
+    for (let i = 0; i < 2; i += 1) for (const d of [phone, laptop]) { await d.pull(); await d.flush(); }
+    return show ? [await phone.shows(), await laptop.shows()] : null;
+  };
+  return { phone, laptop, settle };
 }
