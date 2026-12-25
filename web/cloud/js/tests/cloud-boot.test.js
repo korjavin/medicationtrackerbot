@@ -786,6 +786,7 @@ describe('cloud-boot warm-unlock redirect gate (med-eas.16)', () => {
             startReconnectAutoDrain: (_ctx, opts) => { drainOpts = opts; return () => {}; },
             getSyncStatus: async () => status,
             retryStoppedSync: async () => status,
+            requestFreshDrain: async () => true,
           },
           'reminders.js': { scheduleReminderRecompute: recompute, recomputeAndPush: async () => {} },
           'mcp-responder.js': { refreshResponder: () => {} },
@@ -1371,21 +1372,28 @@ describe('cloud-boot inbox wake (med-5fo)', () => {
   });
 
   // bd med-ggsf: a stopped sync leaves doses confirmed in Telegram waiting.
-  it('Try again collects the waiting Telegram messages at once, but not while sync stays stopped', async () => {
+  it('Try again collects the waiting Telegram messages after a full pull, but not while sync stays stopped or the pull fails', async () => {
     let win;
     let wedged = true;
+    let pulled;
     const drainInbox = vi.fn(async () => ({ applied: 0 }));
     await bootInbox({ drainInbox }, (w) => { win = w; }, {
       retryStoppedSync: async () => ({ wedged, refused: wedged, writeError: wedged ? { status: 413 } : null }),
+      requestFreshDrain: () => new Promise((resolve) => { pulled = resolve; }),
     });
     drainInbox.mockClear();
     expect(await win.CloudVault.retrySync()).toBe('full');
     await flush();
-    expect(drainInbox).not.toHaveBeenCalled();
+    expect(pulled).toBeUndefined();
     wedged = false;
-    expect(await win.CloudVault.retrySync()).toBeNull();
-    await flush();
-    expect(drainInbox).toHaveBeenCalledTimes(1);
+    for (const [reachedTail, drains] of [[false, 0], [true, 1]]) {
+      expect(await win.CloudVault.retrySync()).toBeNull();
+      await flush();
+      expect(drainInbox).not.toHaveBeenCalled(); // the schedule may still be an old one
+      pulled(reachedTail);
+      await flush();
+      expect(drainInbox).toHaveBeenCalledTimes(drains);
+    }
   });
 
   // bd med-9d1a — a warm notification body tap: the SW hands over the reminder
