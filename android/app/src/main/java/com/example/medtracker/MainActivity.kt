@@ -262,6 +262,7 @@ class MainActivity : Activity() {
         holdSplash()
         publishShortcut()
         TodayWidget.refresh(this) // a missed removal broadcast: no widget, no list on the phone
+        if (savedInstanceState == null) Notifications.tapped(this, intent)
 
         if (savedInstanceState == null) qaFailLoads = DebugHooks.qaFailLoads(this)
         if (intent?.action == ACTION_DIAG && savedInstanceState == null) copyDiagnostics()
@@ -315,6 +316,7 @@ class MainActivity : Activity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        Notifications.tapped(this, intent)
         if (intent.action == ACTION_SWITCH) forget()
         if (intent.action == ACTION_DIAG) copyDiagnostics()
         tappedPath(intent)?.let { openPath(it) }

@@ -197,6 +197,16 @@ export default async function updateReminders(ctx) {
       await shadeIs('the snooze over', `s:${c}`);
       await shot('snooze-over');
     });
+
+    await ctx.step('tapped, then an update while the app is in front: it stays away', async () => {
+      await shell('cmd statusbar expand-notifications');
+      await sleep(2000);
+      await device.tap({ text: /.*QA pill 15.*/ });
+      await until('the app in front', () => ctx.inForeground());
+      await until('the tapped reminder leaves the shade', async () => !(await shade()).length, 15_000);
+      await update(new2);
+      await shadeIs('tapped, then an update');
+    });
   } finally {
     await shell(`date @${Math.floor(Date.now() / 1000)}`).catch(() => ''); // the runner's clock
     await shell(`settings put global auto_time ${auto === '0' ? 0 : 1}`);

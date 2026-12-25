@@ -169,11 +169,8 @@ class Notifications(private val activity: Activity, private val diag: (String) -
         return true
     }
 
-    /** MainActivity.onPause: a settings screen this opened may be covering the app now. A tapped reminder has left the shade by now. */
-    fun onPause() {
-        back.paused()
-        prune(activity)
-    }
+    /** MainActivity.onPause: a settings screen this opened may be covering the app now. */
+    fun onPause() = back.paused()
 
     /**
      * MainActivity.onResume: the user came back from a settings screen. Not the resume right after
@@ -421,7 +418,7 @@ class Notifications(private val activity: Activity, private val diag: (String) -
                 val nm = manager(c)
                 stale(nm.activeNotifications.map { it.tag }, live).forEach { nm.cancel(it, 0); prune(c, it) }
             }
-            prune(c) // a tap takes a reminder away without telling
+            prune(c)
             return arm(c)
         }
 
@@ -653,7 +650,13 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             if (all.isEmpty()) return
             val live = manager(c).activeNotifications.mapNotNull { it.tag } - setOfNotNull(gone)
             val kept = all.filter { it.optString("tag") in live }
-            if (kept.size < all.size) s.edit().putString(SHOWN, JSONArray(kept).toString()).apply()
+            if (kept.size < all.size) s.edit().putString(SHOWN, JSONArray(kept).toString()).commit()
+        }
+
+        /** The activity's start or new intent: a tapped reminder leaves the shade. Recents hands over the old tap again; the tag may have rung since. */
+        fun tapped(c: Context, intent: Intent?) {
+            if (intent?.action != ACTION_TAP || intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return
+            intent.identifier?.let { prune(c, it) }
         }
 
         /**
@@ -761,7 +764,7 @@ class Notifications(private val activity: Activity, private val diag: (String) -
                 .setStyle(Notification.BigTextStyle().bigText(body))
                 .setCategory(Notification.CATEGORY_REMINDER)
                 .setAutoCancel(true)
-                .setContentIntent(tap(c, host, path))
+                .setContentIntent(tap(c, host, path, tag))
             if (tag != null) {
                 buttons(row).forEach { n.addAction(button(c, host, tag, it, row)) }
                 n.setDeleteIntent(PendingIntent.getBroadcast(c, 0, Intent(ACTION_SWIPED, Uri.fromParts("wgreminder", tag, null), c, Act::class.java),
@@ -773,10 +776,10 @@ class Notifications(private val activity: Activity, private val diag: (String) -
         }
 
         /** Opens [host]'s vault on a sanitized [path] ([tappedPath]); also the Today widget's tap. */
-        internal fun tap(c: Context, host: String, path: String): PendingIntent =
-            PendingIntent.getActivity(c, 0, tapIntent(c, host, path), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+        internal fun tap(c: Context, host: String, path: String, tag: String? = null): PendingIntent =
+            PendingIntent.getActivity(c, 0, tapIntent(c, host, path).setIdentifier(tag), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
 
-        /** The URL is the intent's identity, so each row target keeps its own PendingIntent. */
+        /** The URL and the tag ([tapped]) are the intent's identity, so each row target keeps its own PendingIntent. */
         internal fun tapIntent(c: Context, host: String, path: String): Intent =
             Intent(ACTION_TAP, Uri.parse("https://$host$path"), c, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)

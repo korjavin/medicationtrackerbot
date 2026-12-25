@@ -645,9 +645,11 @@ class NotificationsTest {
         assertEquals("tapped, then the app started", setOf("bp:1700000000"), update())
 
         rang(med(now - 5, tag = "s:1"), measure(now - 5))
-        nm.cancel("s:1", 0)
-        Notifications(Robolectric.buildActivity(PermissionActivity::class.java).setup().get()) { "a.test" }.onPause()
-        assertEquals("tapped with the app running, left before its page sent a list", setOf("bp:1700000000"), update())
+        val tap = shadowOf(nm.activeNotifications.first { it.tag == "s:1" }.notification.contentIntent).savedIntent
+        Notifications.tapped(c, Intent(tap).addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY))
+        assertEquals("an old tap from Recents, the reminder still there", two, update())
+        Notifications.tapped(c, tap) // Android may take it out of the shade a moment later
+        assertEquals("tapped, before the page sent a list", setOf("bp:1700000000"), update())
 
         rang(med(now - 5, tag = "s:1"))
         Notifications.clear(c)
