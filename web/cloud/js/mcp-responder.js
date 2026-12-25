@@ -485,7 +485,7 @@ function propDescription(prop) {
 }
 
 // isDateField / isDateOnly mirror normalize_input.go:208 and :224, plus `_date`:
-// medications.update declares start_date/end_date without a description.
+// medications.update's start_date/end_date do not say they are dates.
 function isDateField(name, prop) {
   const ln = name.toLowerCase();
   if (ln.endsWith('_at') || ln.endsWith('_date') || ln === 'date' || ln === 'from' || ln === 'to') return true;

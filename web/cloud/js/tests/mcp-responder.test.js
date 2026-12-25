@@ -480,7 +480,7 @@ describe('mcp-responder dispatch', () => {
       expect(created.result.measured_at).toBe(want);
     });
 
-    it('a field without a description takes a local time too', async () => {
+    it('an end date set by an update takes a local time too', async () => {
       const { records, dispatcher, call } = await setup({ account: 'Europe/Berlin', device: 'UTC', at: '2026-12-24T18:00:00Z' });
       const med = (await call('medications.create', { name: 'Ibuprofen', dosage: '1', schedule: '{"type":"daily","times":["08:00"]}' })).result;
       await dispatcher.handle('mcp_call', {
@@ -2481,6 +2481,7 @@ describe('cloud MCP response_example conformance', () => {
       case 'workouts.rotation.state': return { params: { group_id: ids.groupID } };
       case 'workouts.exercise_library.merge': return { params: { id: ids.swingsDupID, into_id: ids.swingsID } };
       case 'medications.restocks.list': return { path_params: { id: String(ids.medID) } };
+      case 'medications.update': return { path_params: { id: ids.medID }, params: { dosage: '7.5 mg' } };
       // Tomorrow's 20:00 dose.
       case 'medications.intake.delete': return { params: { intake_ids: [`intake-${ids.medID}-${Date.parse('2026-07-07T20:00:00.000Z') / 1000}`] } };
       // Now, an hour before the seeded 13:00 dose, still open: carries open_planned_dose (med-qwkt).

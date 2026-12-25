@@ -1246,6 +1246,12 @@ Claude Desktop ──stdio── cmd/mcpshim ──wss:// ciphertext ──► c
   the person's bare day there. `medications.create` / `update` (`web/domain/medications.js`, `courseEdge`) store a
   bare day, which is also what the edit form sends, as its first minute, or as an end its last: a course runs
   through its end day (bd med-69lj).
+  `medications.update` changes only the fields it is sent (bd med-f840). `null` clears `start_date`, `end_date`
+  and `pack_size`, and for `inventory_count` stops tracking; for any other field it is the same as left out, and
+  so are an empty name and schedule. An empty dosage is stored, because the editor may clear it. One date that
+  does not fit the kept other one is refused, and so is a schedule that is not a string. The answer is
+  `{status, changed: [{field, old, new}], inventory_count}`, with an empty `changed` when nothing changed and the
+  stock as it is now (`null` = not tracked). The app's own pages send every field.
   A write whose `taken_at` or `measured_at` is more than five minutes ahead is refused and stores nothing,
   however the time was written: shortly after midnight a model that takes the UTC date for the person's
   sends last evening's dose as `today 23:00`. `eaten_at` is not checked, a meal may be logged ahead.

@@ -1379,7 +1379,7 @@ export const CATALOG = [
       "id"
     ],
     "risk": "write",
-    "description": "Record pills added to a medication (a refill in its stock ledger), increasing its inventory_count. inventory_count is derived: the last count + refills since − doses taken since.",
+    "description": "Record pills added to a medication (a refill in its stock ledger), increasing its inventory_count. Every new box goes here, also for an archived medication, which stays archived. inventory_count is derived: the last count + refills since − doses taken since.",
     "response_summary": "Object {status:\"restocked\", quantity_added, inventory_count}.",
     "required": [
       "id",
@@ -1556,21 +1556,13 @@ export const CATALOG = [
       "id"
     ],
     "risk": "write",
-    "description": "Update a medication via FULL REPLACEMENT (not partial update). The schema marks name, dosage, schedule as required because they cannot be sent empty; every other field decodes to a zero value (false / empty string / null) and OVERWRITES the stored row. Required workflow: (1) call medications.list to fetch the current row, (2) mutate only the field(s) you want to change, (3) send the merged COMPLETE object back. Use this to archive (set archived=true), rename, or change schedule. Sending a partial body will silently clear fields you didn't include.",
-    "response_summary": "Object {status:\"updated\"}.",
+    "description": "Change a medication: dosage, schedule, name, course dates, archive (archived=true). Send only what the user asked to change: only the fields you send change; null clears a course date, the pack size or the stock tracking. The id comes from medications.list. The answer's changed lists each changed field with its old and new value: tell the user what changed from it. An empty changed means nothing changed: say so. A new box is never an update: use medications.restock.",
+    "response_summary": "Object {status:\"updated\", changed:[{field, old, new}], inventory_count}; changed is empty when nothing changed, inventory_count is the stock now (null = not tracked).",
     "required": [
-      "id",
-      "name",
-      "dosage",
-      "schedule"
+      "id"
     ],
     "body_schema": {
       "type": "object",
-      "required": [
-        "name",
-        "dosage",
-        "schedule"
-      ],
       "properties": {
         "name": {
           "type": "string"
@@ -1584,7 +1576,7 @@ export const CATALOG = [
         },
         "archived": {
           "type": "boolean",
-          "description": "Set true to archive (also clears pending intakes); set false to keep active"
+          "description": "true archives the medication (also clears pending intakes); false brings an archived one back, only when the person clearly wants to take it again"
         },
         "supplement": {
           "type": [
@@ -1596,13 +1588,15 @@ export const CATALOG = [
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "description": "null clears the date"
         },
         "end_date": {
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "description": "null clears the date: the course has no end"
         },
         "inventory_count": {
           "type": [
@@ -1616,19 +1610,19 @@ export const CATALOG = [
             "integer",
             "null"
           ],
-          "description": "Optional pills per pack (offers a one-tap +1 pack refill); omit to keep, null to clear"
+          "description": "Optional pills per pack (offers a one-tap +1 pack refill); null clears it"
         },
         "tz_shift_policy": {
           "type": "string",
           "enum": [
-            "",
             "flexible",
             "medium",
             "strict"
           ]
         }
       }
-    }
+    },
+    "response_example": "{\"status\":\"updated\",\"changed\":[{\"field\":\"dosage\",\"old\":\"5 mg\",\"new\":\"7.5 mg\"}],\"inventory_count\":20}"
   },
   {
     "id": "trackers.history",

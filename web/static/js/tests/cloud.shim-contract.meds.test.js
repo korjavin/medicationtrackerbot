@@ -380,7 +380,7 @@ describe('cloud medication identity through the real RxNorm port', () => {
         const [before] = await env.records.list('medication');
         expect(await window.apiCall('/api/medications/1', 'POST', {
             name: 'Lipitor', dosage: '20mg', schedule: saved.schedule, supplement: true, tz_shift_policy: 'strict',
-        })).toEqual({ status: 'updated' });
+        })).toEqual({ status: 'updated', changed: [{ field: 'dosage', old: '10mg', new: '20mg' }], inventory_count: null });
         const [after] = await env.records.list('medication');
         expect(JSON.stringify({ ...after, clientTs: 1, dosage: '10mg' })).toBe(JSON.stringify(before));
     });
@@ -2495,6 +2495,81 @@ describe('stock ledger (bd med-wi09.13)', () => {
         const [m] = await env.window.apiCall('/api/medications');
         expect(m.pack_size).toBeUndefined();
         expect(m.inventory_count).toBe(10);
+    });
+
+    // bd med-f840 (testscenarios/common/assistant-changes-one-field.yaml).
+    describe('an update changes only the fields it is sent', () => {
+        const DATES = { start_date: '2026-06-01T00:00+00:00', end_date: '2026-09-01T23:59+00:00' };
+        const stored = async () => (await env.records.list('medication')).find((m) => m.recordId === 1);
+        const post = (body) => env.window.apiCall('/api/medications/1', 'POST', body);
+        const history = async () => (await env.records.list('medsched')).length;
+        const update = (body) => createMedicationsDomain({ records: env.records, now: () => clock, timeZone: 'UTC', rxnorm: null }).update(1, body);
+        let before;
+        beforeEach(async () => {
+            clock = T(12);
+            open({ medication: [med({ ...DATES, archived: false, supplement: true, pack_size: 28, tz_shift_policy: 'strict', rxcui: '', normalized_name: '' }), med({ recordId: 2, dosage: '850mg' })] });
+            before = await stored();
+        });
+
+        it('the editor\'s full body is stored field by field, empties included', async () => {
+            const body = { name: ' Metformin XR ', dosage: '', schedule: AS_NEEDED, archived: false, supplement: false, inventory_count: null, pack_size: null, tz_shift_policy: 'medium', start_date: null, end_date: null };
+            await post(body);
+            expect(await stored()).toEqual({ ...before, ...body, name: 'Metformin XR', clientTs: clock });
+        });
+
+        it.each([
+            ['nothing', {}],
+            ['an empty name and schedule', { name: ' ', schedule: '' }],
+            ['null where null has no meaning', { name: null, dosage: null, schedule: null, archived: null, supplement: null, tz_shift_policy: null }],
+        ])('%s keeps every field and writes no history', async (_name, body) => {
+            const rows = await history();
+            expect(await post(body)).toEqual({ status: 'updated', changed: [], inventory_count: 10 });
+            expect(await stored()).toEqual({ ...before, clientTs: clock });
+            expect(await history()).toBe(rows);
+        });
+
+        it('an imported row with an unknown policy and no dates takes a new dosage', async () => {
+            await env.records.put('medication', { recordId: 1, clientTs: 2, deleted: false, name: 'Metformin', schedule: AS_NEEDED, tz_shift_policy: 'odd', created_at: iso(T(0)) });
+            const rows = await history();
+            expect((await post({})).changed).toEqual([]);
+            expect((await post({ dosage: '1g' })).changed).toEqual([{ field: 'dosage', old: null, new: '1g' }]);
+            expect(await stored()).toMatchObject({ name: 'Metformin', dosage: '1g', tz_shift_policy: 'odd', archived: false, start_date: null, end_date: null });
+            expect(await history()).toBe(rows);
+        });
+
+        it('a number starts the stock of an untracked medicine, and the answer has it', async () => {
+            await post({ inventory_count: null });
+            clock += 1000;
+            expect(await post({ inventory_count: 30 })).toMatchObject({ changed: [{ field: 'inventory_count', old: null, new: 30 }], inventory_count: 30 });
+            expect((await env.window.apiCall('/api/medications')).find((m) => m.id === 1).inventory_count).toBe(30);
+        });
+
+        it('a started stock is answered as the app shows it, a dose stamped a little ahead included', async () => {
+            await post({ inventory_count: null });
+            await env.records.put('intake', takenRow(clock + 120_000));
+            clock += 1000;
+            const answer = await post({ inventory_count: 30 });
+            expect(answer.inventory_count).toBe(29);
+            expect((await env.window.apiCall('/api/medications')).find((m) => m.id === 1).inventory_count).toBe(29);
+        });
+
+        it.each([[{ type: 'daily', times: ['08:00'] }], [false], [0]])('a schedule that is not a string is refused: %j', async (schedule) => {
+            await expect(update({ dosage: '1g', schedule })).rejects.toMatchObject({ status: 400 });
+            expect(await stored()).toEqual(before);
+        });
+
+        it('the duplicate check reads the row as it would be stored', async () => {
+            await expect(update({ dosage: '850mg' })).rejects.toMatchObject({ code: 'duplicate' });
+            expect(await stored()).toEqual(before);
+        });
+
+        it('one date that does not fit the kept one is refused; both together are stored', async () => {
+            await expect(update({ end_date: '2026-05-01' })).rejects.toThrow(/^Nothing was saved: the end date/);
+            await expect(update({ start_date: '2026-10-01' })).rejects.toMatchObject({ status: 400 });
+            expect(await stored()).toEqual(before);
+            await update({ start_date: '2026-04-01', end_date: '2026-05-01' });
+            expect((await stored()).end_date).toBe('2026-05-01T23:59+00:00');
+        });
     });
 });
 
@@ -5011,7 +5086,9 @@ describe('a course\'s first and last day are planned in full', () => {
             const { id } = await meds.create({ ...med, start_date: '2026-12-29', end_date: '2026-12-31' });
             expect(await stored(records)).toEqual(want);
             await meds.update(id, { ...med });
-            expect(await stored(records)).toEqual([null, null]); // left out = cleared
+            expect(await stored(records)).toEqual(want); // left out = kept (bd med-f840)
+            await meds.update(id, { ...med, start_date: null, end_date: null });
+            expect(await stored(records)).toEqual([null, null]);
             await meds.update(id, { ...med, start_date: '2026-12-29', end_date: '2026-12-31' });
             expect(await stored(records)).toEqual(want);
 

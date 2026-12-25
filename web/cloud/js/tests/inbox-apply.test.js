@@ -2887,6 +2887,15 @@ describe('inbox-apply.js — the assistant says Done only when it saved (med-w6g
         expect((await t.records.list('medication')).find((m) => m.recordId === 'med-a').inventory_count).toBe(29);
     });
 
+    // bd med-f840: it ended the course's end date, the archive and the stock.
+    it('"raise the dose" changes the dose only', async () => {
+        const full = { recordId: 7, clientTs: 1, deleted: false, name: 'Prednisolone', dosage: '5mg', schedule: '{"type":"daily","times":["08:00"]}', archived: true, supplement: true, start_date: '2025-12-01T00:00+00:00', end_date: '2026-03-01T23:59+00:00', inventory_count: 12, pack_size: 28, tz_shift_policy: 'strict' };
+        const t = setup([turn(write('medications.update', { dosage: '10mg' }, { path_params: { id: 7 } })), say()], { seedMore: { medication: [full] } });
+        await t.send();
+        expectReply(t.editReply, DONE_TEXT);
+        expect((await t.records.list('medication'))[0]).toMatchObject({ ...full, clientTs: expect.any(Number), dosage: '10mg' });
+    });
+
     it('a question that only reads is not Done', async () => {
         const t = setup([turn({ operation_id: 'medications.doses.list' }, { operation_id: 'health.bp.list' }), say()]);
         await t.send();
