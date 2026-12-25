@@ -1,0 +1,27 @@
+id: sync-stopped
+title: When the server refuses a device's entries for good, the app says so and keeps them
+platforms: [web, android, ios]
+preconditions:
+  - One account on two devices, A and B, with a daily medicine reminded in Telegram
+  - The account is full, so the server refuses new entries
+steps:
+  - Log three entries on A, one of them today's dose
+  - Confirm another dose in Telegram
+  - Look at Today, then tap "What to do"
+  - Tap "Try again" while the account is still full
+  - Open "Reset sync" and tap "Save a backup first"
+  - Give the account more room and tap "Try again"
+  - Open the app on B
+invariants:
+  - After the third refused entry Today on A says "Sync has stopped", and Backup & import says why
+  - A dose confirmed in Telegram meanwhile still looks due on A, Today says so, and after "Try again" it is logged once
+  - Being offline, one refused entry, an expired sign-in or a needed update does not show it
+  - A refused "Try again" says so, and every entry is still on A
+  - The reset dialog offers a backup first and deletes nothing when that is tapped
+  - Once there is room, "Try again" says "Syncing again" and removes both notes, and B shows every entry once in its last version
+  - A device without an account never shows any of this
+covered_by:
+  web: manual # partial: web/cloud/js/tests/sync.test.js (entries, Try again), web/cloud/js/tests/inbox.test.js (the Telegram dose waits and is logged once), web/cloud/js/tests/cloud-boot.test.js (Try again collects it), web/static/js/tests/today.render.test.js and settings.importexport.test.js (notes, dialog); no test runs the whole flow in a browser with a real Telegram tap
+  android: manual
+  ios: manual
+source: [med-ggsf]

@@ -20,6 +20,7 @@ export function syncServer() {
   let snapshot = null;
   const json = (body, status = 200) => new Response(JSON.stringify(body), { status });
   const s = {
+    appendStatus: null, // (post) => status: POST /api/sync/ops is refused with a non-zero one
     opsDown: false, // GET /api/sync/ops answers 503
     snapshotStatus: 0, // non-zero: POST /api/sync/snapshot is refused with it
     snapshotGarbled: false, // GET /api/sync/snapshot answers a ciphertext nobody can decrypt
@@ -39,6 +40,8 @@ export function syncServer() {
         if (bump && !s.old && new Headers(init.headers).get('X-Import') !== '2') return json({ error: 'update_required' }, 426);
         if (bump) s.bumps += 1;
         await s.beforeAppend?.(post);
+        const refused = s.appendStatus?.(post);
+        if (refused) return new Response('', { status: refused });
         const assigned = post.ops.map((op) => { lastSeq += 1; ops.push({ ...op, seq: lastSeq }); return lastSeq; });
         return json({ assigned });
       }

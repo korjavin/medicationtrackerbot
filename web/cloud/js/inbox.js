@@ -18,7 +18,7 @@ import {
   toBase64,
   fromBase64,
 } from './crypto.js';
-import { recordsPort, flushConfirmed, getSyncStatus, hasCaughtUp, isSyncWedged, pulledThisSession, requestDrain, watchReset } from './sync.js';
+import { recordsPort, flushConfirmed, getSyncStatus, hasCaughtUp, isSyncWedged, pulledThisSession, requestDrain, requestFreshDrain, storeIsAuthority, watchReset } from './sync.js';
 
 const INBOXKEY_RECORD_TYPE = 'inboxkey';
 const INBOXKEY_RECORD_ID = 'inboxkey';
@@ -323,7 +323,7 @@ export async function deleteUnopenable(ctx, ids, { records, fetchImpl = fetch } 
 // cannot even OPEN too (bd med-3q8.3) — it is counted in `unopenable`, left
 // queued, and stepped over, never allowed to abort the page. Returns a small
 // report for tests/logs.
-export async function drainInbox(ctx, { apply, records, fetchImpl = fetch, flush = flushConfirmed, wedged = isSyncWedged, watch = watchReset, caughtUp = records ? async () => true : hasCaughtUp } = {}) {
+export async function drainInbox(ctx, { apply, records, fetchImpl = fetch, flush = flushConfirmed, wedged = isSyncWedged, watch = watchReset, caughtUp = records ? async () => true : hasCaughtUp, fresh = records ? async () => true : async () => (await storeIsAuthority()) || requestFreshDrain(ctx) } = {}) {
   const key = mailboxOf(ctx);
   if (draining.has(key)) return { applied: 0, failed: 0, skipped: true };
   const release = holdMailbox(key);
@@ -362,6 +362,10 @@ export async function drainInbox(ctx, { apply, records, fetchImpl = fetch, flush
     // this drain is about to handle.
     noteListing(pending);
     if (pending.length === 0) return { applied: 0, failed: 0 };
+    // Only on a mirror a pull started for this drain brought to the tail, like the
+    // phone's presses (notification-actions.js): another device may have moved the
+    // dose (bd med-gkfu). Not for messages this device cannot open: they stay.
+    if (pending.some((p) => !p.error) && !(await fresh())) return { applied: 0, failed: 0, stalled: true };
 
     // Rule 4. Ties (same second) fall back to arrival order. An un-openable
     // event carries no sealed instant, so it sorts LAST: the events we can

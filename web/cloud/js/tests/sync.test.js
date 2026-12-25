@@ -2166,9 +2166,10 @@ describe('write-error retry budget wedges a doomed batch, resetLocalSync un-wedg
     }
     expect(opsPosts).toBe(WRITE_ERROR_BUDGET);
 
-    // Budget spent → syncing is wedged and the recovery is named.
+    // Budget spent → syncing is wedged and the way out is named (never a
+    // reset: that would delete what is only here).
     expect((await getSyncStatus(ctx)).wedged).toBe(true);
-    expect(await describeSyncStatus(ctx)).toMatch(/reset local sync/i);
+    expect(await describeSyncStatus(ctx)).toContain('Sync has stopped — open Backup & import in the app');
 
     // A subsequent open no longer re-POSTs the un-acceptable batch (nothing lost —
     // the record is still queued in 'pending').
@@ -2314,7 +2315,7 @@ describe('a 426 from the writer gate asks for a reload, never wedges (med-wi09.5
     expect(status.pendingCount).toBe(1);
     const line = await describeSyncStatus(ctx);
     expect(line).toContain('Update required — reload to keep syncing');
-    expect(line).not.toMatch(/reset local sync/i);
+    expect(line).not.toMatch(/Sync has stopped/);
     // Settings → Export reads the raw store, which still holds the queued row.
     expect((await readAllRawRecords(ctx)).map((r) => r.recordId)).toContain('note-q');
 
@@ -2385,7 +2386,7 @@ describe('a 426 from the writer gate asks for a reload, never wedges (med-wi09.5
     const records = await readAllRawRecords(ctx);
     expect(records.find((r) => r.recordId === 'intake-7-1767225600').status).toBe('TAKEN');
     expect(records.find((r) => r.recordId === 7).inventory_count).toBe(29);
-    expect(await describeSyncStatus(ctx)).not.toMatch(/reset local sync/i);
+    expect(await describeSyncStatus(ctx)).not.toMatch(/Sync has stopped/);
   });
 
   it('if the v2 flush of an old tab\'s queue is still refused, it says Update required, never reset', async () => {
@@ -2400,7 +2401,7 @@ describe('a 426 from the writer gate asks for a reload, never wedges (med-wi09.5
     await pullOnOpen(ctx);
     const line = await describeSyncStatus(ctx);
     expect(line).toContain('Update required — reload to keep syncing');
-    expect(line).not.toMatch(/reset local sync/i);
+    expect(line).not.toMatch(/Sync has stopped/);
     expect((await getSyncStatus(ctx)).pendingCount).toBe(2);
   });
 
@@ -2419,7 +2420,7 @@ describe('a 426 from the writer gate asks for a reload, never wedges (med-wi09.5
     const status = await getSyncStatus(ctx);
     expect(status.wedged).toBe(false);
     expect(status.writeError).toMatchObject({ status: 400 });
-    expect(await describeSyncStatus(ctx)).not.toMatch(/reset local sync/i);
+    expect(await describeSyncStatus(ctx)).not.toMatch(/Sync has stopped/);
   });
 
   it('a write that hits 426 fires the update-required surface once', async () => {
@@ -2494,7 +2495,7 @@ describe('a 426 from the writer gate asks for a reload, never wedges (med-wi09.5
     const status = await getSyncStatus(ctx);
     expect(status.updateRequired).toBe(false);
     expect(status.wedged).toBe(true);
-    expect(await describeSyncStatus(ctx)).toMatch(/reset local sync/i);
+    expect(await describeSyncStatus(ctx)).toContain('Sync has stopped — open Backup & import in the app');
   });
 });
 
@@ -6096,11 +6097,354 @@ describe('ordinary compaction claims only what this device holds', () => {
     expect(await again.ids(/^bp-/)).toEqual(['bp-1', 'bp-2', 'bp-3', 'bp-4']);
   }, 30000);
 
+  const putMeta = async (patch) => {
+    const db = await openDb();
+    await new Promise((resolve) => {
+      const tx = db.transaction('sync_meta', 'readwrite');
+      for (const [key, value] of Object.entries(patch)) tx.objectStore('sync_meta').put(value, key);
+      tx.oncomplete = resolve;
+    });
+    db.close();
+  };
+
+  it('the reload before an import: refused while the newest changes cannot be pulled', async () => {
+    const { server, ctx, a } = await markedDevice();
+    server.snapshotGarbled = false;
+    server.opsDown = true;
+    expect(await a.sync.healMarkedStore(ctx)).toBe(false); // the store lacks bp-2 now
+    server.opsDown = false;
+    expect(await a.sync.healMarkedStore(ctx)).toBe(true);
+    await a.sync.pullOnOpen(ctx);
+    expect(await a.ids(/^bp-/)).toEqual(['bp-1', 'bp-2']);
+  });
+
+  it('the reload before an import leaves a store alone whose import an older build saw refused', async () => {
+    const { server, ctx, a } = await markedDevice();
+    server.snapshotGarbled = false;
+    await putMeta({ snapshotError: { status: 413, at: 1 } }); // no snapshotErrorSeq, no importRejected
+    expect((await a.sync.healMarkedStore(ctx)).map((r) => r.recordId)).toContain('bp-1'); // the rows it lacks
+    expect(await a.ids(/^bp-/)).toEqual(['bp-2']);
+  });
+
+  it('the reload before an import does not replace one another tab landed right after it looked', async () => {
+    const { server, ctx, a } = await markedDevice();
+    server.snapshotGarbled = false;
+    const real = IDBDatabase.prototype.transaction;
+    let armed = true;
+    vi.spyOn(IDBDatabase.prototype, 'transaction').mockImplementation(function transaction(...args) {
+      const tx = real.apply(this, args);
+      if (armed) { armed = false; real.call(this, 'sync_meta', 'readwrite').objectStore('sync_meta').put('other-tab', 'importGen'); }
+      return tx;
+    });
+    expect(await a.sync.healMarkedStore(ctx)).toBe(false);
+    expect(await a.ids(/^bp-/)).toEqual(['bp-2']);
+  });
+
+  it('a full disk that also closes the store: the next wake still waits', async () => {
+    const { server, ctx, saveOnB } = await setup();
+    await saveOnB();
+    const a = await device(server, ctx);
+    failRecordPut('bp-2');
+    await a.sync.pullOnOpen(ctx);
+    expect((await a.sync.getSyncStatus(ctx)).storeFailed).toBeTruthy();
+    server.requests.length = 0;
+    (await import('../localdb.js')).dropCachedDb();
+    await a.sync.pullOnOpen(ctx, { retryForcedSnapshot: false });
+    expect(server.requests).toEqual([]);
+  });
+
+  it('a change it could not store: no saved state is uploaded, however due', async () => {
+    const { server, ctx, saveOnB } = await setup();
+    const a = await device(server, ctx);
+    await a.sync.pullOnOpen(ctx);
+    server.snapshotStatus = 503;
+    await writeWeights(a, ctx, 510);
+    server.snapshotStatus = 0;
+    await saveOnB();
+    a.use();
+    failRecordPut('bp-2');
+    server.requests.length = 0;
+    await a.sync.pullOnOpen(ctx);
+    expect((await a.sync.getSyncStatus(ctx)).storeFailed).toBeTruthy();
+    expect(count(server, 'POST snapshot')).toBe(0);
+  }, 30000);
+
+  it('while an import waits for its upload, opening the app does not send the queue', async () => {
+    const { server, ctx } = await setup();
+    const a = await device(server, ctx);
+    await a.sync.pullOnOpen(ctx);
+    server.snapshotStatus = 503;
+    expect(await uploadStore(a.sync, ctx)).not.toBe('synced');
+    await a.sync.writeRecord(ctx, 'bp', bp('bp-3'), undefined, { flush: false });
+    await a.sync.pullOnOpen(ctx);
+    expect(server.tags()).not.toContain('bp:bp-3');
+    server.snapshotStatus = 0;
+    await a.sync.pullOnOpen(ctx);
+    const c = await device(server, ctx);
+    await c.sync.pullOnOpen(ctx);
+    expect(await c.ids(/^bp-/)).toEqual(['bp-1', 'bp-3']);
+  });
+
+  it('a saved state with a row nobody can store counts as unreadable, not as a full disk', async () => {
+    const { server, ctx } = await setup();
+    const { nonce, ct } = await encryptSnapshot({ kData: ctx.kData, accountId: ctx.accountId, snapshotSeq: 2, plaintext: new TextEncoder().encode(JSON.stringify([{ systolic: 120 }])) });
+    const a = await device({
+      ...server,
+      fetch: async (url, init) => (String(url).endsWith('/snapshot') && !init?.body
+        ? new Response(JSON.stringify({ snapshot_seq: 2, nonce: toBase64(nonce), ct: toBase64(new Uint8Array(ct)) }))
+        : server.fetch(url, init)),
+    }, ctx);
+    await a.sync.pullOnOpen(ctx);
+    expect(await a.sync.getSyncStatus(ctx)).toMatchObject({ integrityErrors: 1, storeFailed: null });
+  });
+
   it('Reset sync clears the mark', async () => {
     const { server, ctx, a } = await markedDevice();
     server.snapshotGarbled = false;
     await a.sync.resetLocalSync(ctx);
     expect(await a.ids(/^bp-/)).toEqual(['bp-1', 'bp-2']);
     expect((await a.sync.getSyncStatus(ctx)).integrityErrors).toBe(0);
+  });
+});
+
+// bd med-ggsf: after three refusals a device sends nothing by itself any more.
+describe('Try again on a stopped sync', () => {
+  afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.resetModules(); });
+
+  const bp = (id, clientTs, systolic = 120) => ({ recordId: id, clientTs, deleted: false, systolic, diastolic: 80, measured_at: '2026-07-02T08:00:00Z' });
+  const posts = (server) => server.requests.filter((r) => r === 'POST ops').length;
+  const queue = (d, ctx, type, rec) => d.sync.writeRecord(ctx, type, rec, undefined, { flush: false });
+  const refuse3 = async (d, ctx) => { for (let i = 0; i < 3; i += 1) expect(await d.sync.flushConfirmed(ctx)).toBe(false); };
+
+  // Device A with bp-1..3 waiting, stopped by three refusals.
+  async function stopped(status = 413) {
+    const server = syncServer();
+    const ctx = await fixtureAccount();
+    const a = await device(server, ctx);
+    await a.sync.pullOnOpen(ctx);
+    vi.stubGlobal('window', new EventTarget());
+    vi.stubGlobal('document', new EventTarget());
+    const told = vi.fn();
+    a.sync.startReconnectAutoDrain(ctx, { onSyncStopped: told });
+    for (let i = 1; i <= 3; i += 1) await queue(a, ctx, 'bp', bp(`bp-${i}`, 1000 + i));
+    server.appendStatus = () => status;
+    await a.sync.flushConfirmed(ctx);
+    await a.sync.flushConfirmed(ctx);
+    expect((await a.sync.getSyncStatus(ctx)).wedged).toBe(false); // one or two refusals are not a stop
+    expect(told).not.toHaveBeenCalled();
+    await a.sync.flushConfirmed(ctx);
+    expect(await a.sync.getSyncStatus(ctx)).toMatchObject({ wedged: true, pendingCount: 3, writeError: { status } });
+    expect(told).toHaveBeenCalledTimes(1);
+    server.requests.length = 0;
+    return { server, ctx, a };
+  }
+
+  it.each([413, 400])('refused again (%i): one request, every entry kept, still stopped', async (status) => {
+    const { server, ctx, a } = await stopped(status);
+    expect(await a.sync.retryStoppedSync(ctx)).toMatchObject({ wedged: true, refused: true, pendingCount: 3, offline: false, writeError: { status } });
+    await a.sync.requestFreshDrain(ctx);
+    expect(posts(server)).toBe(1);
+    expect(await a.ids(/^bp-/)).toEqual(['bp-1', 'bp-2', 'bp-3']);
+  });
+
+  it('once there is room every entry arrives once, in its last version, and sync goes on by itself', async () => {
+    const { server, ctx, a } = await stopped();
+    await a.sync.writeRecord(ctx, 'bp', bp('bp-1', 2000, 130));
+    await a.sync.writeRecord(ctx, 'bp', bp('bp-1', 3000, 140));
+    server.appendStatus = null;
+    await a.sync.pullOnOpen(ctx);
+    expect(posts(server)).toBe(0); // room alone does not start it again
+    const b = await device(server, ctx);
+    await b.sync.pullOnOpen(ctx);
+    await queue(b, ctx, 'bp', bp('bp-b', 2500)); // another device wrote right before
+    expect(await b.sync.flushConfirmed(ctx)).toBe(true);
+    a.use();
+    vi.stubGlobal('fetch', server.fetch);
+    expect(await a.sync.retryStoppedSync(ctx)).toMatchObject({ wedged: false, writeError: null, pendingCount: 0 });
+    // In the queue's own order; twice, as after any write of another device: the
+    // first copies were encrypted for the seqs bp-b took, nobody can read them.
+    expect(server.tags()).toEqual(['bp:bp-b', 'bp:bp-1', 'bp:bp-2', 'bp:bp-3', 'bp:bp-1', 'bp:bp-2', 'bp:bp-3']);
+    await a.sync.requestFreshDrain(ctx);
+    expect(await a.ids(/^bp-/)).toEqual(['bp-1', 'bp-2', 'bp-3', 'bp-b']);
+    await queue(a, ctx, 'bp', bp('bp-4', 4000));
+    expect(await a.sync.flushConfirmed(ctx)).toBe(true);
+    b.use();
+    await b.sync.pullOnOpen(ctx);
+    expect(await b.ids(/^bp-/)).toEqual(['bp-1', 'bp-2', 'bp-3', 'bp-4', 'bp-b']);
+    expect((await b.sync.readAllLiveRecords(ctx)).find((r) => r.recordId === 'bp-1').systolic).toBe(140);
+  });
+
+  it('an entry made while the retry is on its way is sent too', async () => {
+    const { server, ctx, a } = await stopped();
+    server.appendStatus = null;
+    let once = true;
+    server.beforeAppend = async () => { if (once) { once = false; await queue(a, ctx, 'bp', bp('bp-1', 5000, 150)); } };
+    expect(await a.sync.retryStoppedSync(ctx)).toMatchObject({ wedged: false, pendingCount: 0 });
+    const b = await device(server, ctx);
+    await b.sync.pullOnOpen(ctx);
+    expect((await b.sync.readAllLiveRecords(ctx)).find((r) => r.recordId === 'bp-1').systolic).toBe(150);
+  });
+
+  it('a first part lands and the rest is refused: still stopped, only the rest waits', async () => {
+    const { server, ctx, a } = await stopped();
+    for (let i = 0; i < 520; i += 1) await queue(a, ctx, 'weight', { recordId: `w-${i}`, clientTs: 5000 + i, deleted: false, weight: 70 });
+    let n = 0;
+    server.appendStatus = () => { n += 1; return n > 1 ? 413 : 0; };
+    expect(await a.sync.retryStoppedSync(ctx)).toMatchObject({ wedged: true, pendingCount: 23 });
+    server.appendStatus = null;
+    expect(await a.sync.retryStoppedSync(ctx)).toMatchObject({ wedged: false, pendingCount: 0 });
+    const b = await device(server, ctx); // compacted meanwhile: what a new device gets counts
+    await b.sync.pullOnOpen(ctx);
+    expect(await b.ids(/^(bp|w)-/)).toHaveLength(523);
+  }, 30000);
+
+  it.each([
+    ['the connection breaks', () => { throw new TypeError('offline'); }],
+    ['the server answers 503', () => new Response('', { status: 503 })],
+  ])('a first part lands, then %s: still stopped for the same reason, no other drain sends the rest', async (_what, broken) => {
+    const { server, ctx, a } = await stopped();
+    for (let i = 0; i < 520; i += 1) await queue(a, ctx, 'weight', { recordId: `w-${i}`, clientTs: 5000 + i, deleted: false, weight: 70 });
+    server.appendStatus = null;
+    let n = 0;
+    vi.stubGlobal('fetch', async (url, init) => {
+      if (init?.method !== 'POST') return server.fetch(url, init);
+      n += 1;
+      return n > 1 ? broken() : server.fetch(url, init);
+    });
+    const trying = a.sync.retryStoppedSync(ctx);
+    const drained = a.sync.requestFreshDrain(ctx);
+    expect(await trying).toMatchObject({ wedged: true, refused: false, offline: true, pendingCount: 23, writeError: { status: 413 } });
+    await drained;
+    vi.stubGlobal('fetch', server.fetch);
+    server.requests.length = 0;
+    await a.sync.pullOnOpen(ctx);
+    expect(server.requests.filter((r) => r.startsWith('POST'))).toEqual([]); // nor a saved state with the unsent rest
+    expect(await a.sync.retryStoppedSync(ctx)).toMatchObject({ wedged: false, writeError: null, pendingCount: 0 });
+    const b = await device(server, ctx);
+    await b.sync.pullOnOpen(ctx);
+    expect(await b.ids(/^(bp|w)-/)).toHaveLength(523);
+  }, 30000);
+
+  // Another tab saves an entry right after the retry has read its queue as sent.
+  it.each([
+    ['accepted: sent before sync goes on', false, null, { wedged: false, refused: false, pendingCount: 0 }],
+    ['refused: still stopped', false, 413, { wedged: true, refused: true, pendingCount: 1 }],
+    ['refused, and the queue held only a row without its record', true, 413, { wedged: true, refused: true }],
+  ])('an entry saved at the very end of the retry, %s', async (_what, orphan, answer, want) => {
+    const { server, ctx, a } = await stopped();
+    const tab = await openDb();
+    if (orphan) {
+      await new Promise((resolve) => {
+        const tx = tab.transaction('records', 'readwrite');
+        for (let i = 1; i <= 3; i += 1) tx.objectStore('records').delete(`bp-${i}`);
+        tx.oncomplete = resolve;
+      });
+    }
+    server.appendStatus = null;
+    const real = IDBDatabase.prototype.transaction;
+    let late = 0;
+    vi.spyOn(IDBDatabase.prototype, 'transaction').mockImplementation(function (names, ...rest) {
+      const tx = real.call(this, names, ...rest);
+      if (this !== tab && names === 'pending' && !late && posts(server) === (orphan ? 0 : 1)) {
+        late += 1;
+        const other = real.call(tab, ['records', 'pending'], 'readwrite'); // next in line after this read
+        other.objectStore('records').put({ ...bp('bp-late', 9000), recordType: 'bp' });
+        other.objectStore('pending').put({ recordId: 'bp-late', recordType: 'bp', token: 'late' });
+        server.appendStatus = answer && (() => answer);
+      }
+      return tx;
+    });
+    const status = await a.sync.retryStoppedSync(ctx);
+    expect(late).toBe(1);
+    expect(status).toMatchObject(want);
+    expect(server.tags().includes('bp:bp-late')).toBe(!answer);
+    tab.close();
+  });
+
+  it('another device keeps writing in between: still stopped, but not said to be refused', async () => {
+    const { server, ctx, a } = await stopped();
+    server.appendStatus = null;
+    let seq = 0;
+    server.beforeAppend = async (post) => {
+      if (post.peer) return;
+      seq += 1;
+      await server.fetch('/api/sync/ops', { method: 'POST', body: JSON.stringify({ peer: true, ops: [{ record_type_tag: `bp:p-${seq}`, nonce: '', ct: '' }] }) });
+    };
+    expect(await a.sync.retryStoppedSync(ctx)).toMatchObject({ wedged: true, refused: false, offline: false, pendingCount: 3 });
+    server.beforeAppend = null;
+    expect(await a.sync.retryStoppedSync(ctx)).toMatchObject({ wedged: false, pendingCount: 0 });
+  });
+
+  it('offline while trying: nothing changes, the next try works', async () => {
+    const { server, ctx, a } = await stopped();
+    vi.stubGlobal('fetch', async () => { throw new TypeError('offline'); });
+    expect(await a.sync.retryStoppedSync(ctx)).toMatchObject({ wedged: true, offline: true, pendingCount: 3 });
+    vi.stubGlobal('fetch', server.fetch);
+    server.appendStatus = null;
+    expect(await a.sync.retryStoppedSync(ctx)).toMatchObject({ wedged: false, offline: false, pendingCount: 0 });
+  });
+
+  it.each([
+    ['on Try again', (a, ctx) => a.sync.retryStoppedSync(ctx)],
+    ['by itself at the next open', (a, ctx) => a.sync.pullOnOpen(ctx)],
+  ])('nothing left to send: sync just goes on, %s', async (_what, go) => {
+    const { server, ctx, a } = await stopped();
+    const db = await openDb();
+    await new Promise((resolve) => { const tx = db.transaction('pending', 'readwrite'); tx.objectStore('pending').clear(); tx.oncomplete = resolve; });
+    db.close();
+    await go(a, ctx);
+    expect(await a.sync.getSyncStatus(ctx)).toMatchObject({ wedged: false, writeError: null });
+    expect(posts(server)).toBe(0);
+  });
+
+  // The note's sentence about reminders: the relay keeps the last schedule it
+  // got, for Telegram and for every device it wakes.
+  it('a dose taken on the stopped device is due in the schedule another device uploads, until Try again', async () => {
+    const now = Date.parse('2026-07-02T08:00:00Z');
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const dose = Date.parse('2026-07-02T09:00:00Z') / 1000;
+    const { server, ctx, a } = await stopped();
+    let relay = null; // as cloudstore ReplaceScheduleFenced: a lower based_on_seq is refused
+    const fetchAll = async (url, init) => {
+      if (!String(url).startsWith('/api/push/')) return server.fetch(url, init);
+      if (init?.method !== 'PUT') return new Response('{}');
+      const body = JSON.parse(init.body);
+      if (relay && body.based_on_seq < relay.based_on_seq) return new Response('', { status: 409 });
+      relay = body;
+      return new Response(null, { status: 204 });
+    };
+    const due = () => relay.entries.some((e) => e.fire_at_unix === dose);
+    const upload = async (d) => {
+      d.use();
+      relay = relay && { ...relay, entries: null };
+      const { recomputeAndPush } = await import('../reminders.js');
+      await recomputeAndPush(ctx, { records: d.sync.recordsPort(ctx), timeZone: 'UTC' });
+    };
+    server.appendStatus = null;
+    await queue(a, ctx, 'medication', { recordId: 2, clientTs: 1, deleted: false, name: 'A', dosage: '10mg', schedule: '{"type":"daily","times":["09:00"]}' });
+    await queue(a, ctx, 'reminderdeliverypref', { recordId: 'reminderdeliverypref', clientTs: 1, deleted: false, delivery: 'telegram', verbosity: 'detailed' });
+    await a.sync.retryStoppedSync(ctx);
+    server.appendStatus = () => 413;
+    vi.stubGlobal('fetch', fetchAll);
+    await upload(a);
+    expect(due()).toBe(true);
+
+    await queue(a, ctx, 'intake', { recordId: `intake-2-${dose}`, clientTs: now, deleted: false, medication_id: 2, scheduled_at: '2026-07-02T09:00:00Z', status: 'TAKEN', taken_at: '2026-07-02T08:00:00Z', source: 'schedule' });
+    await refuse3(a, ctx);
+    await upload(a);
+    expect(due()).toBe(false); // the stopped device's own schedule knows
+
+    const b = await device({ ...server, fetch: fetchAll }, ctx);
+    await b.sync.pullOnOpen(ctx);
+    await upload(b);
+    expect(due()).toBe(true);
+
+    a.use();
+    server.appendStatus = null;
+    await a.sync.retryStoppedSync(ctx);
+    b.use();
+    await b.sync.pullOnOpen(ctx);
+    await upload(b);
+    expect(due()).toBe(false);
   });
 });

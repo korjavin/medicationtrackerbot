@@ -172,6 +172,7 @@ migration; add a new one.
 - **Local durability.** Writes queue to a `pending` store first. Three
   consecutive *permanent* 4xx failures set `syncWedged`, which pauses the
   re-post loop rather than retrying forever; transient failures never wedge.
+  The app then says "Sync has stopped" and offers "Try again".
   "Reset local sync" clears `records`/`pending`/`sync_meta` in one IDB
   transaction and re-bootstraps from the server snapshot.
   A **426** on an op push or snapshot POST (the writer gate, epic `med-wi09`,
