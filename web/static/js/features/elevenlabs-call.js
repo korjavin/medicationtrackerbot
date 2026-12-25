@@ -260,12 +260,14 @@
             };
             // Which lists give way, and down to how many rows; the longest one first. A list that repeats another, with
             // several rows a day, goes first, down to one row: the other list has the same ones. The rows of the two newest
-            // days of every other list go last, and a list is emptied only when one row of each is too much, the biggest first.
+            // days of every other list go last, and a list is emptied only when one row of each is too much, the biggest row first.
+            // ponytail: a list's note in `lists` is about 100 bytes, so the search may stop a few rows early; never over the limit.
+            const lastRow = ({ rows, time }) => JSON.stringify(rows[time && time.oldestFirst ? rows.length - 1 : 0]).length;
             const stages = lists.length ? [
                 [(l) => l.repeats && !l.daily, () => 1],
                 [() => true, (l) => Math.max(1, l.twoDays)],
                 [() => true, () => 1],
-                ...[...lists].sort((a, b) => JSON.stringify(b.rows).length - JSON.stringify(a.rows).length).map((big) => [(l) => l === big, () => 0]),
+                ...[...lists].sort((a, b) => lastRow(b) - lastRow(a)).map((big) => [(l) => l === big, () => 0]),
             ] : [];
             let keeps = lists.map((l) => l.rows.length);
             for (const [gives, least] of stages) {

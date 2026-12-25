@@ -1434,9 +1434,10 @@ describe('features/elevenlabs-call.js — cloud dynamic MCP client-tools', () =>
     });
 
     it('a row too long for the answer takes no other list with it', async () => {
-        const said = await voiceAnswer(async () => ({ status: 'ok', result: { a: [{ note: 'x'.repeat(15000) }], b: [{ id: 1 }] } }));
-        expect(said.result).toEqual({ a: [], b: [{ id: 1 }] });
-        expect(said.lists).toEqual([{ list: 'a', omitted: 1 }]);
+        const many = Array.from({ length: 200 }, (_, id) => ({ id, note: 'n'.repeat(90) }));
+        const said = await voiceAnswer(async () => ({ status: 'ok', result: { a: [{ note: 'x'.repeat(15000) }], b: [{ id: 1 }], inner: { many } } }));
+        expect(said.result).toEqual({ a: [], b: [{ id: 1 }], inner: { many: [many[0]] } });
+        expect(said.lists).toEqual([{ list: 'a', omitted: 1 }, { list: 'many', omitted: 199 }]);
     });
 
     it('sessions of one day keep their start, whatever order they were begun in', async () => {
