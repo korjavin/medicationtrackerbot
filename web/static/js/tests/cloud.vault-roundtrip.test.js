@@ -1328,12 +1328,14 @@ describe('mergeRecords (merge import: union by recordId, receiver wins, bd med-o
     const { tz, clientTs, ...moved } = dose;
     expect(merged).toEqual([{ ...moved, merged_tz: 'Asia/Tokyo' }, {
       recordType: 'medsched', recordId: `medsched-7-${NOW / 1000}-merge`, deleted: false, medication_id: 7,
-      schedule: med.schedule, tz_shift_policy: 'flexible', from: '2026-07-08T12:00:00.000Z', merged: true, regen_floor: '2026-07-07T22:00:00.000Z',
+      schedule: med.schedule, tz_shift_policy: 'flexible', from: '2026-07-08T12:00:00.000Z', merged: true, card_ts: med.clientTs, regen_floor: '2026-07-07T22:00:00.000Z',
       boundary: [{ medId: 7, kept: [], cancelled: [`intake-7-${slot + 7 * 3600}`], replacement: { [`intake-7-${slot + 7 * 3600}`]: `intake-7-${slot}` } }],
     }]);
     const file = JSON.parse(JSON.stringify(recordsToVault(merged.map((r) => ({ ...r, clientTs: 1 })), { now: NOW })));
     const back = pick(vaultToRecords(file, { now: NOW }));
-    for (const r of merged) expect(back).toContainEqual(expect.objectContaining(r));
+    // card_ts names a medicine row of this vault, so the file leaves it out (bd med-2cxg).
+    for (const { card_ts, ...r } of merged) expect(back).toContainEqual(expect.objectContaining(r));
+    expect(back.some((r) => 'card_ts' in r)).toBe(false);
   });
 
   it('a vault that never merged across zones: the fixture\'s doses and reminders are what they were (bd med-1kro)', async () => {
