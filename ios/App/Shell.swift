@@ -50,6 +50,9 @@ final class Shell: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegat
     /// survives account.leave {then: "local"}; cleared by leave.clear,
     /// local.reset and opening an account.
     let leaveStash = Move(dir: Move.appDir.deletingLastPathComponent().appendingPathComponent("leave", isDirectory: true))
+    /// The open account's page wrote leaveStash (replacing any older one), so
+    /// it is on its way to new local records: local.erase keeps it.
+    private var leaveStashed = false
     /// The vault the shell has open (bd med-o7zq.9): one at a time, so
     /// reminders, their taps and the bridge all follow this.
     private var vault: String? { local ? LocalOrigin.host : host }
@@ -288,6 +291,15 @@ final class Shell: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegat
         config.userContentController.addUserScript(WKUserScript(
             source: "if (location.protocol === 'https:' && location.hostname.endsWith('.qa.test')) {\n\(js)\n}",
             injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page))
+        // `-wgQAJoinErase YES` (FlowQAJoinEraseTests): the stored account was
+        // joined with "Join and erase" 11 minutes ago, and this boot is the one
+        // right after the claim (claim.js's sessionStorage marker).
+        if UserDefaults.standard.bool(forKey: "wgQAJoinErase"), let host = UserDefaults.standard.string(forKey: hostKey) {
+            JoinErase.remember(host, at: Date(timeIntervalSinceNow: -11 * 60))
+            config.userContentController.addUserScript(WKUserScript(
+                source: "if (location.hostname === '\(host)') sessionStorage.setItem('wg-join-enrolled', '1');",
+                injectionTime: .atDocumentStart, forMainFrameOnly: true, in: .page))
+        }
     }
     #else
     private static let localHome = LocalOrigin.home
@@ -306,6 +318,7 @@ final class Shell: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegat
         self.host = host
         local = false
         leaveStash.clear() // an account was opened, so a pending account → local move was abandoned
+        leaveStashed = false
         reopen(to: url) // the claim link keeps its #fragment for the page; only the host is stored
     }
 
@@ -854,7 +867,9 @@ final class Shell: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegat
         // the wipe. Every load and wgapp navigation while it runs waits for it
         // (load, decidePolicyFor), so no local page runs beside a half-done wipe. Native state is
         // spent only after a verified wipe; a failed one answers "erase
-        // failed" and keeps the intent for the page's retry (twin of Android).
+        // failed" and keeps the intent for the page's retry (twin of Android;
+        // JoinErase.settle, bd med-4kmt.26). An intent for this account whose time ran out wipes
+        // nothing, stays held and answers "erase expired", never done.
         // Only {enrolled: true} acts: the boot right after this tab's claim
         // enrolled (cloud-boot.js). The #1336 page's bare {} ran on every
         // unlocked boot, a failed join's included, so it is a no-op.
@@ -863,8 +878,11 @@ final class Shell: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegat
             // A wipe still running (the page's Try again after its timeout) is
             // not a success: "busy", and the page keeps showing the failure.
             if enrolled, erasing { return replyHandler(nil, "busy") }
-            guard enrolled, !local, let from = host, JoinErase.due(from), let at = JoinErase.stamp() else {
-                return replyHandler(true, nil)
+            guard enrolled, !local, let from = host else { return replyHandler(true, nil) }
+            guard JoinErase.due(from), let at = JoinErase.stamp() else {
+                let refusal = JoinErase.refusal(from)
+                if refusal != nil { diag("shell local.erase expired") }
+                return replyHandler(refusal == nil ? true : nil, refusal)
             }
             let due = { [weak self] () -> Bool in
                 guard let self else { return false }
@@ -876,18 +894,19 @@ final class Shell: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegat
                 // has usually finished by then.
                 var left = await Shell.eraseLocalOrigin(proceed: due)
                 if let l = left, l != 0 { left = await Shell.eraseLocalOrigin(proceed: due) }
-                if left == 0, due() {
-                    JoinErase.clear() // spent: a second boot of this account erases nothing
+                let end = JoinErase.settle(left, from, stamp: at, here: !local && host == from)
+                if end.cleanUp {
+                    // The erased vault's native share.
                     UserDefaults.standard.removeObject(forKey: LocalOrigin.hostsKey)
                     UserDefaults.standard.removeObject(forKey: Shell.leaveHostKey)
                     move.clear()
-                    leaveStash.clear()
+                    if !leaveStashed { leaveStash.clear() } // one enter() could not delete
                     await Notifications.shared.remove(vault: LocalOrigin.host)
                 }
                 // No host, no data in the log.
                 diag("shell local.erase " + (left.map { $0 == 0 ? "wiped" : "incomplete (\($0))" } ?? "cancelled"))
                 endErase()
-                if let l = left, l != 0 { replyHandler(nil, "erase failed") } else { replyHandler(true, nil) }
+                replyHandler(end.error == nil ? true : nil, end.error)
             }
         // {url} (bd med-ta2n.11, contract med-ta2n.7 §7): open that account's
         // claim link from either mode — validated, else "invalid url" and
@@ -973,6 +992,7 @@ final class Shell: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegat
         case "leave.stash" where !local:
             do {
                 try leaveStash.stash((body["args"] as? [String: Any])?["vault"])
+                leaveStashed = true
                 replyHandler(true, nil)
             } catch {
                 replyHandler(nil, (error as? Move.Failure)?.message ?? "write failed")
