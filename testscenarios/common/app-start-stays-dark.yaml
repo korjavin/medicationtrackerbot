@@ -1,0 +1,17 @@
+id: app-start-stays-dark
+title: Starting the app never flashes white
+platforms: [web, android, ios]
+preconditions:
+  - The app has been opened before
+  - The app is fully closed
+steps:
+  - Open the app and watch the screen until Today is there
+  - Close it fully and open it again, several times
+invariants:
+  - The dark launch screen goes straight to the dark app; the page area is never white in between
+  - The launch screen goes away also when the page is slow or fails to load
+covered_by:
+  web: web/static/js/tests/architecture.design-tokens.test.js  # the page's bare background is the launch screen's colour
+  android: manual  # filmed starts on the emulator, Android 14 and 15, are in med-pw3b's PR; no standing scenario films a start
+  ios: manual  # same page and stylesheet; a start was not filmed
+source: [med-pw3b]
