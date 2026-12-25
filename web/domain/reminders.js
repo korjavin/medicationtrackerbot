@@ -544,7 +544,7 @@ function medsById(meds) {
 // [fromMs, toMs] (bd med-wi09.1) — the same rows Home's next-intake, the
 // Schedule tab and GET /api/doses read, so a reminder can never name a dose the
 // app does not show. The projection already hides a tombstoned slot (a dose
-// deleted on purpose: deleteFutureIntakes — bd med-x7x2), which is why
+// deleted on purpose before bd med-kjl9 — bd med-x7x2), which is why
 // `intakes` must arrive RAW, and a stored open row an archive cancelled (bd
 // med-2ss1). History (`scheds` / `transitions`, bd
 // med-wi09.12) adds the old-generation doses a boundary kept past a switch —

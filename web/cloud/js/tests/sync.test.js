@@ -6275,6 +6275,42 @@ describe('a stock move keeps a medicine edit made on another device (med-vd9k)',
     expect(await settle()).toEqual([{ ...EDITED, ...after }, { ...EDITED, ...after }]);
   }, 30000);
 
+  // bd med-kjl9: the assistant "removes" a coming dose that the phone, not yet
+  // synced, marked taken early. A tombstone would beat the Take on every device.
+  it.each([
+    ['taken, then removed; the removal is sent first', 'take', 'laptop'],
+    ['taken, then removed; the take is sent first', 'take', 'phone'],
+    ['removed, then taken; the removal is sent first', 'remove', 'laptop'],
+    ['removed, then taken; the take is sent first', 'remove', 'phone'],
+  ])('a coming dose taken on one device and removed by the assistant on another stays taken: %s', async (_what, acts, sends) => {
+    const { phone, laptop, settle } = await medicineOnTwoDevices(server, ctx);
+    const id = `intake-1-${Math.floor(Date.now() / 864e5) * 86400 + 2 * 86400}`; // 00:00 the day after tomorrow
+    let takenAt;
+    const take = async () => {
+      const res = await phone.api('/api/doses/act', 'POST', { occ_ids: [id], action: 'take' });
+      expect(res).toMatchObject({ updated: 1, doses: [{ status: 'TAKEN' }] });
+      takenAt = res.doses[0].taken_at;
+    };
+    const remove = async () => {
+      expect(await laptop.api('/api/medications/delete-intake', 'POST', { intake_ids: [id] })).toMatchObject({ skipped_count: 1 });
+    };
+    offline = true;
+    for (const step of acts === 'take' ? [take, remove] : [remove, take]) {
+      await step();
+      await new Promise((r) => { setTimeout(r, 5); });
+    }
+    for (const d of [phone, laptop]) await d.flush(); // nothing is on its way when the network is back
+    offline = false;
+    await (sends === 'phone' ? phone : laptop).flush();
+    await settle(false);
+    for (const d of [phone, laptop]) {
+      d.use();
+      const row = (await d.sync.recordsPort(ctx).listRaw('intake')).find((r) => r.recordId === id);
+      expect(row).toMatchObject({ deleted: false, status: 'TAKEN', taken_at: takenAt });
+      expect((await d.med()).inventory_count).toBe(29);
+    }
+  }, 30000);
+
   // What the other device did stays done; the phone only took a dose or refilled.
   it.each([
     ['archived, then Take', 0, { archived: true }, (m) => m.archived === true],

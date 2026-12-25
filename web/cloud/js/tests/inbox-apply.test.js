@@ -4644,6 +4644,7 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
                 ['doses.act', call('medications.doses.act', { action: 'skip', occ_ids: [at(EVENING)] })],
                 ['intake.update', call('medications.intake.update', { updates: [{ id: at(EVENING), status: 'SKIPPED' }] })],
                 ['medications.skip', call('medications.skip', { intake_id: at(EVENING) })],
+                ['medications.intake.delete', call('medications.intake.delete', { intake_ids: [at(EVENING)] })],
             ])('skipping it needs no word (%s)', async (_name, skip) => {
                 const records = await vaultAt();
                 const domain = createIntakeDomain({ records, now: () => DRAIN_MS - 1000, timeZone: 'UTC', via: 'app' });
@@ -4651,6 +4652,21 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
                 const p = await run([skip], { records });
                 expect((await records.list('intake')).map((r) => [r.recordId, r.status])).toEqual([[at(EVENING), 'SKIPPED']]);
                 expect(p.replies()).toEqual([DONE_TEXT]);
+            });
+
+            // Part removed, part taken, or one named twice (another was meant?): the person is sent to look.
+            it.each([
+                ['the taken one', [SLOT_UNIX], ALREADY_TEXT],
+                ['the taken one, named twice', [SLOT_UNIX, SLOT_UNIX], UNSURE_TEXT],
+                ['a coming one, named twice', [EVENING, EVENING], UNSURE_TEXT],
+                ['a taken and a coming one', [SLOT_UNIX, EVENING], UNSURE_TEXT],
+                ['an unknown one', [EVENING + 60], UNSURE_TEXT],
+            ])('the assistant is asked to remove a dose already taken: %s (bd med-kjl9)', async (_name, slots, text) => {
+                const records = await vaultAt();
+                await createIntakeDomain({ records, now: () => DRAIN_MS - 1000, timeZone: 'UTC', via: 'app' }).act({ occIds: [at(SLOT_UNIX)], action: 'take' });
+                const p = await run([call('medications.intake.delete', { intake_ids: slots.map(at) })], { records });
+                expect((await records.list('intake')).find((r) => r.recordId === at(SLOT_UNIX))).toMatchObject({ status: 'TAKEN' });
+                expect(p.replies()).toEqual([text]);
             });
 
             it('a message handled late: the hour counts from when it was sent', async () => {
@@ -5337,7 +5353,7 @@ describe('inbox-apply.js — a tap on a deleted dose slot', () => {
             medication: [
                 { recordId: 'med-a', deleted: false, name: 'Lisinopril', schedule: '{"type":"daily","times":["00:00"]}', inventory_count: 30 },
             ],
-            // The tombstone deleteFutureIntakes leaves behind: recordId + deleted,
+            // The tombstone deleteFutureIntakes left before bd med-kjl9: recordId + deleted,
             // no body (sync.js records.del).
             intake: [{ recordId: `intake-med-a-${SLOT_UNIX}`, deleted: true }],
         });

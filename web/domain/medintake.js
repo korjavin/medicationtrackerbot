@@ -227,6 +227,10 @@ function slotId(medId, scheduledAtMs) {
 // writes rev/via into a legacy row. Returns `local` itself when nothing
 // changes, so callers can skip the write.
 const VIA_RANK = { app: 3, mcp: 3, telegram: 2, native: 2 };
+// The skip medications.intake.delete writes, and nothing else (bd med-kjl9).
+// Unranked on purpose, never add it to VIA_RANK: at the same rev any take beats
+// it, whichever came first, also on a page from before this value.
+export const REMOVAL_VIA = 'mcp-remove';
 const OPEN_STATUSES = new Set(['PENDING', 'UNTAKEN']);
 const NON_STATUS_FIELDS = new Set(['snoozed_until', 'snoozed_at', 'conflict', 'clientTs', 'recordType']);
 
@@ -613,7 +617,8 @@ export function projectOccurrences({
     if (i.taken_at) r.takenAt = i.taken_at;
     if (i.snoozed_until) r.snoozedUntil = i.snoozed_until;
     // The evidence channel, distinct from `source` (schedule|tz_step|manual).
-    r.via = typeof i.rev === 'number' && VIA_RANK[i.via] ? i.via : 'legacy';
+    if (i.via === REMOVAL_VIA) r.via = 'mcp';
+    else r.via = typeof i.rev === 'number' && VIA_RANK[i.via] ? i.via : 'legacy';
     if (i.conflict) r.conflict = i.conflict;
     out.push(r);
   }
@@ -819,7 +824,7 @@ export function createIntakeDomain({ records, now, timeZone, via = 'app', onBoun
   const stock = createStockDomain({ records, now });
   // An explicit action on `intake` (null = a slot with no stored row yet):
   // rev seen+1, a fresh acted_at, and any old conflict flag resolved.
-  function acted(intake, fields, nowMs) {
+  function acted(intake, fields, nowMs, by = via) {
     const base = { ...intake };
     delete base.conflict;
     return {
@@ -828,7 +833,7 @@ export function createIntakeDomain({ records, now, timeZone, via = 'app', onBoun
       clientTs: nowMs,
       rev: (intake ? intakeRev(intake) : 0) + 1,
       acted_at: new Date(nowMs).toISOString(),
-      via,
+      via: by,
       tz: timeZone,
     };
   }
@@ -854,16 +859,14 @@ export function createIntakeDomain({ records, now, timeZone, via = 'app', onBoun
   // getIntake for a batch: one intake load and at most one projection (over
   // the span of the checked ids and their lineage canonicals) per call,
   // however many ids (F6).
-  // `gateStored: false` (deleteFutureIntakes): a cleanup of stored rows takes
-  // a stored row as it is, hidden or not.
-  async function resolver(ids, { gateStored = true } = {}) {
+  async function resolver(ids) {
     const stored = await loadIntakes();
     const byId = new Map(stored.map((i) => [String(i.recordId), i]));
     // Checked against the projection: an unstored id (it must list that occId)
     // and a stored OPEN row (an old client's prediction the projection hides —
     // a lineage-cancelled slot, an orphan — is not a dose to act on, bd
     // med-wi09.4). Evidence rows and manual logs are always their own truth.
-    const isOpenSlot = (row) => gateStored && OPEN_STATUSES.has(row.status) && !String(row.recordId).startsWith(MANUAL_ID_PREFIX);
+    const isOpenSlot = (row) => OPEN_STATUSES.has(row.status) && !String(row.recordId).startsWith(MANUAL_ID_PREFIX);
     const checked = [];
     const want = [];
     for (const id of ids) {
@@ -1490,7 +1493,7 @@ export function createIntakeDomain({ records, now, timeZone, via = 'app', onBoun
   // stored row for the same med at the same instant (legacy ids), else the
   // projection's dose at that id (regenerated or forecast) — never a
   // neighbouring dose. A tombstoned id is gone.
-  async function act({ occIds = [], action, takenAt, minutes, until } = {}) {
+  async function act({ occIds = [], action, takenAt, minutes, until, via: by = via } = {}) {
     const badRequest = (message) => Object.assign(new Error(message), { code: 'bad_request' });
     if (!['take', 'skip', 'undo', 'edit_time', 'snooze'].includes(action)) {
       throw badRequest('action must be take, skip, undo, edit_time or snooze');
@@ -1582,7 +1585,7 @@ export function createIntakeDomain({ records, now, timeZone, via = 'app', onBoun
         next = { taken_at: takenIso };
       }
 
-      const record = acted(intake, untakenNote(intake, next, nowMs), nowMs);
+      const record = acted(intake, untakenNote(intake, next, nowMs), nowMs, by);
       if (!(await putIntake(record, intake, touched))) { fail(occId, 'not_found'); continue; }
       result.updated++;
       result.doses.push(toResponse(record));
@@ -1609,20 +1612,29 @@ export function createIntakeDomain({ records, now, timeZone, via = 'app', onBoun
     return { status: 'cancelled', cancelled_count: cancelledCount, requested_count: intakeIds.length };
   }
 
-  // Ported from handleDeleteFutureIntake: only a PENDING intake scheduled
-  // strictly in the future can be hard-deleted; past history is preserved.
-  async function deleteFutureIntakes(intakeIds) {
+  // medications.intake.delete: skips the named open doses strictly ahead that the
+  // projection lists, and never writes a tombstone: it would beat a Take another
+  // device has not sent yet (mergeIntake rule 1, bd med-kjl9). REMOVAL_VIA lets
+  // that Take win. A dose already taken is only named in the answer. `dose` runs
+  // the skip: the shell passes its own path around act.
+  async function deleteFutureIntakes(intakeIds, { dose = act } = {}) {
     const nowMs = now();
-    let deletedCount = 0;
     const ids = uniqueIds(intakeIds);
-    const resolve = await resolver(ids, { gateStored: false });
-    for (const id of ids) {
-      const intake = resolve.get(id);
-      if (!intake || !OPEN_STATUSES.has(intake.status) || Date.parse(intake.scheduled_at) <= nowMs) continue;
-      await records.del(INTAKE_RECORD_TYPE, id);
-      deletedCount++;
-    }
-    return { status: 'deleted', deleted_count: deletedCount, requested_count: intakeIds.length };
+    const resolve = await resolver(ids);
+    const rows = ids.map((id) => [id, resolve.get(id)]).filter(([, row]) => row);
+    const occIds = rows.filter(([id, row]) => OPEN_STATUSES.has(row.status) && Date.parse(row.scheduled_at) > nowMs
+      && !String(id).startsWith(MANUAL_ID_PREFIX)).map(([id]) => id);
+    const skipped = (await dose({ occIds, action: 'skip', via: REMOVAL_VIA })).doses;
+    const taken = rows.map(([, row]) => row).filter((row) => row.status === 'TAKEN').map(toResponse);
+    const names = new Map((await loadMeds()).map((m) => [String(m.recordId), m.name]));
+    return {
+      status: skipped.length ? 'skipped' : 'unchanged',
+      skipped_count: skipped.length,
+      requested_count: intakeIds.length, // repeats too: the Telegram assistant then sends the person to look
+      doses: [...skipped, ...taken].map((d) => ({
+        medication: names.get(String(d.medication_id)), scheduled_at: d.scheduled_at, status: d.status, ...(d.taken_at && { taken_at: d.taken_at }),
+      })),
+    };
   }
 
   // The nearest not-yet-handled dose cluster (±10min) in the next 12h, read
