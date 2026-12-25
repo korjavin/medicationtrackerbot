@@ -921,6 +921,12 @@
             const show = sm.showToast.bind(sm);
             sm.showToast = (m, t, o) => show(m, t, { ...o, duration: 0 });
             await drainPresses([{ id: 'qa1', action: 'take', slotUnix, medIds, atUnix }]);
+        } else if (step.takeTomorrow) {
+            // Tomorrow's first slot taken today (bd med-8mv2). The write stays.
+            const day = (n) => new Date(new Date().setHours(24 * n, 0, 0, 0)).toISOString();
+            const [first, ...rest] = await window.apiCall(`/api/doses?from=${day(1)}&to=${day(2)}`);
+            if (!rest.some((r) => r.plannedAt !== first.plannedAt)) throw new Error('takeTomorrow: needs two dose times tomorrow');
+            await window.apiCall('/api/doses/act', 'POST', { action: 'take', occ_ids: [first, ...rest].filter((r) => r.plannedAt === first.plannedAt).map((r) => r.occId) });
         } else if (step.notificationMissed) {
             // Kit WD17 (bd med-3p2h.4): a phone Take whose dose is not in the
             // schedule: the seed's first med pressed at times it does not have.

@@ -106,7 +106,8 @@ final class FlowQALocalStateTests: XCTestCase {
     func testMiddleDamagedDatabase() throws { try damaged("local-middle-damaged", from: 0.3, to: 0.7) }
 
     /// The file is there and can't be read: its own screen, no old numbers
-    /// (the page's cache database is intact), nothing deleted, the state kept.
+    /// (without an account the read caches live in memory), nothing deleted,
+    /// the state kept.
     private func damaged(_ name: String, from: Double, to: Double) throws {
         flow = name
         try seed()
@@ -376,15 +377,16 @@ final class FlowQALocalStateTests: XCTestCase {
         return all.filter { (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true }
     }
 
-    /// The records database (localdb.js "medtracker-cloud") among the origin's:
-    /// WebKit keeps the name in it as UTF-16. The app must be stopped.
+    /// The records database (localdb.js "medtracker-cloud"), found by its name:
+    /// WebKit keeps it in the file as UTF-16. Without an account it is normally
+    /// the only one (web/static/js/db.js). The app must be stopped.
     private func database() throws -> URL {
         let name = Data("medtracker-cloud".utf16.flatMap { [UInt8($0 & 0xFF), UInt8($0 >> 8)] })
         let all = files(try container().appendingPathComponent("Library/WebKit")).filter { $0.lastPathComponent == "IndexedDB.sqlite3" }
         let mine = all.filter { url in
             ["", "-wal"].contains { suffix in (try? Data(contentsOf: URL(fileURLWithPath: url.path + suffix)))?.range(of: name) != nil }
         }
-        try need(mine.count == 1 && all.count > 1, "records databases: \(mine.count) of \(all.count)")
+        try need(mine.count == 1, "records databases: \(mine.count) of \(all.count)")
         return mine[0]
     }
 

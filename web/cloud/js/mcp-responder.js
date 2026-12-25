@@ -615,8 +615,9 @@ export function normalizeRelativeDates(op, input, nowMs, timeZone) {
 // function the cloud UI calls. Every catalog entry carries the `method` +
 // `path` the router is already keyed by, so dispatch is a lookup plus an
 // endpoint build; there is no second dispatch table to drift from the first,
-// and no domain logic in this module.
-export function createDispatcher({ router, now = Date.now }) {
+// and no domain logic in this module. saidAt(): when the person spoke; only the
+// Telegram assistant passes it (medintake.js refuseEarlyDose).
+export function createDispatcher({ router, now = Date.now, saidAt }) {
   if (typeof router !== 'function') {
     throw new Error('mcp-responder: createDispatcher requires a router (apishim.js createApiRouter)');
   }
@@ -726,7 +727,10 @@ export function createDispatcher({ router, now = Date.now }) {
         if (missing.length) {
           throw new MCPError(-32602, `write op "${op.id}" rejected: required field missing: ${missing.join(', ')}`);
         }
-        if (op.topic === 'medications') await router.domains.intake.refuseUnclearDose(op.id, input);
+        if (op.topic === 'medications') {
+          if (saidAt) await router.ensureTimeZone(); // openDue reads the person's day
+          await router.domains.intake.refuseUnclearDose(op.id, input, saidAt && saidAt());
+        }
       }
 
       const { query, body } = splitInput(op, input);

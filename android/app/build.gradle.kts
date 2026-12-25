@@ -84,8 +84,14 @@ android {
         }
     }
 
+    // LOCAL_LOG: the app's own log of the records (bd med-4kmt.14.1, LocalLog.kt). Debug, which QA
+    // installs, has it; release gets it with med-4kmt.14.7.
     buildTypes {
+        debug {
+            buildConfigField("boolean", "LOCAL_LOG", "true")
+        }
         release {
+            buildConfigField("boolean", "LOCAL_LOG", "false")
             isMinifyEnabled = false
             if (uploadKeystore != null) signingConfig = signingConfigs.getByName("upload")
             if (testApp) signingConfig = signingConfigs.getByName("debug")
@@ -108,6 +114,11 @@ android {
         abortOnError = true
         checkDependencies = false
     }
+}
+
+// BackupRulesTest reads the backup lists as files: without this Gradle skips it when only they change.
+tasks.withType<Test>().configureEach {
+    inputs.dir("src/main/res/xml").withPathSensitivity(PathSensitivity.RELATIVE).withPropertyName("resXml")
 }
 
 // Local-mode spike (bd med-nt9p.32.1): the iOS spike page ios/LocalSpike, copied at build time

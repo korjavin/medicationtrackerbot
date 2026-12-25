@@ -22,6 +22,8 @@ const PLATFORM_ONLY = {
     'widget.set': 'pending-ios: the Today widget ships on Android first; iOS twin med-3p2h.7 is not started',
     'notifications.restriction': 'Android battery use "Restricted" holds alarms; no iOS battery setting stops local notifications (med-nt9p.78)',
     'notifications.openRestriction': 'Android: opens the battery screen that lifts it (med-nt9p.78)',
+    ...Object.fromEntries(['info', 'begin', 'append', 'complete', 'read', 'erase'].map((op) =>
+        [`log.${op}`, "pending-ios: the app's own log of the records; the iOS twin is med-4kmt.11, Android lands first (med-4kmt.14.1)"])),
     'media.pickPhoto':'iOS: WKWebView cannot skip the Photo Library / Take Photo / Choose File sheet for <input accept=image/*>; Android opens the system photo picker from onShowFileChooser (med-nt9p.67)',
 };
 
