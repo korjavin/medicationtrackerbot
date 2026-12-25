@@ -175,7 +175,7 @@ class Attest(private val context: Context) {
      */
     internal fun counter(): Long = synchronized(counterLock) {
         val next = AttestWire.nextCounter(prefs.getLong(COUNTER, 0)) ?: throw Failure("no_key")
-        if (!prefs.edit().putLong(COUNTER, next).commit()) throw Failure("prefs")
+        if (!save(prefs.edit().putLong(COUNTER, next))) throw Failure("prefs")
         next
     }
 
