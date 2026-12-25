@@ -188,6 +188,37 @@ describe('inbox.js — one mailbox key per account', () => {
         expect([await b.key(), mailbox.publicKey]).toEqual([key, await publicOf(key)]);
     });
 
+    it('a key in a change that cannot be read is not known, so no other one is made', async () => {
+        await accountWithKey();
+        const good = server.fetch;
+        server.fetch = async (url, init) => {
+            const res = await good(url, init);
+            if (!String(url).includes('/api/sync/ops') || init?.method === 'POST') return res;
+            const body = await res.json();
+            body.ops.forEach((op) => { if (op.record_type_tag.startsWith('inboxkey:')) op.ct = btoa('garbled ciphertext'); });
+            return new Response(JSON.stringify(body));
+        };
+        const b = await open();
+        await b.pull();
+        expect(await b.ensure()).toBeNull();
+        expect([await b.key(), mailbox.puts]).toEqual([null, 0]);
+    });
+
+    it('two keys made in the same millisecond: both devices keep the same one', async () => {
+        vi.spyOn(Date, 'now').mockReturnValue(Date.parse('2026-12-01T08:00:00Z'));
+        vi.spyOn(Math, 'random').mockReturnValueOnce(0.5).mockReturnValueOnce(0.25);
+        const a = await open();
+        await a.pull();
+        const b = await open();
+        await b.pull();
+        await a.ensure();
+        const first = await a.key();
+        await b.ensure();
+        await a.pull();
+        await a.ensure();
+        expect([await a.key(), await b.key(), mailbox.publicKey]).toEqual([first, first, await publicOf(first)]);
+    });
+
     it('after "Reset local sync" on an open page the key is unknown again, not missing', async () => {
         const key = await accountWithKey();
         const b = await open();
@@ -896,19 +927,19 @@ describe('inbox.js — drainInbox', () => {
             expect(server.inbox).toHaveLength(2);
         });
 
-        it('a store that has not caught up with the server handles nothing yet', async () => {
-            const db = await openDb();
-            const tx = db.transaction('sync_meta', 'readwrite');
-            tx.objectStore('sync_meta').delete('tailCaughtUpAt');
-            await new Promise((resolve) => { tx.oncomplete = resolve; });
-            db.close();
+        it('a reset whose loading breaks off handles nothing yet; the next drain loads the rest and takes the dose once', async () => {
             const answers = fetch.getMockImplementation();
-            fetch.mockImplementation(async (...args) => (String(args[0]).startsWith('/api/sync/') ? new Response('', { status: 503 }) : answers(...args)));
+            fetch.mockImplementation(async (...args) => (String(args[0]).startsWith('/api/sync/ops') ? new Response('', { status: 503 }) : answers(...args)));
+            await resetLocalSync(vaultCtx);
+            expect(await ensureInboxKey(vaultCtx)).toBeNull();
             fetch.mockClear();
             expect(await drain()).toEqual({ applied: 0, failed: 0, stalled: true });
             expect(fetch.mock.calls.filter(([url]) => !String(url).startsWith('/api/sync/'))).toEqual([]);
             fetch.mockImplementation(answers);
             expect(await drain()).toEqual({ applied: 1, failed: 0 });
+            expect((await taken()).map((r) => r.scheduled_at)).toEqual([slotIso]);
+            expect((await recordsPort(vaultCtx).list('medication'))[0].inventory_count).toBe(29);
+            expect(await drain()).toEqual({ applied: 0, failed: 0 });
         });
 
         // The real assistant loop; `script` holds the model's answers, a function

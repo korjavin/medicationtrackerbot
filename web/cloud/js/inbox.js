@@ -56,11 +56,12 @@ export async function readInboxKey(ctx, { records: recordsOverride } = {}) {
 // Whether "no key here" means that the account has none (bd med-rm4d): the last
 // pull of this page load reached the end, and nothing in it was unreadable. After
 // a server refusal the upload below waits too, so it adds no strike to the
-// write-error budget. Null, or how far the clock is ahead.
+// write-error budget. Null, or how far the clock is ahead and whether a change
+// with a mailbox key was unreadable.
 async function accountIsHere(ctx) {
   if (!pulledThisSession() || !(await hasCaughtUp())) return null;
-  const { integrityErrors, writeError, clockSkewMs } = await getSyncStatus(ctx);
-  return integrityErrors || writeError ? null : { skewMs: clockSkewMs };
+  const { integrityErrors, writeError, clockSkewMs, inboxKeyUnread } = await getSyncStatus(ctx);
+  return integrityErrors || writeError ? null : { skewMs: clockSkewMs, keyUnread: inboxKeyUnread };
 }
 
 // ensureInboxKey generates the account's inbox keypair if the account has none,
@@ -73,7 +74,9 @@ async function accountIsHere(ctx) {
 //   - two devices can still mint at once; the later key then wins on both. The
 //     stamp is the real time, not the floor of derived rows (docs/cloud-mode.md
 //     guard 3): the bodies differ, so on a tie each device would keep its own.
-//     And a key that never got uploaded loses to the one in use since;
+//     The random part of a millisecond keeps two new keys from tying (1 in 4096
+//     within the same millisecond), and never ties with an older build's stamp;
+//     A key that never got uploaded loses to the one in use since;
 //   - the key is uploaded and read again BEFORE its public half is published:
 //     the upload may have brought another device's key, and a key that only this
 //     device holds could be lost with it, and every event sealed to it.
@@ -107,10 +110,10 @@ async function ensureKey(ctx, {
   // Made before the check, so nothing slow lies between the check and the write.
   const fresh = known ? null : (await generateInboxKeypair()).privateKey;
   const here = await account(ctx);
-  if (!here) return null;
+  if (!here || (fresh && here.keyUnread)) return null;
   if (fresh) { // if absent: another tab may have been quicker
     await records.putIfAbsent(INBOXKEY_RECORD_TYPE, {
-      recordId: INBOXKEY_RECORD_ID, clientTs: Date.now() - here.skewMs, deleted: false, privateKey: toBase64(fresh),
+      recordId: INBOXKEY_RECORD_ID, clientTs: Date.now() - here.skewMs + Math.random(), deleted: false, privateKey: toBase64(fresh),
     });
   }
   if (!(await flush(ctx))) return null;

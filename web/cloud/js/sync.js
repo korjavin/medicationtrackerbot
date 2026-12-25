@@ -305,7 +305,7 @@ async function readMeta() {
   return withDb(async (db) => {
     const tx = db.transaction('sync_meta', 'readonly');
     const store = tx.objectStore('sync_meta');
-    const [localLastSeq, lastSnapshotSeq, lastSyncedAt, integrityErrors, forceSnapshotPending, snapshotError, snapshotErrorSeq, writeError, clockSkewMs, writeErrorStreak, syncWedged, lastSnapshotAt, importBumpSeq, importRejected, importGen, importHonest, importSent, importOvertaken] = await Promise.all([
+    const [localLastSeq, lastSnapshotSeq, lastSyncedAt, integrityErrors, forceSnapshotPending, snapshotError, snapshotErrorSeq, writeError, clockSkewMs, writeErrorStreak, syncWedged, lastSnapshotAt, importBumpSeq, importRejected, importGen, importHonest, importSent, importOvertaken, inboxKeyUnreadSeq] = await Promise.all([
       reqToPromise(store.get('localLastSeq')),
       reqToPromise(store.get('lastSnapshotSeq')),
       reqToPromise(store.get('lastSyncedAt')),
@@ -324,6 +324,7 @@ async function readMeta() {
       reqToPromise(store.get(IMPORT_HONEST_KEY)),
       reqToPromise(store.get('importSent')),
       reqToPromise(store.get('importOvertaken')),
+      reqToPromise(store.get('inboxKeyUnreadSeq')),
     ]);
     // A 426 error/streak/wedge in the shared sync_meta was written by a pre-v2
     // bundle's tab (this build never counts a 426: markUpdateRequired), which
@@ -351,6 +352,7 @@ async function readMeta() {
       importIsOld: !!forceSnapshotPending && importHonest !== (importGen ?? NO_IMPORT_GEN),
       importSent: importSent ?? null,
       importOvertaken: importOvertaken ?? false,
+      inboxKeyUnreadSeq: inboxKeyUnreadSeq ?? 0,
     };
   });
 }
@@ -1569,7 +1571,10 @@ async function pullTail(ctx) {
           // "integrity" warnings would fire on ordinary multi-device use, so
           // just skip the row and advance. Genuine tamper detection lives on the
           // snapshot decrypt path (bootstrap), which has no benign-failure case.
+          // A mailbox key is remembered: a device without one must not take the
+          // account for one without (inbox.js, bd med-rm4d).
           record = null;
+          if (recordType === 'inboxkey' && !(await writeMetaIfEpoch(epoch, { inboxKeyUnreadSeq: op.seq }))) return false;
         }
         const won = record && await applyIncoming(recordType, record, epoch);
         if (won === EPOCH_MOVED) return false;
@@ -3197,6 +3202,8 @@ export async function getSyncStatus(ctx) {
     snapshotError: meta.snapshotError || null,
     writeError: meta.writeError || null,
     clockSkewMs: meta.clockSkewMs || 0,
+    // A change with a mailbox key that could not be read, until a saved state replaces it.
+    inboxKeyUnread: meta.inboxKeyUnreadSeq > meta.lastSnapshotSeq,
     wedged: meta.syncWedged,
   };
 }
