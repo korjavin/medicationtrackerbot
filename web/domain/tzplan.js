@@ -26,9 +26,9 @@
 // shape (medication_id, step_number, scheduled_at) — see toStepsResponse.
 import {
   parseSchedule, planDoses, targetInWindow, nominalIntervalHours, minDoseIntervalMs, maxDoseIntervalMs,
-  localDateTimeParts, historyRecordId, localWallToUtcMs,
+  localDateTimeParts, historyRecordId, localWallToUtcMs, sortByEffective,
 } from './medschedule.js';
-import { boundary, loadLineage, transitionPreview } from './lineage.js';
+import { boundary, evidenceTransitions, loadLineage, transitionPreview } from './lineage.js';
 import { offsetMsAt } from './bp.js';
 import { createSettingsDomain } from './settings.js';
 
@@ -493,6 +493,41 @@ export function createTzPlanDomain({ records, now, timeZone }) {
     });
   }
 
+  // Local-only mode (bd med-kr75): the phone's zone is now `newTz` and nothing
+  // is pinned, so only the change is recorded, never settings.timezone. The old
+  // zone is the one the records have in force now (lineage.js zoneAt); with no
+  // record, evidenceZone(). Two zones with one clock over the days a switch
+  // touches move no dose: nothing is written, unless a change is stored already.
+  // From then on the records alone name the zone, and the two clocks can part
+  // later (Berlin and Tunis in spring). Resolves true when it wrote.
+  // The first record ends the reading of past days by their marks, so the
+  // changes those marks name (a phone or a backup from before this rule) are
+  // saved before it, as they are read now: derived rows (rule 12). A run that
+  // stopped half way left only such rows; the next one finishes it.
+  async function recordDeviceZone(newTz, evidenceZone) {
+    const nowMs = now();
+    const rows = sortByEffective(await records.list(TZTRANSITION_RECORD_TYPE), 'switch_at');
+    const first = rows.every((r) => r.recordId.endsWith('-evidence'));
+    const last = rows.filter((r) => Date.parse(r.switch_at) <= nowMs).pop();
+    const oldTz = first ? await evidenceZone() : (last ? last.new_tz : rows[0].old_tz);
+    if (oldTz === newTz || (!rows.length && [-3, 0, 3].every((d) => offsetMsAt(nowMs + d * DAY_MS, oldTz) === offsetMsAt(nowMs + d * DAY_MS, newTz)))) return false;
+    if (first) await recordEvidence(nowMs);
+    await recordTransition(oldTz, newTz, nowMs, []);
+    return true;
+  }
+
+  async function recordEvidence(nowMs) {
+    const intakes = await (records.listRaw || records.list)(INTAKE_RECORD_TYPE);
+    const cut = (await records.list('ledgercut')).find((r) => r.recordId === 'ledgercut');
+    // Start zone null: one no marked dose names is not a change to save.
+    const { transitions } = evidenceTransitions(intakes, null, (cut && Date.parse(cut.at)) || nowMs, nowMs);
+    for (const t of transitions.filter((x) => x.old_tz)) {
+      const id = historyRecordId(TZTRANSITION_RECORD_TYPE, Date.parse(t.switch_at), `${t.old_tz}-${t.new_tz}-evidence`.replaceAll('/', '_'));
+      // eslint-disable-next-line no-await-in-loop
+      await records.putIfAbsent(TZTRANSITION_RECORD_TYPE, { recordId: id, clientTs: 0, deleted: false, ...t, steps: [] });
+    }
+  }
+
   // Ported from tzsuggestion.Service.ShouldPrompt.
   async function shouldPromptSuggestion(detectedTz) {
     if (!detectedTz) return { prompt: false, reason: 'empty detected timezone' };
@@ -631,5 +666,6 @@ export function createTzPlanDomain({ records, now, timeZone }) {
     rejectPlan,
     getCurrentPlan,
     refreshPlanStatus,
+    recordDeviceZone,
   };
 }
