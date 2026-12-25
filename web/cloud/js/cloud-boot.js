@@ -524,6 +524,12 @@ window.MedTrackerCloudReady = (async function boot() {
         if (!st.wedged || (!behindStrip && (st.authExpired || st.updateRequired))) return null;
         return st.writeError?.status === 413 ? 'full' : 'refused';
     };
+    // A restore the server refused whose records are still here (bd med-pzc6).
+    // paused: syncing has stopped because of it, both ways.
+    const restoreRefusedBy = (st, { behindStrip = false } = {}) => {
+        if ((!st.importRejected && !st.restoreBlocked) || (!behindStrip && (st.authExpired || st.updateRequired))) return null;
+        return { paused: !!st.restoreBlocked, full: st.snapshotError?.status === 413, merged: !!st.importMerged };
+    };
     window.CloudVault = {
         async exportAll({ includeSecrets = true } = {}) {
             const [{ readAllRawRecords }, { recordsToVault }] = await Promise.all([
@@ -587,7 +593,7 @@ window.MedTrackerCloudReady = (async function boot() {
             // After the pull above: its first bootstrap can set the mark itself.
             // `incompleteAt`, read first, is what this heal has tried for sure.
             const { incompleteAt = null } = await getSyncStatus(ctx);
-            const healed = await healMarkedStore(ctx);
+            const healed = await healMarkedStore(ctx, { replace: !merge });
             if (!healed && !merge) {
                 if ((await getSyncStatus(ctx)).storeFailed) throw new Error('Couldn\'t save changes from other devices · this device may be full');
                 throw Object.assign(
@@ -626,7 +632,7 @@ window.MedTrackerCloudReady = (async function boot() {
                 let why = `The latest records from your account couldn't be loaded.${connection}`;
                 if (s.storeFailed === 'QuotaExceededError' && !s.offline) {
                     why = 'This device doesn\'t have enough free space for the latest records from your account.';
-                } else if (s.importPending) { // it keeps a pull from counting as one
+                } else if (s.importPending || s.restoreBlocked) { // it keeps a pull from counting as one
                     // "may": an upload can have arrived with the answer lost. A 413 from
                     // before this merge says nothing about now.
                     why = s.importRejected && s.snapshotError?.status === 413 && s.snapshotError.at >= startedAt && !s.offline
@@ -740,18 +746,29 @@ window.MedTrackerCloudReady = (async function boot() {
             const { getSyncStatus } = await import('/js/sync.js');
             return stoppedBy(await getSyncStatus(ctx), opts);
         },
+        // The restored records that are only on this device because the server
+        // refused them (bd med-pzc6): { paused, full, merged }, or null. Same
+        // options as syncStopped, which also answers while paused.
+        async restoreRefused(opts) {
+            const { getSyncStatus } = await import('/js/sync.js');
+            return restoreRefusedBy(await getSyncStatus(ctx), opts);
+        },
         // Try again: what stopped it this time ('offline', also on a server error, 'device-full', 'full' or
-        // 'refused'), else null; whether syncing works again is syncStopped().
+        // 'refused', for the restore 'restore-full' or 'restore-refused'), else null;
+        // whether syncing works again is syncStopped(), restoreRefused().
         async retrySync() {
             const { retryStoppedSync } = await import('/js/sync.js');
             const st = await retryStoppedSync(ctx);
-            const cause = stoppedBy(st);
+            const restore = restoreRefusedBy(st);
+            const cause = stoppedBy(st) || restore;
             // The doses just sent: the reminders another device uploaded without them.
             if (!st.wedged) import('/js/reminders.js').then((m) => m.scheduleReminderRecompute(ctx)).catch((e) => console.error('[cloud-boot] reminder recompute failed', e));
             if (!cause) return null;
             if (st.offline) return 'offline';
             if (st.storeFailed) return 'device-full';
-            return st.refused ? cause : null; // null: others kept writing in between, the rest still waits
+            if (restore?.paused) return null; // its own words now, and no Try again
+            if (restore && st.importRefusedAgain) return restore.full ? 'restore-full' : 'restore-refused';
+            return st.refused ? stoppedBy(st) : null; // null: others kept writing in between, the rest still waits
         },
         async resetLocalSync() {
             // Local only: the messages waiting on the server stay (bd med-rxhu).

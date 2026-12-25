@@ -805,6 +805,28 @@ describe('cloud-boot warm-unlock redirect gate (med-eas.16)', () => {
       }
       status = { ...full, authExpired: true, updateRequired: true };
       expect(await window.CloudVault.syncStopped({ behindStrip: true })).toBe('full');
+      // A restore the server refused (bd med-pzc6).
+      const restored = { ...ok, importRejected: true, snapshotError: { status: 413 } };
+      expect(await window.CloudVault.restoreRefused()).toBeNull(); // only entries were
+      for (const [now, answer] of [
+        [restored, { paused: false, full: true, merged: false }],
+        [{ ...restored, snapshotError: { status: 400 }, importMerged: true }, { paused: false, full: false, merged: true }],
+        [{ ...restored, wedged: true, restoreBlocked: true }, { paused: true, full: true, merged: false }],
+        [{ ...restored, authExpired: true }, null], [ok, null],
+      ]) {
+        status = now;
+        expect(await window.CloudVault.restoreRefused()).toEqual(answer);
+      }
+      status = { ...restored, updateRequired: true };
+      expect(await window.CloudVault.restoreRefused({ behindStrip: true })).toMatchObject({ full: true });
+      for (const [now, answer] of [
+        [{ ...restored, importRefusedAgain: true }, 'restore-full'], [{ ...restored, importRefusedAgain: true, snapshotError: { status: 400 } }, 'restore-refused'],
+        [{ ...restored, offline: true }, 'offline'], [restored, null],
+        [{ ...restored, wedged: true, restoreBlocked: true, importRefusedAgain: true }, null],
+      ]) {
+        status = now;
+        expect(await window.CloudVault.retrySync()).toBe(answer);
+      }
       status = ok;
       expect(await window.CloudVault.syncStopped({ behindStrip: true })).toBeNull();
       await new Promise((r) => setTimeout(r, 0));
@@ -1631,7 +1653,7 @@ describe('CloudVault.importAll on a store that lacks another device\'s changes',
       await b.sync.writeRecord(ctx, 'bp', bp('bp-2', '2026-07-02', 122));
       await b.sync.writeRecord(ctx, 'inboxkey', { recordId: 'inboxkey', clientTs: 2, deleted: false, privateKey: 'AA==' });
       expect(await b.sync.flushConfirmed(ctx)).toBe(true);
-      expect(server.tags()).toHaveLength(2); // on the server, acknowledged
+      expect(server.tags()).toEqual(expect.arrayContaining(['bp:bp-2', 'inboxkey:inboxkey'])); // on the server, acknowledged
     };
     // What a new device sees: what the server holds.
     const fresh = async () => {
@@ -1770,6 +1792,75 @@ describe('CloudVault.importAll on a store that lacks another device\'s changes',
     const before = await a.ids(IDS);
     await expect(window.CloudVault.importAll(FILE, { mode: 'merge' })).rejects.toThrow(new Error(`Nothing was merged. ${why}`));
     expect(await a.ids(IDS)).toEqual(before);
+  });
+
+  // bd med-pzc6: the server refused A's restore, then B compacted past A's cursor,
+  // so A keeps the restored records and syncing pauses there.
+  describe('while a refused restore has paused syncing', () => {
+    // By their values: an import gives the file's records new ids.
+    const values = async (d, ctx) => (await d.sync.readAllLiveRecords(ctx)).filter((r) => r.recordType === 'bp').map((r) => r.systolic).sort();
+
+    async function pausedOnA() {
+      const all = await setup();
+      const { server, ctx, b, saveOnB } = all;
+      const a = await device(server, ctx);
+      const window = await boot(a, ctx);
+      server.snapshotStatus = 413;
+      expect(await window.CloudVault.importAll(FILE, {})).toEqual({ upload: 'rejected' });
+      expect(await window.CloudVault.restoreRefused()).toEqual({ paused: false, full: true, merged: false });
+      server.snapshotStatus = 0;
+      await saveOnB();
+      await b.sync.pullOnOpen(ctx);
+      expect(await uploadStore(b.sync, ctx)).toBe('synced');
+      a.use();
+      await a.sync.pullOnOpen(ctx);
+      expect(await window.CloudVault.restoreRefused()).toEqual({ paused: true, full: true, merged: false });
+      await a.sync.writeRecord(ctx, 'bp', bp('bp-mine', '2026-07-03', 124));
+      return { ...all, a, window };
+    }
+
+    it('a backup saved now holds the restored records and what waits, and restoring it lands at once', async () => {
+      const { ctx, a, b, window, fresh } = await pausedOnA();
+      const saved = await window.CloudVault.exportAll();
+      expect(saved.match(/"systolic": ?\d+/g).map((m) => Number(m.slice(-3))).sort()).toEqual([120, 124]);
+      expect(await window.CloudVault.importAll(saved, {})).toEqual({ upload: 'synced' });
+      expect(await a.sync.getSyncStatus(ctx)).toMatchObject({ restoreBlocked: false, wedged: false, importRejected: false, pendingCount: 0 });
+      expect(await a.sync.importWasOvertaken()).toBe(false);
+      const c = await fresh();
+      expect(await values(c, ctx)).toEqual([120, 124]);
+      expect(await c.ids(/^inboxkey$/)).toEqual(['inboxkey']); // no backup carries it: it came from the account
+      b.use();
+      await b.sync.pullOnOpen(ctx);
+      expect(await values(b, ctx)).toEqual([120, 124]);
+    });
+
+    it('refused again, it stays on this device and syncing goes on', async () => {
+      const { server, ctx, a, window } = await pausedOnA();
+      server.snapshotStatus = 413;
+      expect(await window.CloudVault.importAll(FILE, {})).toEqual({ upload: 'rejected' });
+      expect(await window.CloudVault.restoreRefused()).toEqual({ paused: false, full: true, merged: false });
+      expect(await values(a, ctx)).toEqual([120]);
+      expect(await a.ids(/^inboxkey$/)).toEqual(['inboxkey']); // the account was loaded first
+      expect((await a.sync.getSyncStatus(ctx)).wedged).toBe(false);
+    });
+
+    it.each(['merge', 'offline'])('nothing is replaced (%s)', async (why) => {
+      const { ctx, a, window } = await pausedOnA();
+      if (why === 'offline') vi.stubGlobal('fetch', async () => { throw new TypeError('offline'); });
+      const mode = why === 'merge' ? why : undefined;
+      await expect(window.CloudVault.importAll(FILE, { mode })).rejects.toThrow(why === 'merge' ? 'Nothing was merged. An earlier restore may not be in your account yet.' : /^Nothing was replaced\./);
+      expect(await values(a, ctx)).toEqual([120, 124]);
+      expect(await a.sync.getSyncStatus(ctx)).toMatchObject({ restoreBlocked: true, pendingCount: 1 });
+    });
+  });
+
+  it('a refused "Keep both" is told apart from a replace', async () => {
+    const { server, ctx } = await setup();
+    const a = await device(server, ctx);
+    const window = await boot(a, ctx);
+    server.snapshotStatus = 400;
+    expect(await window.CloudVault.importAll(FILE, { mode: 'merge' })).toEqual({ upload: 'rejected' });
+    expect(await window.CloudVault.restoreRefused()).toEqual({ paused: false, full: false, merged: true });
   });
 
   // The session ended: no pull, and it isn't the connection.

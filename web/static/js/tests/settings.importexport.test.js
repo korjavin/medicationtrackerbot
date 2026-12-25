@@ -885,6 +885,79 @@ describe('Settings → Import/Export section', () => {
             await vi.waitFor(() => expect(env.document.getElementById('importexport-export-sheet').hidden).toBe(false));
             expect(env.window.CloudVault.resetLocalSync).not.toHaveBeenCalled();
         });
+
+        // bd med-pzc6: CloudVault.restoreRefused(), { paused, full, merged } or null.
+        describe('because of, or beside, a restore the server refused', () => {
+            const REPLACES = ' Trying again replaces the older records on all your devices with that backup. New entries since you restored it stay.';
+            const S2 = 'Those records are only on this device, and what you entered since may be too. Save a backup now: that file keeps them. Then either';
+            const S2_END = 'which replaces the records on all your devices, or use “Reset local sync” to go back to your account’s records.';
+            let restore;
+            async function refusedRestore(first, why = null) {
+                await stopped(why);
+                restore = first;
+                env.window.safeToast = vi.fn();
+                env.window.CloudVault.restoreRefused = vi.fn(async () => restore);
+                env.document.dispatchEvent(new env.window.CustomEvent('sync:status'));
+                await vi.waitFor(() => expect(node('').hidden).toBe(false));
+            }
+
+            it.each([
+                ['refused', { merged: false }, null, `The server refused the backup you restored. Those records are only on this device. New entries still sync. Save a backup now, then tap Try again.${REPLACES}`],
+                ['full', { full: true }, null, `The backup you restored doesn’t fit in your account. Those records are only on this device. New entries still sync. Save a backup now. Then ask your operator for more space and tap Try again.${REPLACES}`],
+                ['kept both', { merged: true }, null, 'The server refused the backup you restored. Those records are only on this device. New entries still sync. Save a backup now, then tap Try again.'],
+                ['entries refused too', { merged: true }, 'refused', 'Sync has stopped. The records you restored and your latest entries are only on this device. Save a backup now, then tap Try again.'],
+                ['entries refused too, full', { full: true, merged: true }, 'full', 'Sync has stopped. The records you restored and your latest entries are only on this device. Save a backup now. Then ask your operator for more space and tap Try again.'],
+                ['paused', { paused: true }, 'refused', `Sync has stopped because the server refused the backup you restored. ${S2} restore that file, ${S2_END}`],
+                ['paused, full', { paused: true, full: true }, 'refused', `Sync has stopped because the backup you restored doesn’t fit in your account. ${S2} ask your operator for more space and restore that file, ${S2_END}`],
+            ])('says so: %s', async (_what, state, why, words) => {
+                await refusedRestore(state, why);
+                await vi.waitFor(() => expect(said()).toBe(words));
+                expect(node('-retry').parentElement.hidden).toBe(!!state.paused); // no Try again then
+                expect(env.document.querySelector('#importexport-reset-sync-btn .wg-setting__desc').textContent).toContain('What’s only on this device is deleted.');
+            });
+
+            it.each([
+                ['restore-refused', 'That didn’t work: the server refused it again. The records are still on this device.'],
+                ['restore-full', 'That didn’t work: it still doesn’t fit in your account. The records are still on this device.'],
+            ])('Try again: %s says so, then it works', async (why, words) => {
+                await refusedRestore({});
+                node('-retry').click();
+                await vi.waitFor(() => expect(env.window.CloudVault.retrySync).toHaveBeenCalledTimes(1));
+                answer(why);
+                await vi.waitFor(() => expect(errorText()).toBe(`${words} Please tell us with Send feedback.`));
+                expect(node('-feedback').hidden).toBe(false);
+                expect(env.window.safeToast).not.toHaveBeenCalled();
+                node('-retry').click();
+                await vi.waitFor(() => expect(env.window.CloudVault.retrySync).toHaveBeenCalledTimes(2));
+                restore = null;
+                answer(null);
+                await vi.waitFor(() => expect(node('').hidden).toBe(true));
+                expect(env.window.safeToast.mock.calls).toEqual([['Your restored backup is now in your account', 'success']]);
+            });
+
+            it('Try again that ends in the pause shows its words, and no toast', async () => {
+                await refusedRestore({});
+                node('-retry').click();
+                await vi.waitFor(() => expect(env.window.CloudVault.retrySync).toHaveBeenCalled());
+                restore = { paused: true };
+                answer(null);
+                await vi.waitFor(() => expect(node('-title').textContent).toBe('Sync has stopped because the server refused the backup you restored.'));
+                expect(env.window.safeToast).not.toHaveBeenCalled();
+            });
+
+            it.each([{}, { paused: true }])('the reset question names the restored records (%j)', async (state) => {
+                await refusedRestore(state);
+                env.window.safeConfirm = vi.fn(async () => false);
+                await env.window.SettingsImportExport.resetSync();
+                const [text, , opts] = env.window.safeConfirm.mock.calls[0];
+                expect(`${opts.link.label} ${text}`).toBe('Save a backup first to keep the records you restored.');
+                expect(opts.facts).toEqual([
+                    { text: 'The records you restored on this device, and anything not synced yet', gone: true },
+                    { text: 'Everything already on the server' },
+                    { text: 'Telegram messages still waiting for the app' },
+                ]);
+            });
+        });
     });
 
     // med-0tp / med-rxhu (kit RS1–RS3) — waiting Telegram messages this device
