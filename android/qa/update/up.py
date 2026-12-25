@@ -131,7 +131,10 @@ def tap(which=-1, timeout=40, after=1.0, scroll=True, **s):
     while True:
         r = [x for x in find(**s) if x['b'][1] >= 60 and x['b'][3] <= H - 60 and x['b'][3] - x['b'][1] > 20]
         if r:
-            tapat(r[which]); time.sleep(after); return r[which]
+            # still at the same place: a closing keyboard moves the page under the tap
+            again = [x for x in find(**s) if x['b'] == r[which]['b']]
+            if again: tapat(r[which]); time.sleep(after); return r[which]
+            continue
         if time.time() > end: fail(f'cannot tap {s}')
         k += 1
         if scroll and k > 2: sh(f"input swipe 540 {1700 if k % 16 < 8 else 900} 540 {900 if k % 16 < 8 else 1700} 400"); time.sleep(.7)
@@ -151,7 +154,7 @@ def fill(value, **s):
         sh('input keyevent KEYCODE_MOVE_END; input keyevent ' + ' '.join(['KEYCODE_DEL'] * 12))
         sh(f"input text '{value.replace(' ', '%s')}'"); time.sleep(.8)
         r = find(**s)
-        if r and r[-1]['t'].replace(',', '') == value: break
+        if r and re.fullmatch(re.escape(value) + r'(, .*)?', r[-1]['t']): break
         log('field shows', [x['t'] for x in r], 'wanted', value)
     else: fail(f'could not type {value} in {s}')
     noime()
@@ -325,7 +328,9 @@ def pickdate(day):
 def addmed(name, dose, hm, end=None, stock=None):
     nav('Meds'); tap(any='My meds', scroll=False); tap(any='Add medication', which=0)
     fill(name, id='med-name'); fill(dose, id='med-dosage')
-    tap(any='Daily'); wait(5, id='add-time-btn')
+    for _ in range(3):
+        tap(any='Daily')
+        if there(3, id='add-time-btn'): break
     r = find(any="Dose time.*")
     if not r:  # the picker field: left of "Remove time"
         rm = wait(5, any='Remove time')[0]; sh(f"input tap 300 {(rm['b'][1] + rm['b'][3]) // 2}"); time.sleep(1)
