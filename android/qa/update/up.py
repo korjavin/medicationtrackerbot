@@ -141,6 +141,9 @@ def tap(which=-1, timeout=40, after=1.0, scroll=True, **s):
         else: time.sleep(.7)
 
 
+def nudge(): sh('input swipe 540 1500 540 1300 300'); time.sleep(.7); sh('input swipe 540 1300 540 1500 300'); time.sleep(1.5)
+
+
 def ime(): return 'mInputShown=true' in sh('dumpsys input_method')
 
 
@@ -252,7 +255,7 @@ def web(timeout=60):
     end = time.time() + timeout
     while time.time() < end:
         ns = nodes()
-        if find(ns, any='Today', c='Button|TabWidget|View|TextView') and find(ns, any='Meds'): return ns
+        if find(ns, any='Today( \\d+)?', c='Button') and find(ns, any='Meds( \\d+)?', c='Button'): return ns
         time.sleep(1)
     fail('app page did not come up')
 
@@ -266,7 +269,7 @@ def take(name):
     if find(ns, any=f'{name}.*(take sheet).*'): fail(f'{name} still asks for a Take')
 
 
-def nav(tab): tap(which=-1, t=None, any=tab, scroll=False); time.sleep(.7)
+def nav(tab): tap(which=-1, t=None, any=tab + '( \\d+)?', c='Button', scroll=False); time.sleep(.7)
 
 
 def firstrun():
@@ -276,7 +279,7 @@ def firstrun():
         ns = nodes()
         nn = find(ns, any='Not now')
         if nn: log('sheet', texts(ns)); shot('not-now'); tapat(nn[-1]); time.sleep(1.5); continue
-        if not find(ns, any='Continue') and find(ns, any='Meds'): return
+        if not find(ns, any='Continue') and find(ns, any='Meds( \\d+)?'): return
         time.sleep(1)
     fail('first run did not end')
 
@@ -333,12 +336,17 @@ def addmed(name, dose, hm, end=None, stock=None):
         if there(3, id='add-time-btn'): break
     r = find(any="Dose time.*")
     if not r:  # the picker field: left of "Remove time"
-        rm = wait(5, any='Remove time')[0]; sh(f"input tap 300 {(rm['b'][1] + rm['b'][3]) // 2}"); time.sleep(1)
+        rm = find(any='Remove time')
+        if rm: y = (rm[0]['b'][1] + rm[0]['b'][3]) // 2
+        else:  # WebView 124 leaves the row out of its accessibility tree; it is on screen right under Daily
+            nudge(); rm = find(any='Remove time'); log('time row after a nudge', bool(rm)); y = wait(5, any='Daily')[0]['b'][3] + 105
+        sh(f'input tap 400 {y}'); time.sleep(1)
     else: tapat(r[-1]); time.sleep(1)
     picktime(hm)
     if end: tap(id='med-end-date-btn'); pickdate(end)
     if stock:
         tap(id='med-track-inventory') if find(id='med-track-inventory') else tap(any='Track stock.*')
+        if not there(3, id='med-inventory-count'): nudge(); log('stock row after a nudge', bool(find(id='med-inventory-count')))
         fill(stock, id='med-inventory-count')
     shot(f'med-{name}'); log('form', texts())
     tap(id='med-modal-save-btn', scroll=False, after=2.5)
@@ -409,7 +417,7 @@ def backup(tag, locked=False):
     open(f'{OUT}/{ROW[0]}-{tag}.json.gz', 'wb').write(raw)
     v = json.loads(gzip.decompress(raw)); shot('backup-' + tag)
     for _ in range(4):
-        if there(1, any='Meds') and there(1, any='Today'): break
+        if there(1, any='Meds( \\d+)?', c='Button') and there(1, any='Today( \\d+)?', c='Button'): break
         sh('input keyevent KEYCODE_BACK'); time.sleep(1.2)
     log(tag, new[0], len(raw), 'counts', json.dumps(counts(v)))
     return v, s, new[0]
