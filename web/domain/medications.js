@@ -356,7 +356,7 @@ export function createMedicationsDomain({
   async function create(body) {
     const input = sentFields(body);
     const schedule = scheduleToStore(input.schedule);
-    const name =(input && input.name ? String(input.name) : '').trim();
+    const name = (input && input.name ? String(input.name) : '').trim();
     const dosage = input && input.dosage ? String(input.dosage) : '';
     const tzShiftPolicy = normalizeTzPolicy(input && input.tz_shift_policy);
 
