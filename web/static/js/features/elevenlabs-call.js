@@ -198,12 +198,13 @@
         const bytes = (s) => encodeURIComponent(s).replace(/%[0-9A-F]{2}/g, '_').length; // no TextEncoder in jsdom windows; // UTF-8 bytes: Cyrillic is 2 B/char
         const HINT ='ask with a smaller window (days/limit) or a query';
         // med-m3j5: in every list the rows furthest from now go first. Older rows are there, so "none before that" would be false. health.overview takes no window.
-        const OLDEST_HINT = 'the oldest rows of these lists were left out, but they exist: never say there were none before oldest_kept, '
+        const OLDEST_HINT = 'the oldest rows of the lists with an oldest_kept were left out, but they exist: never say there were none before oldest_kept, '
             + 'say from when on you can see them. Where the operation takes a smaller window (days/limit) or a query, ask with that';
         // A list that reaches ahead (planned doses) can lose rows at both ends.
         const LATEST_HINT = 'the rows furthest from now were left out of these lists, but they exist: never say there was nothing before a list\'s oldest_kept '
             + 'or that nothing is planned after its latest_kept, and at that very time there may be more rows. If a list has only one of the two, nothing is missing at its other end. For the rest ask for a '
             + 'shorter time (from/to, days, limit) where the operation takes one';
+        const NO_TIME_HINT = '. A list here with neither oldest_kept nor latest_kept has more rows too, but not necessarily older ones';
         // The rows' own time or day: the first field by which the whole list is in order; the row's own fields before those one
         // level down or in the first row of an inner list (a day's food). `near` has the rows' places, the one nearest to now first; the nearest n are
         // always one piece of the list, which begins at `from[n]`.
@@ -211,6 +212,9 @@
             const inner = (v) => (Array.isArray(v) ? v[0] : v);
             const flat = rows.map((r) => (r && typeof r === 'object'
                 ? Object.assign({}, r, ...Object.values(r).map(inner).filter((v) => v && typeof v === 'object'), r) : {}));
+            // A thing with a name and the day it was added (tracker, food product, medicine) is no event: such a list is no time line.
+            const own = rows[0] || {};
+            if (own.name !== undefined && (own.createdAt || own.created_at)) return null;
             for (const key of Object.keys(flat[0] || {})) {
                 const of = (i) => String(flat[i][key]);
                 const at = flat.map((_, i) => (/^\d{4}-\d\d-\d\d/.test(of(i)) ? Date.parse(of(i)) : NaN));
@@ -226,7 +230,7 @@
                     near.push(dropFirst ? first : last);
                     if (dropFirst) first += 1;
                 }
-                return { oldestFirst, of, near: near.reverse(), from };
+                return { oldestFirst, of, at, near: near.reverse(), from };
             }
             return null;
         };
@@ -264,15 +268,19 @@
                     cut.set(rows, rows.slice(from, from + keep));
                     const mark = { list: path[path.length - 1], omitted: rows.length - keep };
                     if (time && keep) {
+                        // Only if a row of another time is gone at that end: rows of the same time are neither older nor later.
                         const last = from + keep - 1;
-                        const [older, later] = time.oldestFirst ? [from > 0, last < rows.length - 1] : [last < rows.length - 1, from > 0];
-                        if (older) mark.oldest_kept = time.of(time.oldestFirst ? from : last);
-                        if (later) mark.latest_kept = time.of(time.oldestFirst ? last : from);
+                        const end = rows.length - 1;
+                        const [oldest, first, latest, final] = time.oldestFirst ? [0, from, last, end] : [end, last, from, 0];
+                        if (time.at[oldest] < time.at[first]) mark.oldest_kept = time.of(first);
+                        if (time.at[final] > time.at[latest]) mark.latest_kept = time.of(latest);
                     }
                     marks.push(mark);
                 });
+                const timed = marks.filter((m) => m.oldest_kept || m.latest_kept);
                 const marker = { truncated: true, omitted: marks.reduce((sum, m) => sum + m.omitted, 0), lists: marks,
-                    hint: marks.some((m) => m.latest_kept) ? LATEST_HINT : marks.some((m) => m.oldest_kept) ? OLDEST_HINT : HINT };
+                    hint: !timed.length ? HINT : (timed.some((m) => m.latest_kept) ? LATEST_HINT : OLDEST_HINT)
+                        + (timed.length < marks.length ? NO_TIME_HINT : '') };
                 const copy = (v, depth) => {
                     if (cut.has(v)) return cut.get(v);
                     if (!v || typeof v !== 'object' || Array.isArray(v) || depth === 3) return v;
@@ -281,30 +289,44 @@
                 const kept = copy(value, 0);
                 return JSON.stringify(Array.isArray(kept) ? [...kept, marker] : { ...kept, ...marker });
             };
-            // Which lists give way, and down to how many rows; the longest one first. A list that repeats another, with
-            // several rows a day, goes first, down to one row: the other list has the same ones. The rows of the two days
-            // nearest to now of every other list go last, and a list is emptied only when one row of each is too much: the one
-            // with the longest row, and the others share the room again.
+            // Every list begins with the rows it keeps in any case: the two days nearest to now, or one row if that is too much.
+            // A list that repeats another, with several rows a day, begins with one: the other list has the same ones. If even
+            // one row each is too much, the list with the longest row is emptied. Then the lists grow together, the repeating
+            // ones last; one whose next row doesn't fit stops, and the others go on.
             // ponytail: a list's note in `lists` is about 100 bytes, so the search may stop a few rows early; never over the limit.
-            const stages = [
-                [(l) => l.repeats && !l.daily, () => 1],
-                [() => true, (l) => Math.max(1, l.twoDays)],
-                [() => true, () => 1],
+            const bulky = (l) => l.repeats && !l.daily;
+            const floors = [
+                (l) => (bulky(l) ? 1 : Math.max(1, l.twoDays)),
+                () => 1,
             ];
+            const fits = (keeps) => bytes(build(keeps)) <= MAX_RESULT;
+            const grow = (keeps, open) => {
+                while (open.length) {
+                    const upTo = (n) => keeps.map((k, i) => (open.includes(i) ? Math.max(k, Math.min(n, lists[i].rows.length)) : k));
+                    let lo = 0, hi = Math.max(...open.map((i) => lists[i].rows.length));
+                    while (lo < hi) {
+                        const mid = (lo + hi + 1) >> 1;
+                        if (fits(upTo(mid))) lo = mid; else hi = mid - 1;
+                    }
+                    keeps = upTo(lo);
+                    open = open.filter((i) => {
+                        const more = keeps.map((k, j) => (i === j ? k + 1 : k));
+                        if (keeps[i] === lists[i].rows.length || !fits(more)) return false;
+                        keeps = more;
+                        return true;
+                    });
+                }
+                return keeps;
+            };
             const lastRow = ({ rows, time }) => JSON.stringify(rows[time ? time.near[0] : 0]).length;
             const byRow = [...lists].sort((a, b) => lastRow(b) - lastRow(a));
             for (let emptied = 0; lists.length && emptied <= lists.length; emptied += 1) {
-                let keeps = lists.map((l) => (byRow.indexOf(l) < emptied ? 0 : l.rows.length));
-                for (const [gives, least] of stages) {
-                    const capped = (n) => lists.map((l, i) => (gives(l) ? Math.min(keeps[i], Math.max(n, least(l))) : keeps[i]));
-                    let lo = 0, hi = Math.max(...keeps);
-                    while (lo < hi) {
-                        const mid = (lo + hi + 1) >> 1;
-                        if (bytes(build(capped(mid))) <= MAX_RESULT) lo = mid; else hi = mid - 1;
-                    }
-                    keeps = capped(lo);
-                    const trimmed = build(keeps);
-                    if (bytes(trimmed) <= MAX_RESULT) return trimmed;
+                const out = byRow.slice(0, emptied);
+                for (const floor of floors) {
+                    const keeps = lists.map((l) => (out.includes(l) ? 0 : floor(l)));
+                    if (!fits(keeps)) continue;
+                    const open = [...lists.keys()].filter((i) => !out.includes(lists[i]));
+                    return build(grow(grow(keeps, open.filter((i) => !bulky(lists[i]))), open.filter((i) => bulky(lists[i]))));
                 }
             }
             // No list to trim, or not enough: cut the serialized string, keep the marker parseable.

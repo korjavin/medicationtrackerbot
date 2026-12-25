@@ -1515,23 +1515,51 @@ describe('features/elevenlabs-call.js — cloud dynamic MCP client-tools', () =>
         expect(said.lists).toEqual([{ list: 'result', omitted: 14 - said.result.length, oldest_kept: said.result[0].logs[0].eaten_at }]);
     });
 
-    it('trackers go by the day they were added, not by their last entry', async () => {
+    it('trackers are no time line: the list keeps its start, and nothing is said about older ones', async () => {
         const at = (d) => new Date(Date.parse('2026-12-01T08:00:00Z') + d * 864e5).toISOString();
-        // The later one was added, the longer ago it was last used.
-        const rows = Array.from({ length: 100 }, (_, i) => ({ id: i, createdAt: at(i / 10), note: 'n'.repeat(150), earlierLogs: [{ at: at(23 - i / 10) }] }));
-        const said = await voiceAnswer(async () => ({ status: 'ok', result: rows, counted_at: '2026-12-25T10:00:00Z (Friday)' }));
-        expect(said.result).toEqual(rows.slice(-said.result.length));
-        expect(said.lists).toEqual([{ list: 'result', omitted: 100 - said.result.length, oldest_kept: said.result[0].createdAt }]);
+        const trackers = Array.from({ length: 20 }, (_, i) => ['tracker', { recordId: `tracker-${i}`, name: `Tracker ${i}`, kind: 'count', unit: 'ml', step: 100, target: { op: 'gte', value: 2000 }, reminder: null, archived: false, createdAt: at(i / 10) }]);
+        const logs = trackers.flatMap(([, t]) => Array.from({ length: 25 }, (_, k) => ['trackerlog', { recordId: `${t.recordId}-log-${k}`, trackerId: t.recordId, at: at(23 - k / 2), amount: 100 }]));
+        const { full, said } = await vaultAnswer('2026-12-25T10:00:00Z', [...trackers, ...logs], 'trackers.list');
+        expect(said.result.length).toBeGreaterThan(5);
+        expect(said.result).toEqual(full.result.slice(0, said.result.length));
+        expect(said.lists).toEqual([{ list: 'result', omitted: 20 - said.result.length }]);
+        expect(said.hint).toMatch(/smaller window/);
     });
 
-    it('a huge diary note leaves the blood pressure readings of the brief alone', async () => {
+    it.each([0, 1, 4, 7])('a huge diary note, with %i newer ones, leaves the blood pressure readings of the brief alone', async (newer) => {
         const at = (h) => new Date(Date.parse('2026-12-25T08:00:00Z') - h * 36e5).toISOString();
         const rows = Array.from({ length: 40 }, (_, k) => ['bp', { recordId: `bp_${k}`, measured_at: at(k * 12), systolic: 120, diastolic: 80 }]);
-        rows.push(['note', { recordId: String(Date.parse(at(23))), content: 'long '.repeat(4000), tag: null, created_at: at(23) }]);
+        for (let i = 0; i < 8; i++) rows.push(['note', { recordId: String(Date.parse(at(i * 20 + 1))), content: i === newer ? 'long '.repeat(4000) : 'dizzy', tag: null, created_at: at(i * 20 + 1) }]);
         const { full, said } = await vaultAnswer('2026-12-25T12:00:00+01:00', rows, 'health.brief', { days: 30, sections: 'bp,notes' });
         expect(full.result.bp.readings).toHaveLength(40);
         expect(said.result.bp).toEqual(full.result.bp);
-        expect(said.lists).toEqual([{ list: 'notes', omitted: 1 }]);
+        expect(said.result.notes).toEqual(full.result.notes.slice(0, newer));
+    });
+
+    it('food products are no time line either, even when the most used ones were also added first', async () => {
+        const at = (d) => new Date(Date.parse('2026-08-01T08:00:00Z') + d * 864e5).toISOString();
+        const rows = Array.from({ length: 80 }, (_, i) => ['foodproduct', { recordId: `foodproduct_${i}`, name: `Product number ${i}`, usage_count: 100 - i, created_at: at(i), last_used_at: at(i), carbs_100g: 10, protein_100g: 5, fat_100g: 3, energy_kcal_100g: 87 }]);
+        const { full, said } = await vaultAnswer('2026-12-25T10:00:00Z', rows, 'food.products.list');
+        expect(full.result.products).toHaveLength(80);
+        expect(said.result.products.length).toBeGreaterThan(30);
+        expect(said.result.products).toEqual(full.result.products.slice(0, said.result.products.length));
+        expect(said.lists).toEqual([{ list: 'products', omitted: 80 - said.result.products.length }]);
+    });
+
+    it('a list with no oldest_kept next to one that has it: the hint tells them apart', async () => {
+        const row = (i) => ({ measured_at: new Date(Date.parse('2026-12-25T08:00:00Z') - i * 36e5).toISOString(), systolic: 120, note: 'after a walk' });
+        const said = await voiceAnswer(async () => ({ status: 200, result: { readings: Array.from({ length: 200 }, (_, i) => row(i)), notes: [{ text: 'long '.repeat(4000) }] } }));
+        expect(said.lists.find((l) => l.list === 'notes')).toEqual({ list: 'notes', omitted: 1 });
+        expect(said.lists.find((l) => l.list === 'readings').oldest_kept).toBe(said.result.readings.at(-1).measured_at);
+        expect(said.hint).toMatch(/oldest rows of the lists with an oldest_kept.*with neither oldest_kept nor latest_kept has more rows too, but not necessarily older/);
+    });
+
+    it('left out rows of the very time of the last one kept are not called older', async () => {
+        const same = Array.from({ length: 300 }, (_, i) => ({ measured_at: '2026-12-24T08:00:00Z', systolic: 120, id: i }));
+        const said = await voiceAnswer(async () => ({ status: 200, result: { readings: [{ measured_at: '2026-12-25T08:00:00Z', systolic: 130, id: 'new' }, ...same] } }));
+        expect(said.result.readings[0].id).toBe('new');
+        expect(said.lists).toEqual([{ list: 'readings', omitted: 301 - said.result.readings.length }]);
+        expect(said.hint).not.toMatch(/oldest/);
     });
 
     it('registers no clientTools without a dispatcher', async () => {
