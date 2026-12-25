@@ -373,10 +373,10 @@ export const PRIVACY_MANIFEST = [
     evidence: [
       'web/cloud/js/tg-agent.js:121',
       'web/cloud/js/tg-agent.js:174',
-      'web/cloud/js/tg-agent.js:207',
+      'web/cloud/js/tg-agent.js:205',
       'web/cloud/js/inbox-apply.js:106',
       'web/cloud/js/inbox-apply.js:125',
-      'web/cloud/js/inbox-apply.js:1150',
+      'web/cloud/js/inbox-apply.js:1186',
       'web/cloud/js/aiclient.js:1001',
       'web/cloud/js/health-import.js:27',
     ],

@@ -597,13 +597,30 @@ const TG_SAVED_LINE = '✅ Updated in the app.';
 const TG_ONCE = ' One dose came up twice and was recorded once. If you meant another dose, log it in the app.';
 // Every dose the run acted on was already recorded as asked (bd med-w6gx.60).
 const TG_ALREADY_TEXT = 'Already recorded. Nothing was changed. If you meant another dose, log it in the app.';
-const TG_NOTED_TEXT = 'Noted. No health record was changed.';
+const TG_NO_RECORD_LINE = 'No health record was changed.';
+const TG_NOTED_TEXT = `Noted. ${TG_NO_RECORD_LINE}`;
+// Under detailed below every answer of a run that stored nothing for sure, also
+// below a question's: the model may have claimed a save (bd med-wedn; Iris's words).
+const TG_NOTHING_LINE = 'ℹ️ Your message didn\'t change anything in the app.';
 const TG_NOT_SAVED_TEXT = 'Not saved. Try again, or log it in the app.';
 const TG_PARTLY_SAVED_TEXT = 'Not everything was saved. Check the app before you send it again.';
 const TG_UNSURE_TEXT = 'This may not have been saved. Check the app before you send it again.';
 const TG_CONSENT_TEXT = 'Not saved yet. Tap Allow, then send your message again.';
 // Never "try again": the dose may be there already and the run only read it.
 const TG_NOTHING_SAVED_TEXT = 'Nothing new was saved. It may already be recorded: check the app before you log or take anything again. If you asked a question, open the app: answers aren\'t shown here while notifications are private.';
+
+// The model's answer without the app's own lines: only the app may say them (bd
+// med-wedn). Also with other spaces, bold, or without the emoji; then only as a
+// sentence of its own, or "can be updated in the app" would lose its end.
+const APP_LINES = [TG_ALREADY_TEXT, TG_ONCE, TG_SAVED_LINE, TG_NOTHING_LINE, TG_NO_RECORD_LINE].map((line) => {
+  const gap = '[\\s\\u200B*_]';
+  const words = line.replace(/[✅ℹ\uFE0F]/gu, '').trim().replace(/\.$/, '').split(' ')
+    .map((w) => w.replace(/[.]/g, '\\.').replace("'", "['’]")).join(`${gap}+`);
+  const end = '[.!*_]*';
+  return new RegExp(`[✅ℹ]\\uFE0F?${gap}*${words}(?![\\p{L}\\p{N}])${end}|(^|[\\n.!?…:;)\\]"*_>-])${gap}*${words}(?:[.!]${end}|[*_]*(?=\\s*(?:\\n|$)))`, 'giu');
+});
+const withoutAppLines = (text) => APP_LINES.reduce((t, re) => t.replace(re, (_m, before) => before || ''), text)
+  .replace(/\n{3,}/g, '\n\n').trim();
 
 const OP_RISK = new Map(CATALOG.map((op) => [op.id, op.risk]));
 // The last words only read operations end in (list, read, stats…): a guessed
@@ -726,21 +743,13 @@ async function repeatedDoses(run, records) {
     const calls = refused.filter((c) => refusedMeds(c).includes(medId));
     const { round } = calls[0];
     const { planned, extra } = takenAfter(run.calls, medId, round);
-    const wanted = Math.max(extra ? 0 : calls.filter((c) => c.refused).length, refusedDoses(run.calls, medId, round));
+    const wanted = Math.max(extra ? 0 : calls.filter((c) => c.refused).length, refusedDoses(run.calls, medId).length);
     missing += Math.max(0, wanted - extra - [...planned].filter((id) => run.savedDoses.has(id)).length);
   }
   if (!repeats.length && !missing) return '';
   return repeats.length + missing === 1 && repeats.every((t) => t.n === 2 && isMarked(t.row)) ? 'once' : 'more';
 }
 
-// unsavedCalls returns the write calls that failed or saved nothing for sure
-// and were not made good. Only the same operation with the same arguments,
-// saved in a later round, makes a call good; any difference could be another
-// request. Identical calls of one round need as many saves. A repeat, in a later
-// round, of a call that had saved is fine when it found nothing left to store
-// (the same workout status twice); one that failed may be a second entry, lost.
-// One difference is allowed: a time refused as still ahead ("today 23:00" sent
-// at 00:30) is made good by the same clock time on another day, one save each.
 const inPlace = (c) => c.outcome === 'saved' || c.outcome === 'already';
 
 // takenAfter: the doses of a medicine that calls after `round` took, new or
@@ -758,84 +767,105 @@ function takenAfter(calls, medId, round) {
 // The medicines a refused call (refuseUnclearDose) was about.
 const refusedMeds = (c) => (c.early ? c.early.map((d) => d.medId) : [c.medId]);
 
-// refusedDoses: how many doses of a medicine the calls refused from `from` on
-// meant. The same time (and planned dose) refused again in a later round is one
-// dose; twice in one round it is two. An early take refused in another round than
-// a log_past, for the same minute (none given: when the message was sent), is that
-// dose again, now by its planned time: one log for one planned dose.
-function refusedDoses(calls, medId, from) {
-  const refused = calls.filter((c) => (c.refused || c.early) && c.round >= from && refusedMeds(c).includes(medId));
+// refusedDoses: the doses of a medicine that the refused calls meant, each with the
+// last call that was refused for it. The same time (and planned dose) refused again
+// in a later round is one dose; twice in one round it is two. An early take refused
+// in another round than a log_past, for the same minute (none given: when the
+// message was sent), is that dose again, now by its planned time: one log for one
+// planned dose.
+function refusedDoses(calls, medId) {
+  const refused = calls.filter((c) => (c.refused || c.early) && refusedMeds(c).includes(medId));
   const logs = refused.filter((c) => c.refused);
   const inRound = new Map();
   const minute = (c) => Math.floor((c.takenAt ? Date.parse(c.takenAt) : c.sentMs) / 60_000);
   // `apart`: refused next to a log in one round, so no log is the same dose, also
-  // when it is refused again on its own. Stored as NaN, which Math.max keeps.
-  const add = (doses, round, slot, min, apart = false) => {
-    const name = `${slot} ${min}`;
-    const n = (inRound.get(`${round} ${name}`) || 0) + 1;
-    inRound.set(`${round} ${name}`, n);
-    doses.set(`${name} ${n}`, Math.max(apart ? NaN : min, doses.get(`${name} ${n}`) ?? min));
+  // when it is refused again on its own.
+  const add = (doses, call, slot, apart = false) => {
+    const name = `${slot} ${minute(call)}`;
+    const n = (inRound.get(`${call.round} ${name}`) || 0) + 1;
+    inRound.set(`${call.round} ${name}`, n);
+    const before = doses.get(`${name} ${n}`);
+    doses.set(`${name} ${n}`, { medId, call, min: minute(call), apart: apart || !!(before && before.apart) });
   };
   const logged = new Map();
-  for (const l of logs) add(logged, l.round, '', minute(l));
+  for (const l of logs) add(logged, l, '');
   const planned = new Map();
   for (const c of refused.filter((r) => r.early)) {
     const apart = logs.some((l) => l.round === c.round);
-    for (const d of c.early) if (d.medId === medId) add(planned, c.round, d.slot, minute(c), apart);
+    for (const d of c.early) if (d.medId === medId) add(planned, c, d.slot, apart);
   }
   const free = [...logged.values()];
-  const others = [...planned.values()].filter((min) => {
-    const i = free.indexOf(min); // never finds NaN
-    if (i >= 0) free.splice(i, 1);
-    return i < 0;
-  });
-  return logged.size + others.length;
-}
-
-// takenInstead: a refused call is made good by other calls: later rounds took,
-// for each of its medicines, as many doses (planned ones, or extra ones with
-// `extra`) as were refused from this round on.
-// Counted, not matched by time: "took my morning pill", sent in the evening, is
-// refused with the evening's time and then names the morning's dose. Which dose
-// was meant is the model's choice, as in every doses.act.
-// Never for a refused intake.update: it may also have held a skip, or a time per
-// dose, and nothing here knows whether those were stored later.
-function takenInstead(calls, c) {
-  return c.op !== 'medications.intake.update' && refusedMeds(c).every((medId) => {
-    const { planned, extra } = takenAfter(calls, medId, c.round);
-    return planned.size + extra >= refusedDoses(calls, medId, c.round);
-  });
-}
-
-// savedOnAnotherDay: a call refused for a time still ahead, and every failed call
-// that differs from it only in that time, has a save of its own in a later round:
-// one with the same clock time, or one with "now", which the refusal asks for.
-function savedOnAnotherDay(calls, c) {
-  const now = argsButDay(c, c, true);
-  const alike = calls.filter((o) => o.op === c.op && argsButDay(o, c, true) === now);
-  return alike.every((o) => {
-    if (inPlace(o)) return true;
-    const missing = { [now]: 0 }; // per clock time: failed calls less later saves
-    for (const x of alike.filter((y) => y.round >= o.round)) {
-      const key = argsButDay(x, c);
-      const saved = x.outcome === 'saved' && x.round > o.round;
-      missing[key] = (missing[key] || 0) + (saved ? -1 : Number(!inPlace(x)));
+  const doses = [...free];
+  for (const dose of planned.values()) {
+    const i = dose.apart ? -1 : free.findIndex((l) => l.min === dose.min);
+    if (i < 0) doses.push(dose);
+    else {
+      const [log] = free.splice(i, 1);
+      if (dose.call.round > log.call.round) log.call = dose.call;
     }
-    const { [now]: nows, ...others } = missing;
-    return Object.values(others).reduce((n, m) => n + Math.max(0, m), nows) <= 0;
-  });
+  }
+  return doses;
 }
 
+// madeGoodBy: can call `o` be the correction of what was not saved, `need`? Always
+// from a later round. For a dose the domain refused (refuseUnclearDose, `medId`):
+// any dose of that medicine, a planned one (`row`) or an extra one. Not matched by
+// time: "took my morning pill", sent in the evening, is refused with the evening's
+// time and then names the morning's dose. Which dose was meant is the model's
+// choice, as in every doses.act. For any other call: the same operation with the
+// same arguments; any difference could be another request, except that a time
+// refused as still ahead ("today 23:00" sent at 00:30) may have become the same
+// clock time on another day, or "now", which the refusal asks for.
+function madeGoodBy({ call: c, medId }, o, row) {
+  if (o.round <= c.round) return false;
+  if (medId) return row ? row.status === 'TAKEN' && String(row.medication_id) === medId : !!o.extraTaken && o.medId === medId;
+  if (o.outcome !== 'saved' || o.op !== c.op) return false;
+  return o.args === c.args || (!!c.ahead && [argsButDay(c, c), argsButDay(c, c, true)].includes(argsButDay(o, c)));
+}
+
+// unsavedCalls returns the write calls that failed or saved nothing for sure and
+// were not made good. One rule (bd med-6t8a): each needs a save of its own, and each
+// save counts once; a call that took several doses is one save for each of them.
 function unsavedCalls(calls) {
-  return calls.filter((c) => {
-    if (inPlace(c)) return false;
-    if (c.refused || c.early) return !takenInstead(calls, c);
-    if (c.ahead) return !savedOnAnotherDay(calls, c);
+  const needs = calls.filter((c) => {
+    if (inPlace(c) || c.refused || c.early) return false;
     const same = calls.filter((o) => o.op === c.op && o.args === c.args);
+    // A repeat of a call that had saved found nothing left to store (the same
+    // workout status twice). One that failed may be a second entry, lost.
     if (c.idle && same.some((o) => o.outcome === 'saved' && o.round < c.round)) return false;
-    return same.filter((o) => o.outcome === 'saved' && o.round > c.round).length
-      < same.filter((o) => !inPlace(o) && o.round === c.round).length;
+    // Sent again as it was in a later round and failed again: one request.
+    const nth = (o) => same.filter((x) => x.round === o.round && !inPlace(x)).indexOf(o);
+    return c.ahead || !same.some((o) => o.round > c.round && !inPlace(o) && !o.input.dry_run && nth(o) === nth(c));
+  }).map((call) => ({ call }));
+  const refused = calls.filter((c) => c.refused || c.early);
+  for (const medId of new Set(refused.flatMap(refusedMeds))) needs.push(...refusedDoses(calls, medId));
+
+  // A save: one row for all the calls that took it, else one call.
+  const saves = [];
+  const byRow = new Map();
+  for (const call of calls.filter(inPlace)) {
+    const rows = call.takes ? [...new Set(call.doses.map((d) => d.row).filter(Boolean))] : [];
+    if (!rows.length) saves.push({ calls: [call] });
+    rows.forEach((row, i) => {
+      if (!byRow.has(row)) { byRow.set(row, { row, calls: [], named: [] }); saves.push(byRow.get(row)); }
+      byRow.get(row).calls.push(call);
+      if (i === 0) byRow.get(row).named.push(call); // for the same call again, all its doses are one save
+    });
+  }
+  const fits = (need, save) => (need.medId || !save.row ? save.calls : save.named).some((o) => madeGoodBy(need, o, save.row));
+  // Each need gets a save; one that is taken moves on when its need fits another.
+  const usedFor = new Map();
+  const place = (need, seen = new Set()) => saves.some((save) => {
+    if (seen.has(save) || !fits(need, save)) return false;
+    seen.add(save);
+    if (usedFor.has(save) && !place(usedFor.get(save), seen)) return false;
+    usedFor.set(save, need);
+    return true;
   });
+  const open = needs.filter((need) => !place(need)).map((need) => need.call);
+  // A refused intake.update is never made good: it may also have held a skip, or a
+  // time per dose, and nothing here knows whether those were stored later.
+  return [...open, ...refused.filter((c) => c.op === 'medications.intake.update')];
 }
 
 // mayBeSaved: could something from the message be in the app, so that sending
@@ -847,7 +877,9 @@ const mayBeSaved = (run) => !!run.wroteFlag || run.calls.some((c) => c.inApp);
 // not act on). `fixed`: that text replaces the model's own answer as well — a
 // call failed, or something may be in the app already, where the model's "try
 // again" would log it twice. A meal dry run keeps the model's answer: that is
-// how "how many calories in 2 eggs?" is answered.
+// how "how many calories in 2 eggs?" is answered. `nothing`: certainly nothing was
+// stored, so the app may say so below that answer (bd med-wedn). A run that used up
+// its rounds never got to its own answer: what it says then is not passed on.
 function savedVerdict(run, verbosity, repeated) {
   const open = unsavedCalls(run.calls);
   // A dose was refused, and one that was there already stood in for it: the
@@ -872,8 +904,11 @@ function savedVerdict(run, verbosity, repeated) {
   if (!run.wroteFlag && !open.length && !run.exhausted && run.calls.some((c) => c.outcome === 'already')) {
     return { fixed: refused, text: TG_ALREADY_TEXT };
   }
-  const unsure = mayBeSaved(run);
-  return { fixed: unsure, text: unsure || open.some((c) => OP_RISK.has(c.op)) ? TG_UNSURE_TEXT : '' };
+  const written = mayBeSaved(run);
+  const known = open.filter((c) => OP_RISK.has(c.op));
+  if (written || known.some((c) => !c.input.dry_run)) return { fixed: written || run.exhausted, text: TG_UNSURE_TEXT };
+  if (run.exhausted) return { fixed: true, text: verbosity === 'generic' ? TG_NOTHING_SAVED_TEXT : TG_NOT_SAVED_TEXT };
+  return { fixed: false, nothing: true, text: known.length ? TG_UNSURE_TEXT : '' };
 }
 
 // plannedDoseTaken: was a planned dose taken in another way (a button, the app)
@@ -944,7 +979,7 @@ async function earlyQuestion(run, { records, verbosity, nowMs, timeZone }) {
   if (run.exhausted || calls.some((c) => c.due) || !calls.every((c) => told(c) || cameBack(c))) return '';
   const doses = new Map(calls.filter((c) => c.early).flatMap((c) => c.early
     .map((d) => [d.slot, { medId: d.medId, plannedMs: d.plannedMs, takenMs: Date.parse(c.takenAt) || run.sentMs }])));
-  const once = (medId) => refusedDoses(calls, medId, 0) === [...doses.values()].filter((d) => d.medId === medId).length;
+  const once = (medId) => refusedDoses(calls, medId).length === [...doses.values()].filter((d) => d.medId === medId).length;
   if (!calls.filter(told).flatMap(refusedMeds).every(once)) return '';
   return namedText([...doses.values()], (d) => earlyDoseQuestion(d, { nowMs, timeZone }), { records, verbosity });
 }
@@ -1282,6 +1317,7 @@ export async function applyTGText(event, eventId, { agent, records, verbosity = 
   const marker = (await records.list(TG_AGENT_MARKER_TYPE)).find((r) => !r.deleted && r.recordId === markerId);
 
   let attempts = 0;
+  let remember = null; // set once the assistant has answered
   // Every terminal answer goes through here so the marker remembers it. Same
   // ...rest passthrough as `reply` — the trial-consent path carries a scope.
   // A run that saved nothing closes the claim first, like a save does: from here
@@ -1316,6 +1352,8 @@ export async function applyTGText(event, eventId, { agent, records, verbosity = 
       replyScope: (rest[0] && rest[0].trialConsentScope) || '',
       ...(attempts ? { attempts } : {}),
     });
+    // After the marker: a page that dies here loses a memory, not its answer.
+    if (remember) await remember(text).catch((e) => console.warn('[inbox] could not store the conversation', e));
     await reply(text, ...rest);
   };
 
@@ -1414,6 +1452,13 @@ export async function applyTGText(event, eventId, { agent, records, verbosity = 
   }
 
   const verdict = savedVerdict(run, verbosity, await repeatedDoses(run, records));
+  const own = verdict.fixed ? '' : withoutAppLines(answer || '');
+  const nothing = verdict.nothing ? (run.preference && TG_NO_RECORD_LINE) || TG_NOTHING_LINE : '';
+  // What the next message's model reads: its own words also under generic, where
+  // the sent text says too little to understand "the evening one". The app's text
+  // instead where that overruled them, and its line below them when nothing was
+  // stored, or a made-up "logged" would be the truth an hour long (bd med-wedn).
+  remember = async (sent) => agent.remember?.(event.text, own ? own + (nothing && `\n\n${nothing}`) : sent, run.sentMs);
   const question = verdict.text === TG_NOT_SAVED_TEXT && await earlyQuestion(run, { records, verbosity, nowMs: now(), timeZone });
   if (question) {
     await finalReply(question);
@@ -1435,21 +1480,20 @@ export async function applyTGText(event, eventId, { agent, records, verbosity = 
     return;
   }
 
-  const text = verdict.fixed ? '' : (answer || '').trim();
-  // The app, not the model, says that it was saved or already there: the answer
-  // is cut first, the line never.
+  // The app, not the model, says whether something was stored: the answer is cut
+  // first, the line never. An empty answer to nothing stored is "Not saved".
   const line = (early && early + once) || {
     [TG_DONE_TEXT]: TG_SAVED_LINE,
     [TG_DONE_TEXT + TG_ONCE]: TG_SAVED_LINE + TG_ONCE,
     [TG_ALREADY_TEXT]: TG_ALREADY_TEXT,
-  }[verdict.text];
+  }[verdict.text] || ((answer || '').trim() || run.preference ? nothing : '') || (verdict.fixed || nothing ? '' : verdict.text);
   if (line) {
     const tail = `\n\n${line}`;
     const room = MAX_REPLY_RUNES - [...tail].length;
-    await finalReply(text && room > 0 ? truncateRunes(text, room) + tail : line);
+    await finalReply(own && room > 0 ? truncateRunes(own, room) + tail : line);
     return;
   }
-  await finalReply(text ? truncateRunes(text, MAX_REPLY_RUNES) : (verdict.text || TG_NOT_SAVED_TEXT));
+  await finalReply((verdict.fixed && verdict.text) || TG_NOT_SAVED_TEXT);
 }
 
 // confirmDueIntakes confirms every PENDING dose due today up to `atMs` — the
