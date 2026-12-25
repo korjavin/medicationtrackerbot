@@ -156,8 +156,8 @@ function _buildMedsLogButton(med) {
 }
 
 // Course dates as row copy: "since Sep 12", "until Oct 1", "Sep 12 – Oct 1";
-// '' when open on both ends. The editor stores a picked day as UTC midnight
-// and reads it back via split('T')[0], so format that date part as a
+// '' when open on both ends. The picked day is the text before the "T"
+// (medications.js stores it with an offset), so format that date part as a
 // wall-clock day, never the instant (med-aec1).
 function _formatMedDay(iso) {
     const parts = String(iso || '').split('T')[0].split('-').map(Number);
@@ -466,7 +466,7 @@ let _medsTimelineState = { rows: null, pending: null, ahead: MEDS_TIMELINE_AHEAD
 // earliest of every medication's start_date ?? created_at (archived included)
 // and the earliest stored intake (state.intakeFloor: undefined until read, so
 // nothing is hidden yet; pending rows count too). start_date is a picked
-// calendar date stored as UTC midnight, so its date is the UTC one;
+// calendar day, the text before its "T";
 // created_at is an instant, read on the tracked zone. Undated medications are
 // skipped (the intake floor covers their stored rows); null when nothing dates
 // the ledger.
@@ -474,8 +474,7 @@ function _tlFloor(meds, pending, tz, intakeFloor) {
     const dates = [];
     for (const m of meds) {
         if (!m) continue;
-        const start = Date.parse(m.start_date || '');
-        if (Number.isFinite(start)) { dates.push(new Date(start).toISOString().slice(0, 10)); continue; }
+        if (Number.isFinite(Date.parse(m.start_date || ''))) { dates.push(String(m.start_date).split('T')[0]); continue; }
         const made = Date.parse(m.created_at || '');
         if (Number.isFinite(made)) dates.push(_tlDatePart(made, tz));
     }
@@ -1771,15 +1770,24 @@ async function loadMeds() {
     }
 }
 
+// What Save sends for a date field (bd med-69lj): the picked day; the stored
+// value itself where the day was left alone, so an unchanged Save plans no
+// other dose. Except the 00:00Z older versions wrote, for a day not past yet:
+// that goes out as the day, and the course gets its whole last day.
+async function _medDateToSend(inputId) {
+    const { value, dataset: { stored = '' } } = document.getElementById(inputId);
+    if (!value || value !== stored.split('T')[0]) return value || null;
+    if (!/T00:00:00(\.000)?Z$/.test(stored)) return stored;
+    const settings = await apiCall('/api/settings').catch(() => null);
+    return value >= _tlDatePart(Date.now(), settings?.timezone || undefined) ? value : stored;
+}
+
 async function saveMedication() {
     const name = document.getElementById('med-name').value;
     const dosage = document.getElementById('med-dosage').value;
     const type = document.getElementById('schedule-type').value;
     const archived = document.getElementById('med-archived').checked;
     const supplement = document.getElementById('med-supplement').checked;
-
-    const startDateRaw = document.getElementById('med-start-date').value;
-    const endDateRaw = document.getElementById('med-end-date').value;
 
     // Inventory tracking
     const trackInventory = document.getElementById('med-track-inventory').checked;
@@ -1823,8 +1831,6 @@ async function saveMedication() {
         schedule: JSON.stringify(schedule),
         archived,
         supplement,
-        start_date: startDateRaw ? new Date(startDateRaw).toISOString() : null,
-        end_date: endDateRaw ? new Date(endDateRaw).toISOString() : null,
         inventory_count: inventoryCount,
         pack_size: trackInventory ? (parseInt(document.getElementById('med-pack-size').value, 10) || null) : null,
         tz_shift_policy: tzShiftPolicy
@@ -1834,14 +1840,19 @@ async function saveMedication() {
     const euPick = medEuPickFor(name.trim());
     if (euPick) payload.ema_substances = euPick;
 
+    // Everything the editor holds is read before the first wait: another
+    // medicine may be open in it by the time this save goes on.
+    const editingId = editingMedId;
+    const dates = Promise.all([_medDateToSend('med-start-date'), _medDateToSend('med-end-date')]);
+
     const btn = document.getElementById('med-modal-save-btn');
     await withSubmit(btn, async () => {
+        [payload.start_date, payload.end_date] = await dates;
         // Optimistic: project the new/edited medication into the cached
         // `medications` array so the Meds Schedule list repaints before the
         // POST resolves. Edit replaces the matching row; create appends a
         // synthetic row with a `local_*` id (reconciled by the post-commit
         // loadMeds() refetch which writes authoritative server data).
-        const editingId = editingMedId;
         const localId = `local_optimistic_${Date.now()}`;
         const projected = {
             id: editingId || localId,
@@ -1876,8 +1887,8 @@ async function saveMedication() {
             // a generic alert, but this catch needs e.status to detect a 409
             // name+dosage duplicate and show a friendlier message.
             const directCall = window.offlineAwareApiCall || window.apiCallDirect;
-            if (editingMedId) {
-                res = await directCall(`/api/medications/${editingMedId}`, 'POST', payload);
+            if (editingId) {
+                res = await directCall(`/api/medications/${editingId}`, 'POST', payload);
             } else {
                 res = await directCall('/api/medications', 'POST', payload);
             }
@@ -1901,7 +1912,7 @@ async function saveMedication() {
         await window.DataStore.invalidateTags(['medications', 'history', 'gamification']);
         await window.DataStore.invalidateKey('next_intake');
 
-        closeModal();
+        if (editingMedId === editingId) closeModal();
         loadMeds();
     });
 }

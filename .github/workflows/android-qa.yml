@@ -12,7 +12,7 @@ on:
       scenario:
         description: "Scenario (android/qa/scenarios/<name>.mjs), or all of them"
         type: choice
-        options: [all, firstrun, invite-link, native-screens, native-dark, native-lock, native-fontscale, back-exit, back-stack, claim-page, not-found, load-error, load-retry, external-link, authn-probe, smoke, reminders-offline, local-smoke, local-visual, local-spike, local-app, local-state, local-lost, local-lost-restore, local-lost-live, log-cut, bad-log, app-restart, local-backup, local-to-cloud, local-to-cloud-seamless, move-ops, push-wake, delete-account, health-connect, pull-refresh, eu-register, core-local, meds-focus, offline-account, degraded-boot, update-banner, update-resume, local-lock, lock-race, lock-store, lock-prompt, file-backup, file-backup-age, food-photo, notifications-no-ask, reminder-tags, reminder-buttons, measure-buttons, reminder-press-full, reminder-due-start, extra-dose-not-taken, reminder-restricted, switch-reminder, store-shots, workout-swipe, workout-hide, food-swipe, food-swipe-entries, meds-second-tap, sqlite-backup, today-widget, widget-take]
+        options: [all, firstrun, invite-link, native-screens, native-dark, native-lock, native-fontscale, back-exit, back-stack, claim-page, not-found, load-error, load-retry, external-link, authn-probe, smoke, reminders-offline, local-smoke, local-visual, local-spike, local-app, local-state, local-lost, local-lost-restore, local-lost-live, log-cut, bad-log, app-restart, local-backup, local-to-cloud, local-to-cloud-seamless, move-ops, push-wake, delete-account, health-connect, pull-refresh, eu-register, core-local, meds-focus, offline-account, degraded-boot, update-banner, update-resume, local-lock, lock-race, lock-store, lock-prompt, file-backup, file-backup-age, food-photo, notifications-no-ask, reminder-tags, reminder-buttons, measure-buttons, reminder-press-full, reminder-due-start, extra-dose-not-taken, reminder-restricted, switch-reminder, store-shots, workout-swipe, workout-hide, food-swipe, food-swipe-entries, meds-second-tap, sqlite-backup, today-widget, widget-take, test-app]
         default: all
       font_scale:
         description: "System font scale applied before each scenario"
@@ -104,6 +104,26 @@ jobs:
           echo "release $rel: qa-softauthn entries=$assets, dex mentions=$dex"
           { echo "### Release APK QA-hook check"; echo; echo "\`$(basename "$rel")\`: qa-softauthn files **$assets**, dex mentions of qaSoftAuthn/qa-softauthn/wgQAScene/wgQALock/wgQALateAnswer/wgQALateHandling/QaPinScreen/wgQAPinScreen/wgQAFailLoads/wgQALogCut/wgQALocalError **$dex** (both must be 0)"; echo; } >> "$GITHUB_STEP_SUMMARY"
           [ "$assets" = 0 ] && [ "$dex" = 0 ]
+
+      # bd med-3p2h.11: the test version that is installed next to the app (android-test-app.yml), as
+      # it ships: release build, no QA bundle, no service configured. The QA debug APK stays as built.
+      - name: Build the test version
+        if: inputs.scenario == 'test-app'
+        env:
+          WG_BUNDLE_OUT: android/app/src/main/assets/web
+          WG_BUNDLE_PREFIX: android-test
+          ANDROID_TEST_APP: '1'
+          CLOUD_BASE_DOMAIN: ''
+        run: |
+          ios/bundle-web.sh "${{ github.run_number }}"
+          sed -i "s/title: 'Med Tracker'/title: 'TEST Med Tracker'/" android/app/src/main/assets/web/cloud/js/reminders.js
+          for v in 1 2; do # the second one is installed over the first
+            (cd android && ANDROID_VERSION_CODE=$v gradle --no-daemon assembleRelease)
+            cp android/app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/test-app-$v.apk"
+            android/check-test-app.sh "$RUNNER_TEMP/test-app-$v.apk"
+          done
+          echo "QA_TEST_APK=$RUNNER_TEMP/test-app-1.apk" >> "$GITHUB_ENV"
+          echo "QA_TEST_APK_2=$RUNNER_TEMP/test-app-2.apk" >> "$GITHUB_ENV"
 
       # The local cloud the emulator reaches (bd med-nt9p.24, docs/android.md → Agent QA harness):
       # cmd/cloud on :8080 ← tlsfront on :443 (throwaway CA) ← emulator via 10.0.2.2.
