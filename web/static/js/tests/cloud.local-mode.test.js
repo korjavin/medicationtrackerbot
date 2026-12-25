@@ -1102,7 +1102,6 @@ describe('local-boot apiCallDirect ordering (med-o7zq.2)', () => {
         const run = new Function('window', '__imp', LOCAL_BOOT_SRC); // eslint-disable-line no-new-func
         const shim = () => Promise.resolve(null);
         shim.unifyLegacy = async () => {};
-        shim.repairHistory = async () => 0;
         const modules = {
             '/js/apishim.js': { installApiShim: (_ctx, options) => { captured = options.documentPolicy; registrationTimeout = options.registerEgressTimeoutMs; return shim; } },
             '/js/sync.js': { localRecordsPort: () => ({}) },

@@ -82,7 +82,7 @@ import { healthImportRecordId, healthNumericId } from './healthsource.js';
 import {
   FIRSTRUN_RECORD_TYPE, FIRSTRUN_RECORD_ID, normalizeDismissedTzList, readableZone, storedBodySettings, zoneInForce,
 } from './settings.js';
-import { historyRecordId, localDateParts, localWallToUtcMs, sortByEffective } from './medschedule.js';
+import { historyRecordId, localDateParts, localWallToUtcMs, prevLink, SAVE_LINK_FIELDS, sortByEffective } from './medschedule.js';
 import { mergedBoundary } from './lineage.js';
 import { intakeRev, skipCorrects } from './medintake.js';
 import { finishStands } from './workoutsession.js';
@@ -409,7 +409,10 @@ function mergeAcrossZones(existing, incoming, { now, deviceTimeZone, guessed }) 
       from: new Date(now).toISOString(),
       merged: true,
       card_ts: med.clientTs,
+      // Of the vault as it was: a medicine from the file names no row.
+      ...prevLink(med, existing.filter((r) => r.recordType === 'medsched')),
     };
+    row.of = row.recordId;
     if (!mine) {
       const date = Math.min(today(timeZone), today(doses[doses.length - 1].tz));
       row.regen_floor = new Date(localWallToUtcMs(date, timeZone)).toISOString();
@@ -676,7 +679,7 @@ export function recordsToVault(records, { now, includeSecrets = true, backupAt }
   // --- medications ---
   const medications = {
     items: sortBy(pick('medication'), (r) => Number(r.recordId))
-      .map((r) => ({ id: r.recordId, ...stripMeta(r) })),
+      .map((r) => ({ id: r.recordId, ...stripMeta(r, SAVE_LINK_FIELDS) })),
     intakes: sortBy(pick('intake'), (r) => `${r.scheduled_at}-${r.medication_id}`)
       .map((r) => withRecordId(r)),
     restocks: sortBy(pick('restock'), (r) => r.restocked_at)
@@ -685,9 +688,7 @@ export function recordsToVault(records, { now, includeSecrets = true, backupAt }
   // Schedule history (bd med-wi09.9), effective order. Omitted when empty so a
   // history-free store exports byte-identical to an older client.
   const medscheds = sortByEffective(pick('medsched'), 'from');
-  // `card_ts` (medications.js historyRepairs) names a medicine row of this vault:
-  // in another it would hold back a repair.
-  if (medscheds.length > 0) medications.schedules = medscheds.map((r) => ({ id: r.recordId, ...stripMeta(r, ['card_ts']) }));
+  if (medscheds.length > 0) medications.schedules = medscheds.map((r) => ({ id: r.recordId, ...stripMeta(r, SAVE_LINK_FIELDS) }));
   // Stock ledger (bd med-wi09.13), (at, id) order; omitted when empty.
   const stock = sortByEffective(pick('stock'), 'at');
   if (stock.length > 0) medications.stock = stock.map((r) => ({ id: r.recordId, ...stripMeta(r) }));
@@ -1085,7 +1086,8 @@ export function vaultToRecords(vault, { now, guessed } = {}) {
   const meds = data.medications || {};
   for (const item of meds.items || []) {
     const { id, ...body } = item;
-    push('medication', id, body);
+    // An older app exports the links of its rows (medschedule.js SAVE_LINK_FIELDS).
+    push('medication', id, stripMeta(body, SAVE_LINK_FIELDS));
   }
   for (const it of meds.intakes || []) {
     // Hand log or planned dose (bd med-9j4d): the id in the file says which, by
@@ -1116,7 +1118,7 @@ export function vaultToRecords(vault, { now, guessed } = {}) {
     if (guessed && fileId === null) guessed.add(landed);
   }
   for (const r of meds.restocks || []) push('restock', restockIdFromFile(r.record_id) || `restock-${mintNum()}`, { ...r });
-  for (const s of meds.schedules || []) historyFromVault('medsched', s, push);
+  for (const s of meds.schedules || []) historyFromVault('medsched', s && stripMeta(s, SAVE_LINK_FIELDS), push);
   for (const s of meds.stock || []) historyFromVault('stock', s, push);
 
   // --- bp ---

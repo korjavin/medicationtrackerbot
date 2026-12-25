@@ -63,8 +63,14 @@ export function createInMemoryRecordsPort(seed = {}) {
         async listRaw(recordType) {
             return [...bucket(recordType).values()];
         },
-        async put(recordType, record) {
-            return set(recordType, { ...record, recordType });
+        // rowsFor mirrors sync.js writeRecord: rows saved in the record's own
+        // transaction (bd med-2cxg); ifAbsent is putIfAbsent's.
+        async put(recordType, record, rowsFor) {
+            const stored = set(recordType, { ...record, recordType });
+            for (const { recordType: type, record: row, ifAbsent } of rowsFor ? rowsFor(stored) : []) {
+                if (!ifAbsent || !bucket(type).has(row.recordId)) set(type, { ...row, recordType: type });
+            }
+            return stored;
         },
         // Mirrors sync.js recordsPort.putIfAbsent (bd med-qhpu): the RAW slot
         // decides — a tombstone counts as occupied — and the stored winner comes
@@ -115,10 +121,10 @@ export function createInMemoryRecordsPort(seed = {}) {
 export function createStampingRecordsPort(seed = {}) {
     const port = createInMemoryRecordsPort(seed);
     const rawPut = port.put;
-    port.put = async (recordType, record) => {
+    port.put = async (recordType, record, rowsFor) => {
         const existing = (await port.list(recordType)).find((r) => r.recordId === record.recordId);
         const clientTs = existing ? Math.max(record.clientTs, existing.clientTs + 1) : record.clientTs;
-        return rawPut(recordType, { ...record, clientTs });
+        return rawPut(recordType, { ...record, clientTs }, rowsFor);
     };
     return port;
 }

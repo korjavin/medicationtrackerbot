@@ -903,6 +903,63 @@ async function readPending() {
   return withStore('pending', 'readonly', (store) => reqToPromise(store.getAll()));
 }
 
+// A medicine's history rows and then its card are one unit (bd med-2cxg): no
+// other device may see the new card without its history row, or half of either.
+// The rows' ids name the medicine (`medsched-<medId>-…`).
+const unitOf = ({ recordType, recordId }) => {
+  if (recordType === 'medication') return `medicine ${recordId}`;
+  const medId = recordType === 'medsched' && /^medsched-(.+?)-/.exec(recordId)?.[1];
+  return medId ? `medicine ${medId}` : `${typeof recordId} ${recordId}`;
+};
+
+// The whole queue, and the bodies of the next request, whole units and at least as
+// much as it can hold, read in one transaction: a save landing meanwhile is in
+// both or in neither.
+async function readBatch() {
+  return withDb((db) => new Promise((resolve, reject) => {
+    const tx = db.transaction(['pending', 'records'], 'readonly');
+    tx.onerror = tx.onabort = (e) => reject(txFailed(tx, e));
+    const queue = tx.objectStore('pending').getAll();
+    queue.onsuccess = () => {
+      const pending = queue.result;
+      const units = new Map();
+      for (const row of pending) {
+        const unit = unitOf(row);
+        if (!units.has(unit)) units.set(unit, []);
+        units.get(unit).push({ ...row, unit });
+      }
+      const order = [...units.values()].flatMap((rows) => [
+        ...rows.filter((r) => r.recordType !== 'medication'), ...rows.filter((r) => r.recordType === 'medication'),
+      ]);
+      const batch = [];
+      let at = 0;
+      let size = 0;
+      const next = () => {
+        const full = batch.length >= MAX_OPS_PER_BATCH || size > FLUSH_MAX_BODY_BYTES;
+        if (at >= order.length || (full && order[at].unit !== order[at - 1].unit)) {
+          resolve({ pending, batch });
+          return;
+        }
+        const row = order[at];
+        at += 1;
+        const req = tx.objectStore('records').get(row.recordId);
+        req.onsuccess = () => {
+          if (req.result) {
+            // recordType is already carried by the wire tag (parseTag) — omit it from
+            // the encrypted body so the local-only bookkeeping field never round-trips.
+            const { recordType: _recordType, ...wireBody } = req.result;
+            const text = JSON.stringify(wireBody);
+            size += text.length;
+            batch.push({ ...row, text, clientTs: req.result.clientTs });
+          }
+          next();
+        };
+      };
+      next();
+    };
+  }));
+}
+
 // What a reminder horizon built now would be based on (relay fencing, bd
 // med-wi09.14): the pulled cursor and the pending-queue size, read in one
 // transaction so a flush cannot slip between them. seq is null before
@@ -1383,7 +1440,6 @@ async function readSnapshot(ctx, body) {
 // `giveUp` (healMarkedStore only): load the account over an import all the same;
 // the person is replacing everything with a backup.
 async function bootstrap(ctx, { reduceAcked = true, epoch, seen, overtaken = false, giveUp = false } = {}) {
-  whole = false; // the saved state without the tail above it
   epoch ??= await captureEpoch();
   // A stranded full-vault import (forceSnapshotPending) means the LOCAL store is
   // authoritative and has not been pushed yet. Replacing it with the server's
@@ -1573,34 +1629,9 @@ async function rewindOldImport() {
 let asked = 0;
 let reachedTail = 0;
 
-// Whether the store holds every row up to the end of the tail as this page last
-// saw it, and how many pulls run. Between two pages, or after a pull that broke
-// off, one of the two rows of a save can be here without the other.
-let whole = false;
-let pulling = 0;
-
-// True when the store is the account's as of the last pull and nothing is being
-// pulled or sent, so what two rows say can be compared (medications.js
-// historyRepairs, bd med-2cxg). Not over an import the server does not have, nor
-// in a store that lacks rows it could not read.
-export async function mirrorSteady() {
-  await flushChain;
-  const meta = await readMeta();
-  return whole && !pulling && !drainInFlight && !meta.forceSnapshotPending && !meta.importRefused && !(meta.integrityErrors > 0);
-}
-
 // Resolves true when the pull reached the end of the server's tail, false when
 // anything stopped it earlier.
 async function pullTail(ctx) {
-  pulling += 1;
-  try {
-    return await pullTailPages(ctx);
-  } finally {
-    pulling -= 1;
-  }
-}
-
-async function pullTailPages(ctx) {
   if ((await readMeta()).importIsOld) await rewindOldImport(); // before the epoch: it starts a new one
   let epoch = await captureEpoch();
   const kData = await getKData(ctx);
@@ -1668,7 +1699,6 @@ async function pullTailPages(ctx) {
     const applied = new Set();
     const caughtUp = !body.next && !meta.forceSnapshotPending;
     if (epochMoved(epoch)) return false; // pre-wipe page (bd med-7jgk)
-    if (body.next || body.ops?.length) whole = false; // until its last row is in
     try {
       if (await adoptLedgerCut(body.ledger_cut_at, epoch)) applied.add(LEDGERCUT_RECORD_TYPE);
       for (const op of body.ops || []) {
@@ -1722,7 +1752,7 @@ async function pullTailPages(ctx) {
       return false;
     }
     if (!body.next) {
-      if (caughtUp) { whole = true; tailPulls += 1; reachedTail = Math.max(reachedTail, request); }
+      if (caughtUp) { tailPulls += 1; reachedTail = Math.max(reachedTail, request); }
       if (storeFailed) { storeFailed = null; resetBootstrapBackoff(); }
     }
     notifyRecordsChanged(applied, ORIGIN_EXTERNAL);
@@ -2225,7 +2255,7 @@ async function flushPendingUnlocked(ctx, { pastWedge = false } = {}) {
     // Not even a try again gets past a refused restore (bd med-pzc6). Asked per
     // round: a pull in between, here or in another tab, may have met it.
     if ((await readMeta()).restoreBlocked) return false;
-    const pending = await readPending();
+    const { pending, batch } = await readBatch();
     if (pending.length === 0) {
       // Compact once the whole backlog has landed, not per chunk — a per-chunk
       // snapshot would re-gzip+re-upload the entire (growing) store on every
@@ -2244,14 +2274,25 @@ async function flushPendingUnlocked(ctx, { pastWedge = false } = {}) {
     const ops = [];
     const sent = new Map(); // recordId → { clientTs, token } pushed
     let bodyBytes = 0;
-    for (const { recordId, recordType, token } of pending) {
-      if (ops.length >= MAX_OPS_PER_BATCH) break;
-      const record = await getRecord(recordId);
-      if (!record) continue;
-      // recordType is already carried by the wire tag (parseTag) — omit it from
-      // the encrypted body so the local-only bookkeeping field never round-trips.
-      const { recordType: _recordType, ...wireBody } = record;
-      const plaintext = new TextEncoder().encode(JSON.stringify(wireBody));
+    let unit; // the medicine whose rows and card go together, or this one row
+    let unitStart = 0; // ops before it
+    // A unit that no longer fits waits whole for the next request. One bigger
+    // than a request goes in parts, its card last.
+    const cutUnit = () => {
+      if (!unitStart) return;
+      for (const [id] of [...sent].slice(unitStart)) sent.delete(id);
+      ops.length = unitStart;
+    };
+    for (const { recordId, recordType, token, text, clientTs, unit: of } of batch) {
+      if (of !== unit) {
+        unit = of;
+        unitStart = ops.length;
+      }
+      if (ops.length >= MAX_OPS_PER_BATCH) {
+        cutUnit();
+        break;
+      }
+      const plaintext = new TextEncoder().encode(text);
       const { nonce, ct } = await encryptRecord({
         kData,
         accountId: ctx.accountId,
@@ -2266,10 +2307,13 @@ async function flushPendingUnlocked(ctx, { pastWedge = false } = {}) {
       // Always send at least one op even if it alone exceeds the soft body
       // budget — the server's per-op cap (maxOpCTLen), not this budget, is the
       // real ceiling, and a lone large op still fits a 1 MiB request.
-      if (ops.length > 0 && bodyBytes + opBytes > FLUSH_MAX_BODY_BYTES) break;
+      if (ops.length > 0 && bodyBytes + opBytes > FLUSH_MAX_BODY_BYTES) {
+        cutUnit();
+        break;
+      }
       seq += 1;
       ops.push(op);
-      sent.set(recordId, { clientTs: record.clientTs, token });
+      sent.set(recordId, { clientTs, token });
       bodyBytes += opBytes;
     }
     if (ops.length === 0) {
@@ -2809,12 +2853,16 @@ export async function isSyncWedged() {
 // transaction as the put, on the very row it replaces. null writes nothing (no
 // put, no pending row) and the call resolves null; a body is stamped and
 // written like put.
-export async function writeRecord(ctx, recordType, record, origin = ORIGIN_EXTERNAL, { flush = true, ifAbsent = false, ifMatchTs, update = null } = {}) {
+// `rowsFor` (bd med-2cxg) saves rows with the record, all or none: a SYNCHRONOUS
+// pure fn(stampedRecord) → [{ recordType, record, ifAbsent }], put in the
+// record's own transaction. `ifAbsent` is putIfAbsent's. flushPending sends a
+// medicine and its history rows in one request.
+export async function writeRecord(ctx, recordType, record, origin = ORIGIN_EXTERNAL, { flush = true, ifAbsent = false, ifMatchTs, update = null, rowsFor = null } = {}) {
   // A write never skips a bootstrap on the backoff window (bd med-nqgd).
   await bootstrapIfNeeded(ctx, { force: !storeFailed });
   const meta = await readMeta();
-  const { stamped, wrote } = await stampAndPut(recordType, record, {
-    ifAbsent, ifMatchTs, update, skewMs: meta.clockSkewMs, pending: true,
+  const { stamped, wrote, rows } = await stampAndPut(recordType, record, {
+    ifAbsent, ifMatchTs, update, rowsFor, skewMs: meta.clockSkewMs, pending: true,
   });
   // Nothing changed — no op to push, nothing to repaint.
   if (!wrote) return stamped;
@@ -2828,7 +2876,7 @@ export async function writeRecord(ctx, recordType, record, origin = ORIGIN_EXTER
   // (crypto/IndexedDB) — a thrown flush also leaves 'pending' intact — mirroring
   // the flushChain swallow inside flushPending itself.
   if (flush) flushPending(ctx).catch(() => {});
-  notifyRecordsChanged([recordType], origin);
+  notifyRecordsChanged(new Set([recordType, ...rows.map((r) => r.recordType)]), origin);
   return stamped;
 }
 
@@ -2891,8 +2939,9 @@ async function rereadOpenStore(db, recordType, recordId) {
 // what to preserve. The lock serializes this tab only; every mode's check,
 // put and pending row are atomic across tabs because they share one readwrite
 // transaction (bd med-ynmd, med-hw4s).
-async function stampAndPut(recordType, record, { ifAbsent, ifMatchTs, update, skewMs, pending }) {
+async function stampAndPut(recordType, record, { ifAbsent, ifMatchTs, update, rowsFor, skewMs, pending }) {
   let stamped = record;
+  let rows = [];
   let wrote = true;
   // Sync: the verdict for the raw row in the slot. Returns the row to store, or
   // null to write nothing: `stamped` then names the stored winner, except for
@@ -2951,6 +3000,20 @@ async function stampAndPut(recordType, record, { ifAbsent, ifMatchTs, update, sk
     const next = await withTx(stores, (tx) => new Promise((resolve, reject) => {
       db = tx.db;
       const store = tx.objectStore('records');
+      const lay = (row, asDerived) => {
+        store.put(row);
+        if (pending) queuePending(tx.objectStore('pending'), row.recordId, row.recordType, asDerived);
+        if (logGen?.result !== undefined) tx.objectStore('device').put(row.clientTs, logWaitKey(row.recordId));
+      };
+      // An error in a callback aborts the transaction; `thrown` keeps it.
+      const guarded = (fn) => () => {
+        try {
+          fn();
+        } catch (err) {
+          thrown = err;
+          abortFor(tx, err);
+        }
+      };
       // Read here, never remembered: another page may have begun the log since.
       // Asked for first, so it is answered when the row is.
       const logGen = pending ? null : tx.objectStore('device').get(LOG_GEN_KEY);
@@ -2964,27 +3027,35 @@ async function stampAndPut(recordType, record, { ifAbsent, ifMatchTs, update, sk
           return;
         }
         if (row) {
-          try {
-            store.put(row);
-            if (pending) queuePending(tx.objectStore('pending'), record.recordId, recordType, derived);
-            if (logGen?.result !== undefined) tx.objectStore('device').put(row.clientTs, logWaitKey(row.recordId));
-          } catch (err) {
-            thrown = err;
-            abortFor(tx, err);
-            return;
-          }
+          guarded(() => {
+            lay(row, derived);
+            for (const extra of rowsFor ? rowsFor(row) : []) {
+              const slot = store.get(extra.record.recordId);
+              slot.onsuccess = guarded(() => {
+                if (extra.ifAbsent && slot.result) return;
+                const clientTs = extra.ifAbsent ? extra.record.clientTs : nextClientTs(slot.result, extra.record.clientTs, skewMs);
+                const laid = { ...extra.record, clientTs, recordType: extra.recordType };
+                lay(laid, extra.ifAbsent);
+                rows.push(laid);
+                if (!extra.ifAbsent) fireLocalWrite(laid.recordType, laid);
+              });
+            }
+          })();
+          if (thrown) return;
         }
         resolve(row);
       };
       req.onerror = () => reject(req.error);
     })).catch(async (err) => {
-      if (!thrown && err instanceof TxError) await rereadOpenStore(db, recordType, record.recordId);
+      if (!thrown && err instanceof TxError) {
+        for (const r of [{ recordType, recordId: record.recordId }, ...rows]) await rereadOpenStore(db, r.recordType, r.recordId);
+      }
       throw thrown || err;
     });
     wrote = Boolean(next);
-    if (wrote) afterPut(next);
+    if (wrote) for (const r of [next, ...rows]) afterPut(r);
   });
-  return { stamped, wrote };
+  return { stamped, wrote, rows };
 }
 
 // Storage port handed to web/domain/'s createXDomain() factories: the generic
@@ -3011,7 +3082,8 @@ export function recordsPort(ctx, origin = ORIGIN_EXTERNAL, { deferFlush = false 
     // delete (see listRawRecords).
     listRaw: (recordType) => listRawRecords(ctx, recordType),
     changesSince,
-    put: (recordType, record) => writeRecord(ctx, recordType, record, origin, { flush }),
+    // rowsFor: rows saved with it, all or none (see writeRecord).
+    put: (recordType, record, rowsFor) => writeRecord(ctx, recordType, record, origin, { flush, rowsFor }),
     // Derived materialization (see writeRecord's `ifAbsent`): writes only into an
     // EMPTY raw slot and always resolves to the stored winner, so a read path can
     // never promote its placeholder over a tombstone or over a real row that
@@ -3041,11 +3113,11 @@ export function recordsPort(ctx, origin = ORIGIN_EXTERNAL, { deferFlush = false 
 // oplog flush, so nothing here ever touches the network.
 export function localRecordsPort(origin = ORIGIN_EXTERNAL) {
   // Named modes, so `ifMatchTs` and `update` can never be passed in each other's slot.
-  const write = async (recordType, record, { ifAbsent = false, ifMatchTs, update = null } = {}) => {
-    const { stamped, wrote } = await stampAndPut(recordType, record, { ifAbsent, ifMatchTs, update, skewMs: 0, pending: false });
+  const write = async (recordType, record, { ifAbsent = false, ifMatchTs, update = null, rowsFor = null } = {}) => {
+    const { stamped, wrote, rows } = await stampAndPut(recordType, record, { ifAbsent, ifMatchTs, update, rowsFor, skewMs: 0, pending: false });
     if (wrote) {
-      notifyRecordsChanged([recordType], origin);
-      if (localCommitHook) localCommitHook(stamped);
+      notifyRecordsChanged(new Set([recordType, ...rows.map((r) => r.recordType)]), origin);
+      if (localCommitHook) for (const r of [stamped, ...rows]) localCommitHook(r);
       if (logWaiting) logWaiting();
     }
     return stamped;
@@ -3055,7 +3127,7 @@ export function localRecordsPort(origin = ORIGIN_EXTERNAL) {
     listRange: (recordType, fromId, toId) => listLocalRecordsInRange(recordType, fromId, toId),
     listRaw: (recordType) => listLocalRawRecords(recordType),
     changesSince,
-    put: (recordType, record) => write(recordType, record),
+    put: (recordType, record, rowsFor) => write(recordType, record, { rowsFor }),
     putIfAbsent: (recordType, record) => write(recordType, record, { ifAbsent: true }),
     putIfUnchanged: (recordType, record, expected) => write(recordType, record, { ifMatchTs: expected.clientTs }),
     update: (recordType, recordId, fn) => write(recordType, { recordId }, { update: fn }),

@@ -247,10 +247,14 @@ describe('cloud vault round-trip (web/domain/vault.js)', () => {
     const [, approved] = of('tztransition');
     expect(approved.recordId).toBe('tztransition-1777714200-b8n1x6te');
     expect(approved.steps[0]).toMatchObject({ medicationId: 1, scheduledAtMs: Date.parse('2026-05-03T08:00:00Z') });
-    // The stamp of a repair row is this account's (bd med-2cxg, medications.js).
-    const repair = { ...of('medsched')[1], card_ts: 5 };
-    expect(recordsToVault([...records.filter((r) => r.recordId !== repair.recordId), repair], { now: NOW }).data.medications.schedules)
-      .toEqual(recordsToVault(records, { now: NOW }).data.medications.schedules);
+    // What links a medicine and its rows names rows of one vault (bd med-2cxg):
+    // no backup carries it, and none is taken from an older app's.
+    const link = { card_ts: 5, sched_row: 'medsched-1-1-x', of: 'medsched-1-1-x', prev: 'medsched-1-1-y' };
+    const linked = records.map((r) => (['medication', 'medsched'].includes(r.recordType) ? { ...r, ...link } : r));
+    expect(recordsToVault(linked, { now: NOW })).toEqual(recordsToVault(records, { now: NOW }));
+    const older = JSON.parse(JSON.stringify(fixture));
+    for (const list of ['items', 'schedules']) older.data.medications[list] = older.data.medications[list].map((r) => ({ ...r, ...link }));
+    expect(vaultToRecords(older, { now: NOW })).toEqual(records);
     // The lineage (bd med-wi09.10) rides verbatim on both history types.
     expect(approved.boundary[0].replacement).toEqual({ 'intake-1-1777723200': 'intake-1-1777795200' });
     expect(of('medsched')[1].boundary[0].cancelled).toEqual(['intake-1-1782028800']);
@@ -1328,14 +1332,34 @@ describe('mergeRecords (merge import: union by recordId, receiver wins, bd med-o
     const { tz, clientTs, ...moved } = dose;
     expect(merged).toEqual([{ ...moved, merged_tz: 'Asia/Tokyo' }, {
       recordType: 'medsched', recordId: `medsched-7-${NOW / 1000}-merge`, deleted: false, medication_id: 7,
-      schedule: med.schedule, tz_shift_policy: 'flexible', from: '2026-07-08T12:00:00.000Z', merged: true, card_ts: med.clientTs, regen_floor: '2026-07-07T22:00:00.000Z',
+      schedule: med.schedule, tz_shift_policy: 'flexible', from: '2026-07-08T12:00:00.000Z', merged: true, regen_floor: '2026-07-07T22:00:00.000Z',
+      card_ts: med.clientTs, of: `medsched-7-${NOW / 1000}-merge`,
       boundary: [{ medId: 7, kept: [], cancelled: [`intake-7-${slot + 7 * 3600}`], replacement: { [`intake-7-${slot + 7 * 3600}`]: `intake-7-${slot}` } }],
     }]);
     const file = JSON.parse(JSON.stringify(recordsToVault(merged.map((r) => ({ ...r, clientTs: 1 })), { now: NOW })));
     const back = pick(vaultToRecords(file, { now: NOW }));
-    // card_ts names a medicine row of this vault, so the file leaves it out (bd med-2cxg).
-    for (const { card_ts, ...r } of merged) expect(back).toContainEqual(expect.objectContaining(r));
-    expect(back.some((r) => 'card_ts' in r)).toBe(false);
+    for (const { card_ts, of, ...r } of merged) expect(back).toContainEqual(r);
+  });
+
+  // bd med-2cxg: the Merge row names the row the receiver's medicine names, if
+  // that one still says the medicine; the medicine keeps its name.
+  it('a Merge row carries the receiver\'s links and renames nothing', () => {
+    const slot = Date.parse('2026-07-08T00:00:00Z') / 1000;
+    const med = row('medication', 7, { name: 'M', schedule: '{"type":"daily","times":["09:00"]}', created_at: '2026-06-01T00:00:00Z', sched_row: 'medsched-7-1-base' });
+    const base = row('medsched', 'medsched-7-1-base', { medication_id: 7, schedule: med.schedule, tz_shift_policy: 'flexible', from: '2026-06-01T00:00:00Z' });
+    const dose = row('intake', `intake-7-${slot}`, {
+      medication_id: 7, scheduled_at: '2026-07-08T00:00:00Z', taken_at: '2026-07-08T00:05:00Z', status: 'TAKEN', source: 'schedule', rev: 1, tz: 'Asia/Tokyo',
+    });
+    const zone = [row('settings', 'settings', { timezone: 'Europe/Berlin' }), row('ledgercut', 'ledgercut', { at: '2026-07-01T00:00:00Z' })];
+    const merge = (mine) => {
+      const out = byId(mergeRecords([...zone, ...mine], [dose], { now: NOW, deviceTimeZone: 'UTC' }));
+      expect(out[7]).toEqual(mine[0]);
+      return out[`medsched-7-${NOW / 1000}-merge`];
+    };
+    expect(merge([med, base])).toMatchObject({ merged: true, card_ts: med.clientTs, of: `medsched-7-${NOW / 1000}-merge`, prev: base.recordId });
+    expect(merge([med, { ...base, schedule: '{"type":"daily","times":["10:00"]}' }])).not.toHaveProperty('prev');
+    const { sched_row, ...unnamed } = med;
+    expect(merge([unnamed, base])).not.toHaveProperty('prev');
   });
 
   it('a vault that never merged across zones: the fixture\'s doses and reminders are what they were (bd med-1kro)', async () => {

@@ -125,7 +125,7 @@ function sessionRecordId(groupId, date) {
 // band ever needs more than 45 bits.
 const DERIVED_ID_BASE = 1e12;
 
-export function derivedNumericId(recordId) {
+function derivedNumericId(recordId) {
   let h1 = 0x811c9dc5;
   let h2 = 0x01000193;
   for (let i = 0; i < recordId.length; i++) {

@@ -1,0 +1,242 @@
+// What a save of a medicine leaves in the store (bd med-2cxg): the record and its
+// history rows in one piece, linked by card_ts, sched_row, of and prev
+// (medschedule.js SAVE_LINK_FIELDS). Nothing reads the links yet, so each writer
+// is pinned here. Real sync.js, router and crypto on simulated devices.
+import {
+  afterEach, beforeEach, describe, expect, it, vi,
+} from 'vitest';
+import { device, failRecordPutOnce, fixtureAccount, syncServer } from './helpers/two-devices.js';
+
+const T = (s) => Date.parse(`2026-12-${s}:00Z`);
+const at = (s) => vi.setSystemTime(T(s));
+const daily = (...times) => JSON.stringify({ type: 'daily', times });
+const LINKS = ['card_ts', 'sched_row', 'of', 'prev'];
+const links = (r) => Object.fromEntries(LINKS.filter((k) => k in r).map((k) => [k, r[k]]));
+const isBase = (r) => r.recordId.endsWith('-base');
+
+beforeEach(() => { vi.useFakeTimers({ toFake: ['Date'] }); at('20T07:00'); });
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+  vi.resetModules();
+  vi.doUnmock('../reminders.js');
+});
+
+async function open(server, ctx, { local = false } = {}) {
+  vi.doMock('../reminders.js', async (o) => ({
+    ...(await o()), scheduleReminderRecompute: () => {}, cancelMedRefire: async () => {}, rearmMedRefire: async () => {},
+  }));
+  const d = await device(server, ctx);
+  const { createApiRouter } = await import('../apishim.js');
+  const port = local ? d.sync.localRecordsPort() : d.sync.recordsPort(ctx, undefined, { deferFlush: true });
+  const router = createApiRouter(ctx, { origin: 'ui', timeZone: 'UTC', win: {}, rxnorm: null, recordsPort: () => port });
+  const api = (path, method, body) => { d.use(); return router(path, method, body); };
+  const card = async () => { d.use(); return (await port.list('medication'))[0]; };
+  return Object.assign(d, {
+    port, api, card,
+    create: (over) => api('/api/medications', 'POST', { name: 'Testol', dosage: '5 mg', schedule: daily('08:00'), ...over }),
+    save: async (over) => api(`/api/medications/${(await card()).recordId}`, 'POST', over),
+    // Oldest first; in one second the row the record names comes last.
+    rows: async () => {
+      d.use();
+      const { sched_row: named } = await card();
+      return (await port.list('medsched')).sort((a, b) => Date.parse(a.from) - Date.parse(b.from) || (a.recordId === named) - (b.recordId === named));
+    },
+    // As a page from before the links saves it: every field it does not know is kept.
+    oldPageSaves: async (over) => { const c = await card(); return port.put('medication', { ...c, ...over, clientTs: Date.now() }); },
+    pull: () => { d.use(); return d.sync.pullOnOpen(ctx); },
+    flush: () => { d.use(); return d.sync.flushConfirmed(ctx); },
+  });
+}
+
+async function phone(opts) {
+  const server = syncServer();
+  const ctx = await fixtureAccount();
+  const d = await open(server, ctx, opts);
+  if (!opts?.local) await d.pull();
+  return { server, ctx, d };
+}
+
+// A medicine from before its history was kept (bd med-wi09.9).
+const OLD_MED = {
+  recordId: 7, clientTs: T('01T09:00'), deleted: false, name: 'Testol', dosage: '5 mg', schedule: daily('08:00'), archived: false,
+  supplement: false, start_date: null, end_date: null, inventory_count: null, tz_shift_policy: 'flexible', created_at: '2026-12-01T09:00:00.000Z',
+};
+
+describe.each([['with an account', {}], ['on this device only', { local: true }]])('each writer, %s', (_where, opts) => {
+  it('a new medicine names its first row', async () => {
+    const { d } = await phone(opts);
+    await d.create({ inventory_count: 30 });
+    const [row] = await d.rows();
+    const card = await d.card();
+    expect(links(card)).toEqual({ sched_row: row.recordId });
+    expect(links(row)).toEqual({ card_ts: T('20T07:00'), of: row.recordId });
+  });
+
+  it('new times: the row has the stamp its record really got, and the row before it', async () => {
+    const { d } = await phone(opts);
+    await d.create();
+    const [base] = await d.rows();
+    // A device whose clock is ahead saved the record last.
+    await d.port.put('medication', { ...(await d.card()), clientTs: T('24T07:00') });
+    at('21T09:00');
+    await d.save({ schedule: daily('20:00') });
+    const [, row] = await d.rows();
+    const card = await d.card();
+    expect(card.clientTs).toBe(T('24T07:00') + 1);
+    expect(links(card)).toEqual({ sched_row: row.recordId });
+    expect(links(row)).toEqual({ card_ts: card.clientTs, of: row.recordId, prev: base.recordId });
+  });
+
+  it('new times of a medicine without history: the backfilled first row has no link, nor the new one a prev', async () => {
+    const { d } = await phone(opts);
+    await d.port.put('medication', OLD_MED);
+    await d.save({ schedule: daily('20:00') });
+    const [base, row] = await d.rows();
+    expect(isBase(base)).toBe(true);
+    expect(base).toEqual({
+      recordId: base.recordId, recordType: 'medsched', clientTs: 0, deleted: false, medication_id: 7,
+      schedule: daily('08:00'), tz_shift_policy: 'flexible', from: OLD_MED.created_at,
+    });
+    expect(links(await d.card())).toEqual({ sched_row: row.recordId });
+    expect(links(row)).toEqual({ card_ts: (await d.card()).clientTs, of: row.recordId });
+  });
+
+  it('archive, and new times with the restore: one save, one name', async () => {
+    const { d } = await phone(opts);
+    await d.create();
+    const [base] = await d.rows();
+    at('21T09:00');
+    await d.save({ archived: true });
+    const archive = (await d.rows()).at(-1);
+    expect(archive.archived).toBe(true);
+    expect(links(archive)).toEqual({ card_ts: T('21T09:00'), of: archive.recordId, prev: base.recordId });
+    at('22T09:00');
+    await d.save({ archived: false, schedule: daily('20:00') });
+    const [times, back] = (await d.rows()).slice(-2);
+    expect([times.archived, back.archived]).toEqual([undefined, false]);
+    expect((await d.card()).sched_row).toBe(back.recordId);
+    for (const r of [times, back]) expect(links(r)).toEqual({ card_ts: T('22T09:00'), of: back.recordId, prev: archive.recordId });
+  });
+
+  it('back from an archive the history does not have: its "was archived" row belongs to the save', async () => {
+    const { d } = await phone(opts);
+    await d.port.put('medication', { ...OLD_MED, archived: true });
+    await d.save({ archived: false });
+    const [was, back] = await d.rows();
+    expect([was.archived, back.archived]).toEqual([true, false]);
+    for (const r of [was, back]) expect(links(r)).toEqual({ card_ts: (await d.card()).clientTs, of: back.recordId });
+  });
+
+  it('a rename and a restock carry the name on; a record without one gets the newest row from a rename only', async () => {
+    const { d } = await phone(opts);
+    await d.create({ inventory_count: 30 });
+    const [row] = await d.rows();
+    const { recordId } = await d.card();
+    at('21T09:00');
+    await d.save({ name: 'Testol forte' });
+    await d.api(`/api/medications/${recordId}/restock`, 'POST', { quantity: 5 });
+    expect(await d.card()).toMatchObject({ name: 'Testol forte', inventory_count: 35, sched_row: row.recordId });
+    const { sched_row: _gone, ...without } = await d.card();
+    await d.port.put('medication', without);
+    await d.api(`/api/medications/${recordId}/restock`, 'POST', { quantity: 5 });
+    expect(await d.card()).toMatchObject({ inventory_count: 40 });
+    expect(links(await d.card())).toEqual({}); // derived: the same body on each device
+    await d.save({ name: 'Testol' });
+    expect(links(await d.card())).toEqual({ sched_row: row.recordId });
+    expect(await d.rows()).toHaveLength(1);
+  });
+
+  it.each([
+    ['other times', { schedule: daily('12:00') }],
+    ['another policy', { tz_shift_policy: 'strict' }],
+    ['the archive', { archived: true }],
+  ])('an older page saved %s and carried the name on: no prev, and a rename names no row', async (_what, over) => {
+    const { d } = await phone(opts);
+    await d.create();
+    const [row] = await d.rows();
+    at('21T09:00');
+    await d.oldPageSaves(over);
+    expect((await d.card()).sched_row).toBe(row.recordId);
+    const { sched_row: _gone, ...without } = await d.card();
+    at('22T09:00');
+    await d.save({ schedule: daily('20:00') });
+    const next = (await d.rows()).at(-1);
+    expect(links(next)).toEqual({ card_ts: T('22T09:00'), of: next.recordId });
+    await d.port.del('medsched', next.recordId);
+    await d.port.put('medication', { ...without, clientTs: T('23T09:00') });
+    await d.save({ name: 'Testol forte' });
+    expect(links(await d.card())).toEqual({});
+  });
+
+  it('a save the store refuses half-way stores nothing of it', async () => {
+    const { d } = await phone(opts);
+    await d.create();
+    const before = [await d.card(), await d.rows()];
+    at('21T09:00');
+    vi.spyOn(Math, 'random').mockReturnValue(0.5);
+    failRecordPutOnce(`medsched-${before[0].recordId}-${T('21T09:00') / 1000}-i0000000`);
+    await expect(d.save({ schedule: daily('20:00') })).rejects.toThrow();
+    expect([await d.card(), await d.rows()]).toEqual(before);
+    await d.save({ schedule: daily('20:00') });
+    expect(await d.rows()).toHaveLength(2);
+  });
+});
+
+describe('sending a save', () => {
+  const posts = (server) => {
+    const sent = [];
+    server.beforeAppend = async (post) => { sent.push(post.ops.map((o) => o.record_type_tag)); };
+    return sent;
+  };
+
+  it('two devices without the first row backfill the same one', async () => {
+    const { server, ctx, d } = await phone();
+    await d.port.put('medication', OLD_MED);
+    await d.flush();
+    const other = await open(server, ctx);
+    await other.pull();
+    await d.save({ schedule: daily('20:00') });
+    at('20T09:00');
+    await other.save({ schedule: daily('21:00') });
+    for (const x of [d, other, d]) { await x.pull(); await x.flush(); }
+    const [mine, theirs] = [await d.rows(), await other.rows()].map((rows) => rows.find(isBase));
+    expect(mine).toEqual(theirs);
+  });
+
+  it('the history rows go before the record, in one request', async () => {
+    const { server, d } = await phone();
+    const sent = posts(server);
+    await d.create();
+    await d.flush();
+    at('21T09:00');
+    await d.save({ schedule: daily('20:00'), archived: true });
+    await d.flush();
+    const { recordId } = await d.card();
+    expect(sent.map((tags) => tags.map((t) => t.split(':')[0]))).toEqual([['medsched', 'medication'], ['medsched', 'medsched', 'medication']]);
+    expect(sent[0]).toEqual([`medsched:medsched-${recordId}-${T('20T07:00') / 1000}-base`, `medication:${recordId}`]);
+  });
+
+  // 0 and 1 are ids below any medicine's, so they are sent first.
+  it.each([[498, 500], [499, 499], [500, 500]])('%i other changes before it: the first request has %i, no save is cut', async (others, first) => {
+    const { server, d } = await phone();
+    const sent = posts(server);
+    for (let i = 0; i < others; i += 1) await d.port.put('restock', { recordId: i, clientTs: 5, deleted: false });
+    await d.create();
+    expect(await d.flush()).toBe(true);
+    expect(sent[0]).toHaveLength(first);
+    expect(sent.flat()).toHaveLength(others + 2);
+    expect(sent.filter((tags) => tags.some((t) => t.startsWith('medsched:')) !== tags.some((t) => t.startsWith('medication:')))).toEqual([]);
+  }, 30000);
+
+  it('a request that is full by size leaves the whole save for the next one', async () => {
+    const { server, d } = await phone();
+    const sent = posts(server);
+    for (let i = 0; i < 14; i += 1) await d.port.put('restock', { recordId: i, clientTs: 5, deleted: false, note: 'x'.repeat(48000) });
+    await d.create({ dosage: 'y'.repeat(12000) });
+    expect(await d.flush()).toBe(true);
+    expect(sent.flat()).toHaveLength(16);
+    expect(sent.at(-1).map((t) => t.split(':')[0]).slice(-2)).toEqual(['medsched', 'medication']);
+  });
+});

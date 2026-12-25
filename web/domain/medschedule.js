@@ -24,6 +24,44 @@ export function historyRecordId(prefix, fromMs, suffix) {
   return `${prefix}-${Math.floor(fromMs / 1000)}-${tail}`;
 }
 
+// What links a medicine's record and its history rows (bd med-2cxg). Written and
+// not read yet: med-bg91 finds the row of a lost change by it. On the record,
+// `sched_row`: the id of the last row its own save wrote. On a row, `card_ts`: the
+// clientTs its record was saved with; `of`: the row that save names, the same on
+// each row of the save; `prev`: the row named before it, if that one said the
+// record. They name rows of this vault, so no backup carries them.
+export const SAVE_LINK_FIELDS = ['card_ts', 'sched_row', 'of', 'prev'];
+
+// Whether history row `row` says what the medicine's record says. The archive
+// state is the one its history had at that row; a history that names none
+// counts as not archived.
+function rowSaysMedicine(row, med, rows) {
+  const state = sortByEffective(rows, 'from')
+    .filter((r) => typeof r.archived === 'boolean' && Date.parse(r.from) <= Date.parse(row.from)).pop();
+  return (row.schedule || '') === (med.schedule || '')
+    && (row.tz_shift_policy || 'flexible') === (med.tz_shift_policy || 'flexible')
+    && !!(typeof row.archived === 'boolean' ? row.archived : state?.archived) === !!med.archived;
+}
+
+const rowsOfMedicine = (med, scheds) => scheds
+  .filter((r) => !r.deleted && String(r.medication_id) === String(med.recordId));
+
+// `prev` for the rows of a save over `med` as the saver saw it: {} when its named
+// row is not here or says something else (an older page saved over it and
+// carried the name on).
+export function prevLink(med, scheds) {
+  const rows = rowsOfMedicine(med, scheds);
+  const named = rows.find((r) => r.recordId === med.sched_row);
+  return named && rowSaysMedicine(named, med, rows) ? { prev: named.recordId } : {};
+}
+
+// `sched_row` for a save that writes no row, of a record that names none.
+export function newestRowLink(med, scheds) {
+  const rows = rowsOfMedicine(med, scheds);
+  const newest = sortByEffective(rows, 'from').pop();
+  return newest && rowSaysMedicine(newest, med, rows) ? { sched_row: newest.recordId } : {};
+}
+
 // Effective order of history rows: (instant of row[key], recordId). Every
 // device sorts the same set the same way, same-second edits included. Live
 // rows only.

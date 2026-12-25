@@ -2514,7 +2514,7 @@ describe('stock ledger (bd med-wi09.13)', () => {
         it('the editor\'s full body is stored field by field, empties included', async () => {
             const body = { name: ' Metformin XR ', dosage: '', schedule: AS_NEEDED, archived: false, supplement: false, inventory_count: null, pack_size: null, tz_shift_policy: 'medium', start_date: null, end_date: null };
             await post(body);
-            expect(await stored()).toEqual({ ...before, ...body, name: 'Metformin XR', clientTs: clock });
+            expect(await stored()).toEqual({ ...before, ...body, name: 'Metformin XR', clientTs: clock, sched_row: expect.stringMatching(/^medsched-1-/) });
         });
 
         it.each([

@@ -42,7 +42,6 @@ const ERROR_LINE_MESSAGES = new Set([
     '[cloud-boot] native push token delete failed',
     '[cloud-boot] legacy sleep/stress conversion failed',
     '[cloud-boot] exercise-library backfill failed',
-    '[cloud-boot] medicine history repair failed',
     '[cloud-boot] move pickup failed',
     '[cloud-boot] time zone floor failed',
     '[cloud-boot] first-run check failed',
@@ -72,7 +71,6 @@ const ERROR_LINE_MESSAGES = new Set([
     '[cloud shim] measure refire cancel failed',
     '[cloud shim] chain reconcile after a failed save',
     '[cloud shim] ledger cut write failed',
-    '[cloud shim] medicine history repair failed',
 ]);
 // "/api" and one ":id" per further segment: a segment can be anything the
 // caller built the URL from, even a word.
@@ -928,14 +926,6 @@ window.MedTrackerCloudReady = (async function boot() {
             });
         };
         unifyLegacy();
-        // A medicine whose history says other times than its card (bd med-2cxg):
-        // here and after every drain that reached the tail. It asks for itself
-        // whether that still holds (apishim.js repairHistory).
-        const repairHistory = () => {
-            Promise.resolve().then(() => pulledThisSession() && shimCall.repairHistory())
-                .catch((e) => console.error('[cloud-boot] medicine history repair failed', e));
-        };
-        repairHistory();
         // med-prk.2: one-time backfill linking pre-migration plan exercises to
         // their exercise_library row, so a later library rename shows through in
         // plans (history logs snapshot the name at log time and stay unchanged;
@@ -1204,7 +1194,7 @@ window.MedTrackerCloudReady = (async function boot() {
         // Set once the mailbox below is up: a key that could not be published yet
         // (bd med-rm4d) is tried again after every drain.
         let publishMailboxKey = () => {};
-        startReconnectAutoDrain(ctx, { onAuthExpired: surfaceAuthExpired, onUpdateRequired: surfaceUpdateRequired, onSkewChange, onSyncStopped: syncStatusMoved, onSettled: (info) => { syncStatusMoved(); logResumePull(info); retryHeldPresses(info); recomputeOnArrival(info); unifyLegacy(); if (info?.tail) repairHistory(); linkExerciseLibrary(); floorTimeZone(); tellOvertaken(); publishMailboxKey(); evictShimTags().catch((e) => console.error('[cloud-boot] tag eviction failed', e)); return askFirstRun(); } });
+        startReconnectAutoDrain(ctx, { onAuthExpired: surfaceAuthExpired, onUpdateRequired: surfaceUpdateRequired, onSkewChange, onSyncStopped: syncStatusMoved, onSettled: (info) => { syncStatusMoved(); logResumePull(info); retryHeldPresses(info); recomputeOnArrival(info); unifyLegacy(); linkExerciseLibrary(); floorTimeZone(); tellOvertaken(); publishMailboxKey(); evictShimTags().catch((e) => console.error('[cloud-boot] tag eviction failed', e)); return askFirstRun(); } });
         // Pull to refresh (bd med-y7b4.6): one more drain through the same
         // single-slot guard. Registered after the boot pull so the two never
         // overlap. What lands repaints through notifyRecordsChanged.

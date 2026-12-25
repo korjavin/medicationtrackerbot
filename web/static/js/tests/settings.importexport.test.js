@@ -1308,7 +1308,7 @@ describe('testscenarios: Settings → Backup over the real account store', () =>
         const modules = {
             'unlock.js': { warmUnlock: async () => ctx },
             // The boot's own shim install targets its bare window; the page's is below.
-            'apishim.js': { ...shim, installApiShim: () => Object.assign(async () => null, { unifyLegacy: async () => {}, repairHistory: async () => 0, floorTimeZone: async () => false }) },
+            'apishim.js': { ...shim, installApiShim: () => Object.assign(async () => null, { unifyLegacy: async () => {}, floorTimeZone: async () => false }) },
             'sync.js': sync,
             '/domain/vault.js': vault,
             '/domain/vitals.js': vitals,
