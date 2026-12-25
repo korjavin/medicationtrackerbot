@@ -62,6 +62,13 @@ export default async function updateReminders(ctx) {
     if (pid) await shell(`kill -9 ${pid}`);
     await sleep(1000);
   };
+  /** Opens the app without a force-stop and gives its page time to send its lists. */
+  const open = async () => {
+    await shell(`am start -W -n ${pkg}/com.example.medtracker.MainActivity`);
+    const page = await ctx.localPage((p) => ctx.waitLocalReady(p));
+    await sleep(10_000);
+    return page;
+  };
   /** The dose's time comes with the app closed. */
   const ring = async (slot) => {
     await setClock(slot - 8);
@@ -143,11 +150,25 @@ export default async function updateReminders(ctx) {
       r.later = await counts(`s:${b}`);
       expect(r.later.posted === 1 && r.later.alerted === 1, `the later dose ${JSON.stringify(r.later)}`);
       await shot('later-dose');
-      await shell(`am start -W -n ${pkg}/com.example.medtracker.MainActivity`);
-      const page = await ctx.localPage((p) => ctx.waitLocalReady(p));
-      await sleep(10_000);
+      await open();
       await shadeIs('the app opened', `s:${a}`, `s:${b}`);
       expect((await counts(`s:${a}`)).posted === 2, 'posted again by opening the app');
+      await close();
+    });
+
+    // The one case the update from 1.0 can't know (Miles 123163): it must work from this version on.
+    await ctx.step('rang, the app opened without taking it, closed, the next update: it is back', async () => {
+      const rows = (await shell(`cat /data/user_de/0/${pkg}/shared_prefs/reminders.xml`)).match(/name="rows">([^<]*)</)[1];
+      expect(!rows.includes(`s:${b}`), 'invalid setup: the page\'s list still has the row that rang');
+      const versions = await update(new2);
+      await shadeIs('opened without taking, then the next update', `s:${a}`, `s:${b}`);
+      r.openedFirst = { versions, ...(await counts(`s:${b}`)) };
+      expect(r.openedFirst.posted === 2 && r.openedFirst.alerted === 1, `posted and alerted ${JSON.stringify(r.openedFirst)}`);
+      await shot('opened-first-after');
+    });
+
+    await ctx.step('one taken in the app, then an update: only the open one is back', async () => {
+      const page = await open();
       await page.evaluate(async (slot) => {
         const med = (await window.apiCall('/api/medications', 'GET')).find((m) => m.name === 'QA pill 14');
         await window.apiCall('/api/medications/confirm-schedule', 'POST', { scheduled_at: new Date(slot * 1000).toISOString(), medication_ids: [med.id] });
@@ -155,14 +176,11 @@ export default async function updateReminders(ctx) {
       await until('the taken dose leaves the shade', async () => !(await shade()).includes(`s:${b}`));
       await close();
       await shadeIs('one taken in the app', `s:${a}`);
-    });
-
-    await ctx.step('the next update: the open one is back, the taken one is not', async () => {
-      const versions = await update(new2);
-      await shadeIs('after the next update', `s:${a}`);
-      r.next = { versions, ...(await counts(`s:${a}`)) };
-      expect(r.next.posted === 3 && r.next.alerted === 1, `posted and alerted ${JSON.stringify(r.next)}`);
-      await shot('next-after');
+      await update(new2);
+      await shadeIs('one taken, then an update', `s:${a}`);
+      r.taken = await counts(`s:${a}`);
+      expect(r.taken.posted === 4 && r.taken.alerted === 1, `posted and alerted ${JSON.stringify(r.taken)}`);
+      await shot('taken-after');
     });
 
     await ctx.step('swiped away: it stays away', async () => {

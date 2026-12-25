@@ -1476,7 +1476,8 @@ again (`results.reminderDueStart.tries`).
 **`update-reminders`** (bd med-7o4h; dispatch alone): real updates with a dose reminder in the
 shade and the app not opened. The workflow builds 1.0 twice from its own source and this tree twice.
 1.0 over 1.0 is the control: the shade is empty afterwards. This version over 1.0, and the next over
-this one, put the reminder back once, silently; one taken, cleared from the shade or snoozed stays away
+this one, put the reminder back once, silently, the latter also after the app was opened without
+taking the dose; one taken, cleared from the shade, tapped or snoozed stays away
 (`results.updateReminders.shades`; `dismissed` says whether the swipe worked or it took *Clear all*).
 
 **`extra-dose-not-taken`** (bd med-25pa; dispatch alone): an extra dose, logged by
