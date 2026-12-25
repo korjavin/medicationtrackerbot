@@ -186,13 +186,10 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             val s = store(context)
             val h = s.getString(HOST, null) ?: return
             val now = System.currentTimeMillis() / 1000
-            val posted = s.getLong(POSTED, 0)
+            val posted = mark(context, now)
             val rows = rows(context)
             // Due (the alarm may wake a little early), not posted yet, not stale after a long power-off.
-            val due = (0 until rows.length()).mapNotNull { rows.optJSONObject(it) }.filter {
-                val at = it.optLong("fireAtUnix")
-                at <= now + SLACK && at > posted && at >= now - STALE
-            }
+            val due = toRing(context, objects(rows), now).filter { it.optLong("fireAtUnix") in now - STALE..now + SLACK }
             val last = maxOf(posted, due.maxOfOrNull { it.optLong("fireAtUnix") } ?: 0L)
             // A row without a tag gets its own id, so none replaces another still in the shade; a tagged
             // row posts under its tag, so a repeat replaces its predecessor (and alerts again).
@@ -207,21 +204,29 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             Log.i("Notifications", "fire posted ${shown.size} of ${due.size} due through=$last of ${rows.length()} rows")
             val fresh = shown.filter { it.has("tag") }
             val still = inShade(s).filter { old -> fresh.none { it.getString("tag") == old.optString("tag") } }
-            save(context, s.edit().putLong(POSTED, last).putInt(NEXT_ID, id).putString(SHOWN, JSONArray(still + fresh).toString()))
+            val up = SystemClock.elapsedRealtime() / 1000
+            val heard = heard(s).filter { up - it.optLong(UP) <= QUIET + STALE } + due.map {
+                JSONObject().put("fireAtUnix", it.optLong("fireAtUnix")).put("tag", it.optString("tag")).put("medIds", it.optJSONArray("medIds")).put(UP, up)
+            }
+            save(context, s.edit().putLong(POSTED, last).putInt(NEXT_ID, id).putString(SHOWN, JSONArray(still + fresh).toString())
+                .putString(HEARD, JSONArray(heard).toString()))
             arm(context)
         }
     }
 
     /**
-     * Boot, app update and the exact-alarm grant clear or allow alarms: arm again from the stored rows.
+     * Boot, app update and the exact-alarm grant clear or allow alarms, and a clock set back moves [mark]: arm again
+     * from the stored rows.
      * Direct-boot aware: LOCKED_BOOT_COMPLETED arms before the first unlock; BOOT_COMPLETED after it
      * re-arms the same alarm (a no-op). A tap on a reminder posted while locked asks for the unlock
      * first — MainActivity (WebView, vault) is not direct-boot aware.
      */
     class Rearm : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
+            // [UP] counts from the boot.
+            if (intent.action == Intent.ACTION_LOCKED_BOOT_COMPLETED) save(context, store(context).edit().remove(HEARD))
             when (intent.action) {
-                Intent.ACTION_LOCKED_BOOT_COMPLETED, Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED,
+                Intent.ACTION_LOCKED_BOOT_COMPLETED, Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED, Intent.ACTION_TIME_CHANGED,
                 AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED -> arm(context)
             }
             // The boot took the alarm of a Take in its Undo minute with it.
@@ -265,8 +270,14 @@ class Notifications(private val activity: Activity, private val diag: (String) -
         private const val HOST = "host"
         private const val ROWS = "rows"
         private const val ASKED = "askedPermission"
-        /** The last posted row's fireAtUnix: a re-armed alarm never posts a row twice. */
+        /** The last posted row's fireAtUnix: a re-armed alarm never posts a row twice. Read through [mark]. */
         private const val POSTED = "postedThrough"
+        /** The rows that rang lately (tag, time, medicines) with [UP], for [toRing]: once the clock is set back, [POSTED] no longer covers them. */
+        private const val HEARD = "heard"
+        /** When a row of [HEARD] rang, in seconds since the boot: a clock nobody sets. */
+        private const val UP = "up"
+        /** With the clock set back, a dose does not ring again this soon after it rang (bd med-wxc5). */
+        private const val QUIET = 1800L
         /**
          * The tagged rows now in the shade, for [restore]: [ROWS] loses a row that has rung with the page's next list.
          * Rows without a tag are not kept: nothing tells when they are done.
@@ -341,6 +352,39 @@ class Notifications(private val activity: Activity, private val diag: (String) -
          */
         private fun save(c: Context, e: SharedPreferences.Editor): Boolean = FullDisk.save(c, store(c), e)
 
+        /**
+         * [POSTED] for a clock at [now]. Ahead of the clock (beyond [Fire]'s early wake), the clock was set back: rows up
+         * to it are to come again, so it is lowered (bd med-wxc5). By [SLACK] more than to now, for a row that came due
+         * before Android told us; what has rung is in [HEARD].
+         */
+        private fun mark(c: Context, now: Long): Long {
+            val s = store(c)
+            val posted = s.getLong(POSTED, 0)
+            if (posted <= now + SLACK) return posted
+            save(c, s.edit().putLong(POSTED, now - SLACK))
+            Log.i("Notifications", "clock set back: mark $posted lowered now=$now")
+            return now - SLACK
+        }
+
+        /**
+         * Those of [rows] still to ring: after the [mark], and not one whose medicines all rang at the same tag and time
+         * less than [QUIET] before the clock, set back, reaches that time again.
+         */
+        private fun toRing(c: Context, rows: List<JSONObject>, now: Long): List<JSONObject> {
+            val posted = mark(c, now)
+            val heard = heard(store(c))
+            val up = SystemClock.elapsedRealtime() / 1000
+            return rows.filter { row ->
+                val at = row.optLong("fireAtUnix")
+                at > posted && heard.none {
+                    it.optLong("fireAtUnix") == at && it.optString("tag") == row.optString("tag") && up + at - now - it.optLong(UP) < QUIET &&
+                        strings(it.optJSONArray("medIds")).containsAll(strings(row.optJSONArray("medIds")))
+                }
+            }
+        }
+
+        private fun heard(s: SharedPreferences) = objects(runCatching { JSONArray(s.getString(HEARD, "[]")) }.getOrNull())
+
         private fun manager(c: Context) = c.getSystemService(NotificationManager::class.java)
         private fun alarms(c: Context) = c.getSystemService(AlarmManager::class.java)
         private fun rows(c: Context) = runCatching { JSONArray(store(c).getString(ROWS, "[]")) }.getOrDefault(JSONArray())
@@ -400,10 +444,11 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             // Beyond [CAP] these are at most the rows of the last [CARRY] seconds: storage only, there is one alarm.
             val carried = if (openTags == null || s.getString(HOST, null) != host) emptyList() else {
                 val live = tags(openTags) + objects(items).mapNotNull { tag(it.opt("tag")) }
-                val from = maxOf(s.getLong(POSTED, 0) + 1, now - CARRY)
-                objects(rows(c)).filter {
+                val from = now - CARRY
+                val new = toRing(c, objects(keep), now)
+                toRing(c, objects(rows(c)), now).filter {
                     val again = it.has(AGAIN) // may be due a few seconds ahead
-                    it.optLong("fireAtUnix") in from..(if (again) now + SLACK + 1 else now) && it.optString("tag") in live && !(again && soon(keep, it, from, now))
+                    it.optLong("fireAtUnix") in from..(if (again) now + SLACK + 1 else now) && it.optString("tag") in live && !(again && soon(new, it, from, now))
                 }
             }
             carried.forEach { keep.put(it) }
@@ -607,8 +652,8 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             return true
         }
 
-        /** [rows] has a reminder of [row]'s tag for all its doses, not rung yet (from [from] on) and due within [SOON]. */
-        private fun soon(rows: JSONArray, row: JSONObject, from: Long, now: Long) = objects(rows).any {
+        /** [rows], those [toRing], has a reminder of [row]'s tag for all its doses, from [from] on and due within [SOON]. */
+        private fun soon(rows: List<JSONObject>, row: JSONObject, from: Long, now: Long) = rows.any {
             it.optString("tag") == row.optString("tag") && it.optLong("fireAtUnix") in from..now + SOON &&
                 strings(it.optJSONArray("medIds")).containsAll(strings(row.optJSONArray("medIds")))
         }
@@ -622,9 +667,9 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             val s = store(c)
             val now = System.currentTimeMillis() / 1000
             val rows = rows(c)
-            val from = s.getLong(POSTED, 0) + 1
+            val from = mark(c, now) + 1
             if (s.getString(HOST, null) != host || row.optLong("fireAtUnix") < now - STALE) return
-            if (soon(rows, row, maxOf(from, now - STALE), now)) return arm(c).let {} // no alarm when a full phone lost the mark
+            if (soon(toRing(c, objects(rows), now), row, now - STALE, now)) return arm(c).let {} // no alarm when a full phone lost the mark
             val back = JSONObject(row.toString()).put("fireAtUnix", maxOf(now, from)).put(AGAIN, true)
             val open = queued(s, host).fold(JSONArray().put(back)) { list, a -> edit(list, a, emptySet()) }
             if (open.length() == 0) return
@@ -642,7 +687,7 @@ class Notifications(private val activity: Activity, private val diag: (String) -
         fun clear(c: Context) {
             manager(c).cancelAll()
             val s = store(c)
-            val e = s.edit().remove(HOST).remove(ROWS).remove(POSTED).remove(SHOWN)
+            val e = s.edit().remove(HOST).remove(ROWS).remove(POSTED).remove(SHOWN).remove(HEARD)
             s.all.keys.filter { it.startsWith(QUEUE) }.forEach { e.remove(it) }
             if (!save(c, e)) c.createDeviceProtectedStorageContext().deleteSharedPreferences(PREFS)
             if (!migrated) c.deleteSharedPreferences(PREFS) // else a later [store] would still move the old list here
@@ -687,7 +732,7 @@ class Notifications(private val activity: Activity, private val diag: (String) -
                 val now = System.currentTimeMillis() / 1000
                 val from = maxOf(now - WEEK, now - SystemClock.elapsedRealtime() / 1000)
                 val was = if (before != 0L) inShade(s) else
-                    latestPerTag(objects(rows(c)).filter { it.has("tag") && it.optLong("fireAtUnix") in from..s.getLong(POSTED, 0) })
+                    latestPerTag(objects(rows(c)).filter { it.has("tag") && it.optLong("fireAtUnix") in from..mark(c, now) })
                 val open = if (host == null || !notifying(c)) emptyList() else was.filterNot { TodayWidget.silences(c, host, it) }
                 val marked = s.edit().putLong(RESTORED, update).putString(SHOWN, JSONArray(open).toString()).commit()
                 if (marked) open.forEach { post(c, host!!, it.getString("tag"), 0, it, quiet = true) }
@@ -742,8 +787,7 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             alarms(c).cancel(pi)
             val rows = rows(c)
             val now = System.currentTimeMillis() / 1000
-            val floor = maxOf(store(c).getLong(POSTED, 0), now - STALE)
-            val due = (0 until rows.length()).mapNotNull { rows.optJSONObject(it)?.optLong("fireAtUnix") }.filter { it > floor }
+            val due = toRing(c, objects(rows), now).map { it.optLong("fireAtUnix") }.filter { it > now - STALE }
             val next = due.minOrNull()
             if (!notifying(c) || next == null) return 0
             // Exact when AlarmManager allows it. After a reboot it refuses exact alarms for a while

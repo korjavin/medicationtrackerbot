@@ -3,9 +3,12 @@
 // 1. app open, back by 10 minutes and by 5 hours: B, added after the change, rings at its time; A, when its time
 //    comes again: quiet after 10 minutes, rings after 5 hours;
 // 2. app closed, the clock 5 hours ahead for a while, then right again: B, passed over meanwhile, rings at its time;
-// 3. a correction by 3 seconds right after the ring: A does not ring twice.
+// 3. a correction by 3 seconds right after the ring: A does not ring twice;
+// 4. back by 5 hours: B snoozed in the app rings at the snooze end, its hourly repeat rings, and the next repeat,
+//    silenced by a Take on the widget, rings right after Undo. After 10 minutes back, A's hourly repeat rings too.
 // The clock is moved over the waits in between; each ring itself is reached by the running clock.
-// results.clockSetBack has every case with the shell's own lines.
+// results.clockSetBack has every case with the shell's own lines, and `gap`: seconds from the clock change to the
+// moment the shell lowered its mark. Until then a dose that comes due would be missed; the shell allows for 5.
 
 const DE_PREFS = `/data/user_de/0/${process.env.QA_PKG || 'com.example.medtracker'}/shared_prefs/reminders.xml`;
 const HOUR = 3600;
@@ -31,7 +34,8 @@ export default async function clockSetBack(ctx) {
   /** The shell's lines since the mark, in the order they were written: the clock says nothing about it here. */
   const mark = async (name) => { await shell(`log -t QACLOCK ${name}`); return name; };
   const lines = async (name) => (await shell('logcat -d -v epoch -s Notifications:I QACLOCK:I')).split(new RegExp(`QACLOCK *: ${name}\\b`)).pop()
-    .split('\n').filter((l) => /: (fire|arm|schedule) /.test(l)).map((l) => l.trim());
+    .split('\n').filter((l) => /: (fire|arm|schedule|clock) /.test(l)).map((l) => l.trim());
+  const gap = (log, unix) => log.filter((l) => l.includes(': clock set back')).map((l) => +(parseFloat(l) - unix).toFixed(3))[0];
   const rings = (log, slot) => log.filter((l) => new RegExp(`: fire posted [1-9]\\d* of \\d+ due through=${slot} `).test(l)).length;
   const close = async () => {
     await shell('input keyevent KEYCODE_HOME');
@@ -66,6 +70,8 @@ export default async function clockSetBack(ctx) {
   await shell(`appops set ${pkg} SCHEDULE_EXACT_ALARM allow`);
   await shell('logcat -G 16M');
   await shell('settings put global auto_time 0');
+  await shell(`appwidget grantbind --package ${pkg} --user 0`);
+  await shell('settings put global heads_up_notifications_enabled 0'); // a reminder's own Take over the widget
   // The scene seeds a vault (no first run); then the plain app, whose clock is not pinned.
   await ctx.step('local mode', async () => {
     await ctx.launchLocal('today');
@@ -104,17 +110,18 @@ export default async function clockSetBack(ctx) {
       await until(a + 10);
       const aRang = rings(await lines(`${name}-a`), a);
       await mark(`${name}-b`);
-      const from = await deviceNow();
-      await setClock(from - back);
+      const to = (await deviceNow()) - back;
+      await setClock(to);
       await sleep(5000);
       const b = await nextMinute();
       await newDose(page, b);
       await until(b + 20);
       const log = await lines(`${name}-b`);
-      const t = { name, a, back, b, aRang, bRang: rings(log, b), bInShade: await inShade(b), aAtOnce: rings(log, a), log };
+      const t = { name, a, back, b, gap: gap(log, to), aRang, bRang: rings(log, b), bInShade: await inShade(b), aAtOnce: rings(log, a), log };
       await ctx.shot(name);
       t.aAgain = await comesAgain(a, `${name}-again`);
-      done(t, { aRang: 1, bRang: 1, bInShade: true, aAtOnce: 0, aAgain: again });
+      t.aRepeat = await comesAgain(a + HOUR, `${name}-repeat`);
+      done(t, { aRang: 1, bRang: 1, bInShade: true, aAtOnce: 0, aAgain: again, aRepeat: 1 });
     });
   }
 
@@ -131,10 +138,11 @@ export default async function clockSetBack(ctx) {
     await until(a + 10);
     const ahead = await lines(`${name}-a`);
     await mark(`${name}-b`);
-    await setClock((await deviceNow()) - 5 * HOUR);
+    const to = (await deviceNow()) - 5 * HOUR;
+    await setClock(to);
     await until(b + 20);
     const log = await lines(`${name}-b`);
-    const t = { name, a, b, aRang: rings(ahead, a), bAhead: rings(ahead, b), bRang: rings(log, b), bInShade: await inShade(b), aAtOnce: rings(log, a), ahead, log };
+    const t = { name, a, b, gap: gap(log, to), aRang: rings(ahead, a), bAhead: rings(ahead, b), bRang: rings(log, b), bInShade: await inShade(b), aAtOnce: rings(log, a), ahead, log };
     t.aAgain = await comesAgain(a, `${name}-again`);
     done(t, { aRang: 1, bRang: 1, bInShade: true, aAtOnce: 0, aAgain: 1 });
   });
@@ -150,6 +158,63 @@ export default async function clockSetBack(ctx) {
     await until(a + 20);
     const log = await lines(name);
     done({ name, a, clock, aRang: rings(log, a), log }, { aRang: 1 });
+  });
+
+  await ctx.step('back by 5 h: a snooze, a repeat and an Undo on the widget', async () => {
+    const name = 'snooze-repeat-undo';
+    const page = await start();
+    // Only this case's doses, or the widget's Take could be another one's.
+    await page.evaluate(async () => {
+      const v = JSON.parse(await window.CloudVault.exportAll({ includeSecrets: false }));
+      v.data.medications.items = [];
+      v.data.medications.intakes = [];
+      return window.CloudVault.importAll(JSON.stringify(v), { mode: 'replace' });
+    });
+    const a = await nextMinute();
+    await newDose(page, a);
+    await until(a + 10);
+    await setClock((await deviceNow()) - 5 * HOUR);
+    await sleep(5000);
+    const b = await nextMinute();
+    await newDose(page, b);
+    await until(b + 10);
+    const next = async (from) => {
+      const at = (await stored()).filter((x) => x.tag === `s:${b}` && x.fireAtUnix > from).map((x) => x.fireAtUnix).sort((x, y) => x - y)[0];
+      expect(at && at < a, `no row before the old mark: ${at}`);
+      return at;
+    };
+    const t = { name, a, b };
+    t.snoozed = await page.evaluate(async (s) => {
+      const med = (await window.apiCall('/api/medications')).find((x) => x.name === `QA clock ${s}`);
+      return (await window.apiCall('/api/doses/act', 'POST', { occ_ids: [`intake-${med.id}-${s}`], action: 'snooze', minutes: 10 })).updated;
+    }, b);
+    await sleep(5000);
+    t.end = await next(await deviceNow());
+    expect(Math.abs(t.end - b - 600) < 60, `no row at the snooze end: ${t.end - b}`);
+    t.snoozeRang = await comesAgain(t.end, `${name}-snooze`);
+    t.repeat = await next(t.end);
+    t.repeatRang = await comesAgain(t.repeat, `${name}-repeat`);
+    const last = await next(t.repeat);
+
+    // The widget: as widget-take does it, without the launcher, which stops responding and covers it.
+    const { device } = ctx;
+    await close();
+    await setClock(last - 45);
+    await shell(`am force-stop com.google.android.apps.nexuslauncher; am start -W -f 0x10008000 -n ${pkg}/com.example.medtracker.QaWidgetHost`);
+    await ctx.waitFor({ text: 'Take' }, 30_000);
+    await setClock(last - 15);
+    await mark(`${name}-undo`);
+    await device.tap({ text: 'Take' });
+    await ctx.waitFor({ text: 'Undo' }, 15_000);
+    await until(last + 5);
+    const counts = async () => (await lines(`${name}-undo`)).map((l) => l.match(/fire posted (\d+) of [1-9]/)?.[1]).filter(Boolean).join();
+    t.beforeUndo = await counts();
+    await device.tap({ text: 'Undo' });
+    await sleep(20_000);
+    t.afterUndo = await counts();
+    t.log = await lines(`${name}-undo`);
+    await ctx.shot(name);
+    done(t, { snoozed: 1, snoozeRang: 1, repeatRang: 1, beforeUndo: '0', afterUndo: '0,1' });
   });
 
   ctx.log('clockSetBack', JSON.stringify(r, null, 2));
