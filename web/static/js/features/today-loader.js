@@ -28,7 +28,7 @@
 // in-flight guard (refreshInFlight) that coalesces concurrent loadToday() runs
 // into one rerun after the pass (rerunPending), and the wall-clock repaint
 // interval handle (repaintTick).
-let _todayLoaderState = { unsubscribe: null, refreshInFlight: false, rerunPending: false, repaintTick: null, filled: false, unread: false }; // module-state: Today subscription handle + refetch in-flight guard + pending rerun + repaint tick handle + a refetch has settled + it could not read what is due
+let _todayLoaderState = { unsubscribe: null, refreshInFlight: false, rerunPending: false, repaintTick: null, filled: false, unread: false, started: 0, drawn: 0 }; // module-state: Today subscription handle + refetch in-flight guard + pending rerun + repaint tick handle + a refetch has settled + it could not read what is due + number of the drawing last started / last drawn
 
 function todayFoodKey(nowDate) {
     const d = nowDate || new Date();
@@ -469,6 +469,7 @@ async function _todayRender(foodKey, settled) {
     const root = document.getElementById('today-content');
     const local = document.documentElement.classList.contains('wg-local-vault');
     if (!root || !window.TodayDashboard) return { rendered: false };
+    const mine = ++_todayLoaderState.started;
     const { bootstrap, swrCaches, latestCacheTimestamp, cardOrder } = await _todayReadCaches(foodKey);
     const online = typeof navigator !== 'undefined' ? navigator.onLine !== false : true;
     const nowMs = Date.now();
@@ -500,7 +501,13 @@ async function _todayRender(foodKey, settled) {
     state.startHere = await Promise.resolve()
         .then(() => apiCall('/api/today/start-here', 'GET'))
         .catch(() => null);
-    window.TodayDashboard.renderToday(state, root, { now: nowMs, cardOrder, offline: !online && !local, settled: settled === true });
+    // An older drawing never replaces a newer one: its caches were read before
+    // (bd med-4g8q). Compared with what was drawn, not started: a newer one that
+    // fails must not take the only drawing with it. The caller goes on as usual.
+    if (mine > _todayLoaderState.drawn) {
+        window.TodayDashboard.renderToday(state, root, { now: nowMs, cardOrder, offline: !online && !local, settled: settled === true });
+        _todayLoaderState.drawn = mine;
+    }
     return { rendered: true, local, bootstrap, swrCaches, online };
 }
 

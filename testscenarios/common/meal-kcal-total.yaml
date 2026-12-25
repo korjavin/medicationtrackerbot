@@ -9,8 +9,9 @@ steps:
 invariants:
   - The meal's kcal is in today's total right after saving
   - A meal logged now counts toward today, not only in the list
+  - The meal stays in the list and in the total, also when the app came to the front right before Save
 covered_by:
-  web: web/static/js/tests/cloud.shim-contract.food-log.test.js#the Food day header and the Today Fuel tile include the meal right after saving
-  android: android/qa/scenarios/core-local.mjs#meal
-  ios: ios/UITests/FlowQACoreLocalTests.swift#testCoreLocal
-source: [Zulip 11272, med-mc9l]
+  web: web/static/js/tests/cloud.shim-contract.food-log.test.js#the Food day header and the Today Fuel tile include the meal right after saving  # the app coming to the front right before Save: the same file; an older load finishing last: web/static/js/tests/features.food-log.test.js
+  android: manual  # partial: android/qa/scenarios/core-local.mjs#meal saves a meal and checks the total; missing: bringing the app to the front right before Save, then the meal still in the list
+  ios: manual  # partial: ios/UITests/FlowQACoreLocalTests.swift#testCoreLocal, missing as for Android
+source: [Zulip 11272, med-mc9l, med-4g8q]
