@@ -513,6 +513,137 @@ class AppRestartTest {
         assertNull("spent", shell.getString(Invite.ERASE_HOST_KEY, null))
     }
 
+    private val account = "a.example.com"
+    private val minute = 60_000L
+    private val stamp get() = shell.getLong(Invite.ERASE_AT_KEY, 0)
+    private fun joined() = activity(local = false).also { MainActivity::class.java.getDeclaredField("host").apply { isAccessible = true }.set(it, account) }
+    private fun arm(ago: Long, host: String = account) =
+        (System.currentTimeMillis() - ago).also { shell.edit().putString(Invite.ERASE_HOST_KEY, host).putLong(Invite.ERASE_AT_KEY, it).commit() }
+    private fun send(a: MainActivity, op: String, args: JSONObject, replies: MutableList<JSONObject> = mutableListOf()) = replies.also {
+        MainActivity::class.java.declaredMethods.single { it.name == "onBridge" }.apply { isAccessible = true }
+            .invoke(a, JSONObject().put("op", op).put("id", 1).put("args", args).toString(), Uri.parse("https://$account/"), true, { s: String -> replies += JSONObject(s); Unit })
+        if (op == "local.erase") afterTheLog()
+    }
+    private fun erase(a: MainActivity) = send(a, "local.erase", JSONObject().put("enrolled", true))
+    /** A whole try: the wipe page ends with [title]; the one answer, "true" or the error. */
+    private fun tryErase(a: MainActivity, title: String): String {
+        val replies = erase(a)
+        assertEquals("answers after the wipe", 0, replies.size)
+        LocalStateTest.WipeView.wiped(c, title)
+        return replies.single().let { it.optString("error").ifEmpty { it.get("result").toString() } }
+    }
+
+    /** bd med-4kmt.25 E1: the 10 minutes count from the last failed try. */
+    @Test
+    @Config(shadows = [LocalStateTest.WipeView::class])
+    fun aFailedJoinEraseCanBeTriedAgainForTenMoreMinutes() {
+        val a = joined()
+        val old = arm(9 * minute)
+        assertEquals("erase failed", tryErase(a, "wg-wipe-failed"))
+        assertTrue("counted from the failure", stamp - old >= 9 * minute)
+        shell.edit().putLong(Invite.ERASE_AT_KEY, stamp - 2 * minute).commit() // 11 minutes after the leave, 2 after the failure
+        assertEquals("true", tryErase(a, "wg-wiped"))
+        assertFalse("spent", shell.contains(Invite.ERASE_HOST_KEY) || shell.contains(Invite.ERASE_AT_KEY))
+    }
+
+    /** bd med-4kmt.25 E2: asked for and not done is never answered as done. */
+    @Test
+    @Config(shadows = [LocalStateTest.WipeView::class])
+    fun anExpiredJoinEraseWipesNothingAndSaysSoEachTime() {
+        val a = joined()
+        val f = setAside()
+        LocalState.set(c, LocalState.HAS_DATA)
+        for (ago in listOf(11 * minute, -5 * minute)) { // too late; the clock set back before the leave
+            val at = arm(ago)
+            for (i in 1..2) {
+                assertEquals("erase expired", erase(a).single().getString("error"))
+                assertFalse(LocalWipe.gate.busy)
+                assertEquals("kept, its time unchanged", account to at, shell.getString(Invite.ERASE_HOST_KEY, null) to stamp)
+            }
+        }
+        assertTrue(f.exists())
+        assertEquals(LocalState.HAS_DATA, LocalState.get(c))
+        arm(0, "b.example.com") // E3: another account's
+        assertTrue(erase(a).single().getBoolean("result"))
+        assertFalse(shell.contains(Invite.ERASE_HOST_KEY))
+        assertTrue(f.exists())
+    }
+
+    /** The time runs out while the wipe runs: a failure revives nothing, a success still cleans up. */
+    @Test
+    @Config(shadows = [LocalStateTest.WipeView::class])
+    fun aJoinEraseThatOutlivesItsTime() {
+        val a = joined()
+        for ((title, answer) in listOf("wg-wipe-failed" to "erase failed", "wg-wiped" to "true")) {
+            shell.edit().putString(MainActivity.LEAVE_HOST_KEY, "old.example.com").commit()
+            val at = arm(Invite.ERASE_TTL_MS - 3000)
+            val replies = erase(a)
+            assertEquals("the wipe runs", 0, replies.size)
+            Thread.sleep(3200)
+            LocalStateTest.WipeView.wiped(c, title)
+            assertEquals(answer, replies.single().let { it.optString("error").ifEmpty { it.get("result").toString() } })
+            if (answer == "true") assertFalse(shell.contains(Invite.ERASE_HOST_KEY) || shell.contains(MainActivity.LEAVE_HOST_KEY))
+            else assertEquals(account to at, shell.getString(Invite.ERASE_HOST_KEY, null) to stamp)
+        }
+    }
+
+    /** Try again while the first wipe still runs: refused, and the first one's end still counts as its own. */
+    @Test
+    @Config(shadows = [LocalStateTest.WipeView::class])
+    fun aSecondTryDuringTheWipeChangesNothing() {
+        val a = joined()
+        val at = arm(minute)
+        val first = erase(a)
+        assertEquals("erase failed", erase(a).single().getString("error"))
+        assertEquals("no new time", at, stamp)
+        LocalStateTest.WipeView.wiped(c)
+        assertTrue(first.single().getBoolean("result"))
+        assertFalse("spent", shell.contains(Invite.ERASE_HOST_KEY))
+    }
+
+    /** The cleanup deletes a leave stash from before the join, not one this account's page wrote for the next local records. */
+    @Test
+    @Config(shadows = [LocalStateTest.WipeView::class])
+    fun aJoinEraseKeepsALeaveStashWrittenSinceTheJoin() {
+        val file = File(c.noBackupFilesDir, "leave/vault.json")
+        val flag = MainActivity::class.java.getDeclaredField("leaveStashed").apply { isAccessible = true }
+        flag.setBoolean(null, false)
+        try {
+            val a = joined()
+            file.parentFile!!.mkdirs()
+            file.writeText("{}")
+            arm(minute)
+            assertEquals("true", tryErase(a, "wg-wiped"))
+            assertFalse("from before the join", file.exists())
+            assertTrue(send(a, "leave.stash", JSONObject().put("vault", "{}")).single().getBoolean("result"))
+            arm(minute)
+            assertEquals("true", tryErase(joined(), "wg-wiped")) // another activity of this process
+            assertTrue("this account's", file.exists())
+        } finally {
+            flag.setBoolean(null, false)
+            file.delete()
+        }
+    }
+
+    /** A full phone: the new time reaches the disk with the spare's room; refused, the next process has the older one, never none. */
+    @Test
+    @Config(shadows = [LocalStateTest.WipeView::class])
+    fun aFailedJoinEraseOnAFullPhoneIsNeverForgotten() {
+        for (spare in listOf(true, false)) {
+            LocalState.set(c, LocalState.NONE) // else the wipe itself needs room
+            val old = arm(9 * minute)
+            FullDisk.save(c, shell, shell.edit()) // makes the spare
+            val phone = FullPhone(File(dir, "shell.xml"), spare)
+            try {
+                assertEquals("erase failed", tryErase(joined(), "wg-wipe-failed"))
+            } finally {
+                phone.end()
+            }
+            assertEquals(account, shell.getString(Invite.ERASE_HOST_KEY, null))
+            if (spare) assertTrue("the new time", stamp - old >= 9 * minute) else assertEquals("the older time", old, stamp)
+        }
+    }
+
     /** The disk refused the message, so only the launch brought it: stored as soon as there is room. */
     @Test
     fun aCarriedMessageIsStoredAtTheNextChance() {
