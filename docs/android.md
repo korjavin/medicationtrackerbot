@@ -3003,8 +3003,8 @@ is installed **next to** the app; the run's artifact `medtracker-test-app` holds
   and add-device links (they stay the real app's), push, the free trial, and writing to Health
   Connect (the real app would import those readings). Reading from Health Connect works.
 - Its records, reminders, widget and permissions are its own. Its icon and its reminders say
-  *TEST Med Tracker* (the workflow changes the title in the bundled `reminders.js`); texts inside it still say
-  "Med Tracker". A medicine entered in both
+  *TEST Med Tracker* (the workflow changes the title in the bundled `reminders.js`); texts inside it, and the
+  test notification from Settings, still say "Med Tracker". A medicine entered in both
   apps reminds twice.
 - `android/check-test-app.sh` checks the built APK in every run; QA scenario `test-app` installs it
   next to the app on the emulator: reminders of both, an update, the removal.

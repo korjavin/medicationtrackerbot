@@ -150,6 +150,7 @@ export default async function testApp(ctx) {
       r.opened = {};
       for (const [p, name] of [[test, TEST], [pkg, REAL]]) {
         await shell('input keyevent KEYCODE_HOME');
+        await sleep(2000); // HOME closes an open shade; opened while it closes, it stays shut
         await shell('cmd statusbar expand-notifications');
         await sleep(2000);
         await device.tap({ text: new RegExp(`.*${name}.*`) }, { timeout: 15_000 });
