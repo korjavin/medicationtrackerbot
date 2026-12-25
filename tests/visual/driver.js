@@ -50,7 +50,7 @@
         ? bridge.postMessage({ op: 'invite.pending', args: {} }).catch(() => null) : null;
     // PROBE med-3kp4, never merged: what happened around the not-logged dialog.
     const trace = [];
-    const mark = (e) => { if (trace.length < 80) trace.push(`${Math.round(window.performance.now())} ${e}`); };
+    const mark = (e) => { if (trace.length < 150) trace.push(`${Math.round(window.performance.now())} ${e}`); };
     const spy = () => {
         const ln = window.LocalNotifications;
         if (ln && typeof ln.actions === 'function' && !ln.actions.wgQA) {
@@ -66,7 +66,7 @@
             const real = window.safeConfirm;
             window.safeConfirm = (msg, cb, opts) => {
                 mark(`safeConfirm "${opts && opts.title}"`);
-                return real(msg, cb && ((ok) => { mark(`dialog answered ${ok}`); return cb(ok); }), opts);
+                return real(msg, cb && ((ok) => { mark(`dialog answered ${ok} by ${String(new Error().stack).replace(/\s+/g, ' < ').slice(0, 400)}`); return cb(ok); }), opts);
             };
             window.safeConfirm.wgQA = true;
         }

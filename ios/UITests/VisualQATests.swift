@@ -46,9 +46,18 @@ final class VisualQATests: XCTestCase {
 
     func testScenes() throws {
         continueAfterFailure = true
+        let began = Date()
         try executeScenes(requested: ProcessInfo.processInfo.environment["WG_QA_SCENES"]) { scene in
-            // PROBE med-3kp4, never merged: many launches of the scenes in question.
-            for i in 1...(scene.name.hasPrefix("today-take-not-logged") ? 34 : 1) {
+            // PROBE med-3kp4, never merged: many launches of the scenes in question,
+            // each up to its minute of the test, so the job's 60 min cap never eats the reports.
+            let plan: [String: (rounds: Int, minutes: Double)] = [
+                "today-take-not-logged": (10, 6),
+                "today-take-not-logged-several": (48, 24),
+                "today-take-not-logged-open-meds": (48, 42),
+            ]
+            let (rounds, minutes) = plan[scene.name] ?? (1, 42)
+            for i in 1...rounds {
+                if i > 1 && Date().timeIntervalSince(began) > minutes * 60 { break }
                 round = i == 1 ? "" : "-r\(i)"
                 run(scene)
             }
