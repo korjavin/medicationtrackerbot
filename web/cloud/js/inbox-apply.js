@@ -621,19 +621,18 @@ const canonicalArgs = (args) => JSON.stringify(args, (key, v) => {
 });
 
 // Call `o`'s arguments, but each time that call `c` was refused for (it was still
-// ahead) is only a clock time in the person's zone, without its day. "now" and no
-// time count as that same time: the refusal tells the model to send "now".
-function argsButDay(o, c) {
-  const rows = ({ input }) => [input, ...(Array.isArray(input.updates) ? input.updates : [])];
-  const refused = rows(c);
-  const [input, ...updates] = rows(o).map((row, i) => {
+// ahead) is only a clock time in the person's zone, without its day. No time is
+// "now"; with `allNow` every one of them is.
+function argsButDay(o, c, allNow) {
+  const [input, ...updates] = [o.input, ...(Array.isArray(o.input.updates) ? o.input.updates : [])].map((row, i) => {
     const out = { ...row };
     for (const { name } of c.ahead.filter((a) => a.row === i)) {
-      const isNow = !out[name] || String(out[name]).trim().toLowerCase() === 'now';
-      const ms = Date.parse(isNow ? refused[i][name] : out[name]);
-      if (Number.isNaN(ms)) continue;
-      const { hour, minute } = localDateTimeParts(ms, c.timeZone);
-      out[name] = `${hour}:${minute}:${ms % 60000}`;
+      const ms = Date.parse(out[name]);
+      if (allNow || !out[name] || String(out[name]).trim().toLowerCase() === 'now') out[name] = 'now';
+      else if (!Number.isNaN(ms)) {
+        const { hour, minute } = localDateTimeParts(ms, c.timeZone);
+        out[name] = `${hour}:${minute}:${ms % 60000}`;
+      }
     }
     return out;
   });
@@ -786,14 +785,21 @@ function takenInstead(calls, c) {
 }
 
 // savedOnAnotherDay: a call refused for a time still ahead, and every failed call
-// like it, has a save of its own in a later round.
+// that differs from it only in that time, has a save of its own in a later round:
+// one with the same clock time, or one with "now", which the refusal asks for.
 function savedOnAnotherDay(calls, c) {
-  const args = argsButDay(c, c);
-  const alike = calls.filter((o) => o.op === c.op && argsButDay(o, c) === args);
+  const now = argsButDay(c, c, true);
+  const alike = calls.filter((o) => o.op === c.op && argsButDay(o, c, true) === now);
   return alike.every((o) => {
     if (inPlace(o)) return true;
-    const from = alike.filter((x) => x.round >= o.round);
-    return from.filter((x) => x.outcome === 'saved' && x.round > o.round).length >= from.filter((x) => !inPlace(x)).length;
+    const missing = { [now]: 0 }; // per clock time: failed calls less later saves
+    for (const x of alike.filter((y) => y.round >= o.round)) {
+      const key = argsButDay(x, c);
+      const saved = x.outcome === 'saved' && x.round > o.round;
+      missing[key] = (missing[key] || 0) + (saved ? -1 : Number(!inPlace(x)));
+    }
+    const { [now]: nows, ...others } = missing;
+    return Object.values(others).reduce((n, m) => n + Math.max(0, m), nows) <= 0;
   });
 }
 

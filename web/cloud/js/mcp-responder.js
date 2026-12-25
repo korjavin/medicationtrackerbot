@@ -548,13 +548,13 @@ const AHEAD_MARGIN_MS = 5 * 60 * 1000;
 // Which of them are still ahead: { row, name }, row 0 is the input itself, 1 the
 // first of updates[]. A bare date counts as the person's day. A row that stores
 // no such time (a skipped dose, a snooze) is left out.
-function timesAhead(input, nowMs, timeZone) {
-  if (['skip', 'snooze', 'undo'].includes(input.action)) return [];
+function timesAhead(op, input, nowMs, timeZone) {
+  if (op.id === 'medications.doses.act' && ['skip', 'snooze', 'undo'].includes(input.action)) return [];
   const today = resolveToken(0, true, nowMs, timeZone);
   const isAhead = (time) => (/^\d{4}-\d{2}-\d{2}$/.test(time) ? time > today
     : new Date(time).getTime() > nowMs + AHEAD_MARGIN_MS);
   return [input, ...(Array.isArray(input.updates) ? input.updates : [])]
-    .flatMap((r, row) => (isPlainObject(r) && (!r.status || r.status === 'TAKEN')
+    .flatMap((r, row) => (isPlainObject(r) && (!row || !r.status || r.status === 'TAKEN')
       ? PAST_FIELDS.filter((name) => isAhead(r[name])).map((name) => ({ row, name })) : []));
 }
 
@@ -717,7 +717,7 @@ export function createDispatcher({ router, now = Date.now }) {
         }
         // Shortly after midnight a model that takes the UTC date for the person's
         // sends last evening's dose as "today 23:00".
-        const ahead = timesAhead(input, now(), timeZone);
+        const ahead = timesAhead(op, input, now(), timeZone);
         if (ahead.length) {
           throw Object.assign(new MCPError(-32602, `write op "${op.id}" rejected, nothing was stored: ${[...new Set(ahead.map((a) => a.name))].join(', ')} is still ahead for the user. `
             + 'If they mean the evening that has just passed, send "yesterday HH:MM"; if it happened just now, send "now".'), { ahead });
