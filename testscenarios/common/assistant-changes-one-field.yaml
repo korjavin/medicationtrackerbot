@@ -1,0 +1,21 @@
+id: assistant-changes-one-field
+title: An assistant that changes one thing about a medicine leaves the rest of it as it was
+platforms: [web, android, ios]
+preconditions:
+  - The voice assistant, the Telegram assistant or a connected AI app works
+  - A medicine with a start date, an end date, a pack size, tracked stock and the time-zone policy "strict"
+steps:
+  - "Tell the assistant \"raise the dose to 10 mg\""
+  - "Say \"it has no end date any more\""
+  - "Say \"stop counting my pills\""
+  - "Ask for the dose it already has"
+invariants:
+  - "After the first step only the dosage is new: dates, pack size, stock, archive state and time-zone policy are as before"
+  - Each later request changes only the field it names
+  - The operation's answer names each changed field with its old and new value, and is empty when nothing changed
+  - Saving the medicine in the app's own editor stores what the form shows, emptied fields included
+covered_by:
+  web: web/static/js/tests/cloud.shim-contract.mcp-dispatcher.test.js#an assistant changes one field of a medicine  # voice and AI apps; Telegram: web/cloud/js/tests/inbox-apply.test.js; the editor: web/static/js/tests/cloud.shim-contract.meds.test.js
+  android: web/static/js/tests/cloud.shim-contract.mcp-dispatcher.test.js  # shared web code, no native part
+  ios: web/static/js/tests/cloud.shim-contract.mcp-dispatcher.test.js  # shared web code, no native part
+source: [med-f840]

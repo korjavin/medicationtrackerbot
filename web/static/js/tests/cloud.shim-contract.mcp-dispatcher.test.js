@@ -114,6 +114,42 @@ describe.each(['voice', 'MCP'])('an assistant logs a dose of a planned medicine 
         expect(error.message).toContain('medications.log_past again with "extra": true');
     }
 
+    // bd med-f840: only the fields that are sent change.
+    describe('an assistant changes one field of a medicine', () => {
+        const DAY = 86400000;
+        const FULL = { archived: true, supplement: true, start_date: iso(at(0) - 9 * DAY), end_date: iso(at(0) + 9 * DAY), pack_size: 28, tz_shift_policy: 'strict' };
+        const stored = async () => (await env.records.list('medication')).find((m) => m.recordId === 1);
+        const change = async (params) => {
+            const { result, error } = await handleRequest(dispatcher, { jsonrpc: '2.0', id: 1, method: 'mcp_call', params: { op: 'medications.update', mode: 'write', intent: 'the person said so', path_params: { id: 1 }, params } });
+            expect(error).toBeUndefined();
+            return result.result;
+        };
+        let before;
+        beforeEach(async () => {
+            before = { ...await stored(), ...FULL, clientTs: 2 };
+            await env.records.put('medication', before);
+        });
+
+        it('a new dosage keeps the dates, the archive, the time-zone policy and the stock, and the answer names it', async () => {
+            expect(await change({ dosage: '20mg' })).toEqual({ status: 'updated', changed: [{ field: 'dosage', old: '10mg', new: '20mg' }] });
+            expect(await stored()).toMatchObject({ ...before, clientTs: nowMs, dosage: '20mg' });
+        });
+
+        it('null clears the dates, the pack size and the stock tracking, and nothing else', async () => {
+            expect((await change({ start_date: null, end_date: null, pack_size: null, inventory_count: null })).changed).toEqual([
+                { field: 'start_date', old: FULL.start_date, new: null },
+                { field: 'end_date', old: FULL.end_date, new: null },
+                { field: 'inventory_count', old: 10, new: null },
+                { field: 'pack_size', old: 28, new: null },
+            ]);
+            expect(await stored()).toMatchObject({ ...before, clientTs: nowMs, start_date: null, end_date: null, pack_size: null, inventory_count: null });
+        });
+
+        it('the value it already has: the answer says nothing changed', async () => {
+            expect(await change({ dosage: '10mg' })).toEqual({ status: 'updated', changed: [] });
+        });
+    });
+
     it('"I took it at 12:00" with the 11:00 dose open: that dose, once, at 12:00, and no reminder left', async () => {
         expect(await remindersDue()).toBe(1);
         await expectRefused();

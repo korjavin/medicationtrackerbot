@@ -161,42 +161,24 @@ output(result)`,
 			PathParams: []string{"id"},
 			BodySchema: json.RawMessage(`{
   "type": "object",
-  "required": ["name", "dosage", "schedule"],
   "properties": {
     "name":            {"type": "string"},
     "dosage":          {"type": "string"},
     "schedule":        {"type": "string", "description": "JSON-encoded ScheduleConfig (see medications.create for the shape)"},
-    "archived":        {"type": "boolean", "description": "Set true to archive (also clears pending intakes); set false to keep active"},
+    "archived":        {"type": "boolean", "description": "true archives the medication (also clears pending intakes); false brings an archived one back"},
     "supplement":      {"type": ["boolean", "null"]},
-    "start_date":      {"type": ["string", "null"]},
-    "end_date":        {"type": ["string", "null"]},
+    "start_date":      {"type": ["string", "null"], "description": "null clears the date"},
+    "end_date":        {"type": ["string", "null"], "description": "null clears the date: the course has no end"},
     "inventory_count": {"type": ["integer", "null"], "description": "Stock tracking: null stops tracking; a number on an untracked medication starts tracking at that count. On a tracked medication the number is ignored: correct the stock with medications.stock_audit, add pills with medications.restock"},
-    "pack_size":       {"type": ["integer", "null"], "description": "Optional pills per pack (offers a one-tap +1 pack refill); omit to keep, null to clear"},
-    "tz_shift_policy": {"type": "string", "enum": ["", "flexible", "medium", "strict"]}
+    "pack_size":       {"type": ["integer", "null"], "description": "Optional pills per pack (offers a one-tap +1 pack refill); null clears it"},
+    "tz_shift_policy": {"type": "string", "enum": ["flexible", "medium", "strict"]}
   }
 }`),
-			Description:     "Update a medication via FULL REPLACEMENT (not partial update). The schema marks name, dosage, schedule as required because they cannot be sent empty; every other field decodes to a zero value (false / empty string / null) and OVERWRITES the stored row. Required workflow: (1) call medications.list to fetch the current row, (2) mutate only the field(s) you want to change, (3) send the merged COMPLETE object back. Use this to archive (set archived=true), rename, or change schedule. Sending a partial body will silently clear fields you didn't include.",
-			ResponseSummary: "Object {status:\"updated\"}.",
-			Example: `# Archive a medication: list, find the row, flip archived=true, send everything back.
-meds = api.call("medications.list", params={"archived": "true"})
-target = next(m for m in meds if m["name"] == "Mounjaro" and m["dosage"] == "7.5 mg")
-target["archived"] = True
-api.call(
-    "medications.update",
-    path_params={"id": target["id"]},
-    body={
-        "name":            target["name"],
-        "dosage":          target["dosage"],
-        "schedule":        target.get("schedule", ""),
-        "archived":        True,
-        "supplement":      target.get("supplement"),
-        "start_date":      target.get("start_date"),
-        "end_date":        target.get("end_date"),
-        "inventory_count": target.get("inventory_count"),
-        "tz_shift_policy": target.get("tz_shift_policy", ""),
-    },
-)
-output({"archived": target["id"]})`,
+			Description:     "Change a medication: dosage, schedule, name, course dates, archive (archived=true). Send only what the user asked to change: only the fields you send change; null clears a course date, the pack size or the stock tracking. The id comes from medications.list. The answer's changed lists each changed field with its old and new value: tell the user what changed from it. An empty changed means nothing changed: say so.",
+			ResponseSummary: "Object {status:\"updated\", changed:[{field, old, new}]}; changed is empty when nothing changed.",
+			ResponseExample: `{"status":"updated","changed":[{"field":"dosage","old":"5 mg","new":"7.5 mg"}]}`,
+			Example: `# Raise the dose: send the id and the one field that changes.
+api.call("medications.update", path_params={"id": 12}, body={"dosage": "7.5 mg"})`,
 		},
 		{
 			ID:              "medications.delete",
