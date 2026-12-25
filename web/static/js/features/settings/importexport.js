@@ -675,9 +675,10 @@
         await refreshSyncStopped();
         try {
             const restore = await restoreRefused();
-            syncRetryFailed = await window.CloudVault.retrySync();
-            // Asked directly: a failed read must not pass for "it is in".
-            if (restore && !(await window.CloudVault.restoreRefused({ behindStrip: true }))) safeToast('Your restored backup is now in your account', 'success');
+            const result = await window.CloudVault.retrySync();
+            // 'restored': seen in the account. A refusal that is merely gone is no proof.
+            if (result !== 'restored') syncRetryFailed = result;
+            if (result === 'restored') safeToast('Your restored backup is now in your account', 'success');
             // null also when the queue still waits, behind other devices' writes or a strip.
             else if (!restore && !syncRetryFailed && !(await window.CloudVault.syncStopped({ behindStrip: true }))) safeToast('Syncing again', 'success');
         } catch (e) {

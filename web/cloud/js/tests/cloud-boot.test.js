@@ -842,6 +842,15 @@ describe('cloud-boot warm-unlock redirect gate (med-eas.16)', () => {
       }
       await new Promise((r) => setTimeout(r, 0));
       expect(recompute).not.toHaveBeenCalled();
+      for (const [now, answer] of [
+        [{ ...ok, importLanded: true }, 'restored'], [{ ...full, importLanded: true }, 'restored'],
+        [{ ...full, refused: true, importLanded: true }, 'full'], [{ ...restored, importLanded: true }, null],
+      ]) {
+        status = now;
+        expect(await window.CloudVault.retrySync()).toBe(answer);
+      }
+      await new Promise((r) => setTimeout(r, 0));
+      recompute.mockClear();
       status = ok;
       expect(await window.CloudVault.retrySync()).toBeNull();
       await vi.waitFor(() => expect(recompute).toHaveBeenCalledTimes(1));

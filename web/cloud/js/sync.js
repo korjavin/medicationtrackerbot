@@ -1436,6 +1436,7 @@ async function bootstrap(ctx, { reduceAcked = true, epoch, seen, overtaken = fal
   try {
     const landed = records ? await replaceAllRecords(records, { reduceAcked: reduceAcked && !own, epoch, meta: cursor }) : await writeMetaIfEpoch(epoch, cursor);
     if (!landed) return null;
+    if (refused && records && cursor.importOvertaken === undefined && !giveUp) importProofs += 1;
   } catch (err) {
     storeFailed = err?.name || 'Error';
     return false; // nothing moved: retried on the bootstrap backoff
@@ -1691,13 +1692,14 @@ async function snapshotAt(ctx, snapshotSeq, epoch) {
   // bootstrap sniffs the gzip magic bytes on decrypt. AAD/nonce unchanged.
   const plaintext = await gzip(new TextEncoder().encode(JSON.stringify(records)));
   const { nonce, ct } = await encryptSnapshot({ kData, accountId: ctx.accountId, snapshotSeq, plaintext });
+  const sentNonce = toBase64(nonce);
   if (await genMoved(epoch)) return null; // right before the POST
   let res;
   try {
     res = await timedFetch('/api/sync/snapshot', {
       method: 'POST',
       headers: WRITE_HEADERS,
-      body: JSON.stringify({ snapshot_seq: snapshotSeq, nonce: toBase64(nonce), ct: toBase64(ct) }),
+      body: JSON.stringify({ snapshot_seq: snapshotSeq, nonce: sentNonce, ct: toBase64(ct) }),
     });
   } catch {
     offline = true;
@@ -1715,6 +1717,21 @@ async function snapshotAt(ctx, snapshotSeq, epoch) {
   if (!res.ok) return { ok: false, status: res.status, importGen }; // 4xx=won't-fit, 5xx=retryable; caller decides offline
   offline = false;
   authExpired = false;
+  // The server ignores a snapshot at or below its floor and still answers 204
+  // (bd med-y5xo): the floor in the answer says whether this one counted. 0 =
+  // not said (an older server): only a pull can tell.
+  let counted = Number(res.headers.get('X-Snapshot-Floor')) === snapshotSeq;
+  // For an import the server refused before, "maybe" must not clear the refusal:
+  // the next pull would load the account over it (bd med-pzc6). Another device's
+  // snapshot at the same seq has the same floor, so the stored one is asked for:
+  // the nonce is random per upload. Unproven, nothing is noted here, and the
+  // pull after it decides by content (bootstrap).
+  if ((await readMeta()).refusedAsStored) {
+    const stored = await timedFetch('/api/sync/snapshot').then((r) => (r.status === 200 ? r.json() : null)).catch(() => null);
+    counted = stored?.nonce === sentNonce;
+    if (!counted) return { ok: true, status: res.status, importGen, counted };
+    importProofs += 1;
+  }
   // A successful snapshot means the store now fits the server cap, so clear any
   // stale "too large" error a prior oversized snapshot recorded. Covers both the
   // forced path and the threshold-gated maybeSnapshot (e.g. the store shrank, or
@@ -1727,11 +1744,7 @@ async function snapshotAt(ctx, snapshotSeq, epoch) {
     const cur = store.get(IMPORT_GEN_KEY);
     cur.onsuccess = () => { if (cur.result === importGen) store.put(false, 'importRejected'); };
   }));
-  // The server ignores a snapshot at or below its floor and still answers 204
-  // (bd med-y5xo): the floor in the answer says whether this one counted. 0 =
-  // not said (an older server): only a pull can tell.
-  const floor = Number(res.headers.get('X-Snapshot-Floor')) || 0;
-  return { ok: true, status: res.status, importGen, floor };
+  return { ok: true, status: res.status, importGen, counted };
 }
 
 // maybeSnapshot compacts the oplog once it has grown SNAPSHOT_THRESHOLD ops past
@@ -1768,6 +1781,12 @@ async function maybeSnapshot(ctx) {
   // A waiting import uploads its own snapshot, above a bump that tells the other
   // devices to load it; an ordinary one here would publish it without (bd med-y5xo).
   if (meta.forceSnapshotPending) return;
+  // Nor beside an import the server refused (bd med-pzc6): a device whose cursor
+  // is already here would never load that snapshot, and its own next one would
+  // drop the import again. Only the announced upload publishes it (Try again).
+  // ponytail: this device's ops then pile up until that lands or another device
+  // compacts; start the announced upload here if that ever fills an account.
+  if (meta.importRefused) return;
   // Same reason under the writer gate: the store holds writes the server would
   // not take as ops, and the gate refuses this build's snapshot POST anyway.
   if (updateRequired) return;
@@ -1895,6 +1914,7 @@ async function tryForceSnapshot(ctx) {
 }
 
 let importRefusals = 0; // in this page: a try again asks whether its own upload was refused
+let importProofs = 0; // ... or whether the account was seen to hold the refused import
 // One round of tryForceSnapshot. True = the account moved on meanwhile, pull
 // and try again; anything else is settled or waits for the next open.
 async function uploadImport(ctx) {
@@ -1992,7 +2012,7 @@ async function uploadImport(ctx) {
   }
   // Not taken (a newer one stands), or the server didn't say: the pull loads the
   // saved state, and importIdOf tells whose it is.
-  if (snap.floor !== snapshotSeq) return true;
+  if (!snap.counted) return true;
   await withStore('sync_meta', 'readwrite', (store) => inGen(store, { ...epoch, importGen: snap.importGen }, () => {
     for (const [key, value] of Object.entries({ forceSnapshotPending: false, importSent: null, snapshotError: null, snapshotErrorSeq: null })) store.put(value, key); // importRejected: snapshotAt
     // Our own earlier bumps (a round that had to pull again) wait for no other
@@ -2415,6 +2435,7 @@ async function resendRefusedImport(ctx) {
 // strip for an expired sign-in); it sends nothing while the pause stays.
 export async function retryStoppedSync(ctx) {
   const refusals = importRefusals;
+  const proofs = importProofs;
   await resendRefusedImport(ctx);
   const unreached = offline; // the queue may have better luck
   const before = (await readMeta()).writeErrorStreak;
@@ -2423,6 +2444,7 @@ export async function retryStoppedSync(ctx) {
   status.offline ||= unreached && status.importRejected;
   status.refused = (await readMeta()).writeErrorStreak > before; // each refusal counts one
   status.importRefusedAgain = importRefusals > refusals;
+  status.importLanded = importProofs > proofs;
   if (!status.offline) requestDrain(ctx);
   return status;
 }

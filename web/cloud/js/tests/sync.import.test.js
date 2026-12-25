@@ -33,13 +33,16 @@ async function open(d, ctx) {
   return d.ids(BP);
 }
 
-// Ordinary compaction, which needs 500 changes; those go out first.
-async function compact(d, ctx) {
+// Enough changes for an ordinary compaction (500), still to be sent, and none lately.
+async function manyChanges(d, ctx) {
   d.use();
   for (let i = 0; i < 510; i += 1) {
     await d.sync.writeRecord(ctx, 'weight', { recordId: `w-${i}`, clientTs: 1751000000000 + i, deleted: false, weight: 70 }, undefined, { flush: false });
   }
   await meta(d, { lastSnapshotAt: 0 });
+}
+async function compact(d, ctx) {
+  await manyChanges(d, ctx);
   const { lastSnapshotSeq } = await meta(d);
   await open(d, ctx);
   await open(d, ctx);
@@ -135,23 +138,6 @@ describe('an import that can upload', () => {
 
   // The refusal ends the wait, so this device goes on compacting: with what
   // the other device saved, and with the import, which then fits.
-  it('refused for good, the next ordinary compaction still drops nothing', async () => {
-    const { server, ctx, a, b, fresh } = await setup();
-    await save(b, ctx, 'bp-2');
-    server.snapshotStatus = 413;
-    expect(await restore(a, ctx, 'bp-file')).toBe('rejected');
-    server.snapshotStatus = 0;
-    await save(b, ctx, 'bp-3');
-    const had = server.snapshots.length;
-    await meta(a, { lastSnapshotAt: 0 });
-    for (let i = 0; i < 510; i += 1) {
-      await a.sync.writeRecord(ctx, 'weight', { recordId: `w-${i}`, clientTs: 1751000000000 + i, deleted: false, weight: 70 }, undefined, { flush: false });
-    }
-    await open(a, ctx);
-    await open(a, ctx);
-    expect(server.snapshots.length).toBe(had + 1);
-    expect(await fresh()).toEqual(['bp-1', 'bp-2', 'bp-3', 'bp-file']);
-  }, 30000);
 });
 
 describe('an import that cannot pull', () => {
@@ -772,7 +758,7 @@ describe('an import the server refused', () => {
     await edit(a, ctx, 'bp-mine');
     server.opsDown = false;
     accept(server);
-    expect(await a.sync.retryStoppedSync(ctx)).toMatchObject({ importRejected: false, importPending: false, pendingCount: 0, importRefusedAgain: false, offline: false });
+    expect(await a.sync.retryStoppedSync(ctx)).toMatchObject({ importRejected: false, importPending: false, pendingCount: 0, importRefusedAgain: false, importLanded: true, offline: false });
     const all = ['bp-1', 'bp-2', 'bp-file', 'bp-mine'];
     expect({ a: await open(a, ctx), b: await open(b, ctx), fresh: await fresh() }).toEqual({ a: all, b: all, fresh: all });
   });
@@ -804,6 +790,138 @@ describe('an import the server refused', () => {
     expect(await status(a, ctx)).toMatchObject({ restoreBlocked: true, importRejected: true });
     expect(await a.sync.importWasOvertaken()).toBe(false);
     expect(await fresh()).toEqual(['bp-1']);
+  }, 30000);
+
+  // The server answers 204 to a snapshot it ignores too. What happens between two
+  // requests of one device: `fn` runs once, around the next snapshot upload.
+  const aroundUpload = (server, { before, after }) => {
+    let done = false;
+    vi.stubGlobal('fetch', async (url, init) => {
+      const mine = !done && init?.method === 'POST' && String(url).endsWith('/snapshot');
+      if (mine) { done = true; await before?.(); }
+      const res = await server.fetch(url, init);
+      if (mine) await after?.();
+      return res;
+    });
+  };
+  const OLD = [['this server', false], ['a server that does not say its floor', true]];
+
+  describe('Try again whose upload is', () => {
+    it.each(OLD)('ignored for another device\'s restore: it stays, and syncing pauses (%s)', async (_what, old) => {
+      const { server, ctx, a, b, fresh } = await refused('snapshot');
+      accept(server);
+      server.old = old;
+      aroundUpload(server, { before: async () => { expect(await restore(b, ctx, 'bp-other')).toBe('synced'); a.use(); } });
+      await a.sync.retryStoppedSync(ctx);
+      for (let i = 0; i < 2; i += 1) {
+        expect(await open(a, ctx)).toEqual(HERE);
+        expect(await status(a, ctx)).toMatchObject({ restoreBlocked: true, importRejected: true });
+      }
+      expect(await a.sync.importWasOvertaken()).toBe(false);
+      expect(await fresh()).toEqual(['bp-1', 'bp-other']);
+    }, 30000);
+
+    it.each(OLD)('taken: every device has it and the refusal is over (%s)', async (_what, old) => {
+      const { server, ctx, a, b, fresh } = await refused('snapshot');
+      accept(server);
+      server.old = old;
+      // A device that loaded the account after the refused announcement was
+      // compacted away: only an announced upload makes it load again.
+      await open(b, ctx);
+      await meta(b, { importBumpSeq: null });
+      await a.sync.retryStoppedSync(ctx);
+      expect(await status(a, ctx)).toMatchObject({ importRejected: false, importPending: false, restoreBlocked: false });
+      expect({ a: await open(a, ctx), b: await open(b, ctx), fresh: await fresh() }).toEqual({ a: HERE, b: HERE, fresh: HERE });
+    }, 30000);
+
+    it('taken, loaded and compacted by another device before the check: over at the next look', async () => {
+      const { server, ctx, a, b, fresh } = await refused('snapshot');
+      accept(server);
+      aroundUpload(server, { after: async () => {
+        expect(await open(b, ctx)).toEqual(HERE);
+        await compact(b, ctx);
+        a.use();
+      } });
+      await a.sync.retryStoppedSync(ctx);
+      expect(await open(a, ctx)).toEqual(HERE);
+      expect(await status(a, ctx)).toMatchObject({ importRejected: false, importPending: false, restoreBlocked: false, wedged: false });
+      expect(await a.sync.importWasOvertaken()).toBe(false);
+      await save(a, ctx, 'bp-mine');
+      expect(await fresh()).toEqual([...HERE, 'bp-mine']);
+    }, 30000);
+
+    it('taken, but the check fails or the app is closed before it: the refusal stands until the next look', async () => {
+      const { server, ctx, a, fresh } = await refused('snapshot');
+      accept(server);
+      const last = async () => { const m = await meta(a); return [m.lastSnapshotSeq, m.lastSnapshotAt]; };
+      const before = await last();
+      aroundUpload(server, { after: () => vi.stubGlobal('fetch', async () => { throw new TypeError('offline'); }) });
+      await a.sync.retryStoppedSync(ctx);
+      expect(await a.ids(BP)).toEqual(HERE);
+      expect(await status(a, ctx)).toMatchObject({ importRejected: true, restoreBlocked: false });
+      expect(await last()).toEqual(before);
+      const again = await device(server, ctx, a.idb);
+      expect(await open(again, ctx)).toEqual(HERE);
+      expect(await status(again, ctx)).toMatchObject({ importRejected: false, importPending: false, restoreBlocked: false });
+      expect(await fresh()).toEqual(HERE);
+    }, 30000);
+  });
+
+  // The floor in the answer is then this upload's own seq, though it was ignored.
+  it('ignored for another device\'s snapshot at the very same change: the refusal stays', async () => {
+    const { server, ctx, a, b } = await refused('snapshot');
+    accept(server);
+    aroundUpload(server, { before: async () => {
+      await compactPast({ b, ctx });
+      a.use();
+    } });
+    vi.stubGlobal('fetch', ((inner) => async (url, init) => {
+      const res = await inner(url, init);
+      const sent = init?.method === 'POST' && String(url).endsWith('/snapshot') && JSON.parse(init.body).snapshot_seq;
+      return sent ? new Response(null, { status: 204, headers: { 'X-Snapshot-Floor': String(sent) } }) : res;
+    })(globalThis.fetch));
+    await a.sync.retryStoppedSync(ctx);
+    expect(await open(a, ctx)).toEqual(HERE);
+    expect(await status(a, ctx)).toMatchObject({ importRejected: true });
+  }, 30000);
+
+  // An ordinary snapshot is not announced: a device whose cursor is already there
+  // would not load it, and its own next one would drop the records again.
+  it.each([
+    ['at the snapshot', 'snapshot', {}], ['at the announcement', 'bump', {}],
+    ['by an older build', 'snapshot', { importRejected: undefined, importRefusedAt: undefined }],
+  ])('no ordinary compaction beside it, also when there is room again (refused %s)', async (_what, form, stored) => {
+    const { server, ctx, a, b, fresh } = await refused(form);
+    await meta(a, stored);
+    accept(server);
+    if (form === 'bump') refuse(server, form);
+    const uploads = count(server, 'POST snapshot');
+    await meta(b, { importBumpSeq: null }); // it compacted past the announcement
+    await manyChanges(a, ctx);
+    await open(a, ctx);
+    await open(a, ctx);
+    expect(count(server, 'POST snapshot')).toBe(uploads);
+    expect(await status(a, ctx)).toMatchObject({ importRejected: true, restoreBlocked: false, wedged: false });
+    // The other device, up to date, compacts: this one pauses, nothing is lost here.
+    await save(b, ctx, 'bp-2');
+    await compactPast({ b, ctx });
+    expect(await fresh()).toEqual(['bp-1', 'bp-2']);
+    expect(await open(a, ctx)).toEqual(HERE);
+    expect(await status(a, ctx)).toMatchObject({ importRejected: true, restoreBlocked: true });
+    expect(await a.sync.importWasOvertaken()).toBe(false);
+  }, 30000);
+
+  it('an ordinary "too large" is no refused import, and an ordinary upload downloads nothing', async () => {
+    const { server, ctx, a } = await setup();
+    server.snapshotStatus = 413;
+    await manyChanges(a, ctx);
+    await open(a, ctx);
+    expect(count(server, 'POST snapshot')).toBe(1);
+    expect(await status(a, ctx)).toMatchObject({ importRejected: false });
+    accept(server);
+    await compact(a, ctx);
+    expect(count(server, 'POST snapshot')).toBe(2);
+    expect(server.requests).not.toContain('GET snapshot');
   }, 30000);
 
   // This device already took in the other's announcement when that upload lands,

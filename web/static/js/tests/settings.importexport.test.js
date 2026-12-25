@@ -735,7 +735,7 @@ describe('Settings → Import/Export section', () => {
     });
 
     // bd med-ggsf (kit SP2, SP3, SP5): CloudVault.syncStopped() says null, 'full' or
-    // 'refused', retrySync() null or what stopped it this time; cloud-boot fires
+    // 'refused', retrySync() null, 'restored' or what stopped it this time; cloud-boot fires
     // 'sync:status' when that may have changed.
     describe('sync has stopped', () => {
         const node = (id) => env.document.getElementById(`importexport-sync-stopped${id}`);
@@ -938,8 +938,9 @@ describe('Settings → Import/Export section', () => {
                 node('-retry').click();
                 await vi.waitFor(() => expect(env.window.CloudVault.retrySync).toHaveBeenCalledTimes(2));
                 restore = null;
-                answer(null);
+                answer('restored');
                 await vi.waitFor(() => expect(node('').hidden).toBe(true));
+                expect(errorText()).toBe('');
                 expect(env.window.safeToast.mock.calls).toEqual([['Your restored backup is now in your account', 'success']]);
             });
 
@@ -955,14 +956,14 @@ describe('Settings → Import/Export section', () => {
                 expect(node('-feedback').hidden).toBe(true);
             });
 
-            it('Try again whose result can\'t be read claims nothing', async () => {
-                allowConsoleNoise();
+            it('Try again claims nothing when the refusal is gone without proof', async () => {
                 await refusedRestore({});
                 node('-retry').click();
                 await vi.waitFor(() => expect(env.window.CloudVault.retrySync).toHaveBeenCalled());
-                env.window.CloudVault.restoreRefused = async () => { throw new Error('storage'); };
+                restore = null; // a tab of an older build loaded the account over it
                 answer(null);
-                await vi.waitFor(() => expect(env.window.safeToast.mock.calls).toEqual([['storage', 'error']]));
+                await vi.waitFor(() => expect(node('').hidden).toBe(true));
+                expect(env.window.safeToast).not.toHaveBeenCalled();
             });
 
             it('an older read that ends late does not paint over a newer one', async () => {

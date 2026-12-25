@@ -769,12 +769,14 @@ window.MedTrackerCloudReady = (async function boot() {
                 requestDrain(ctx);
                 drainInboxNow();
             }
-            if (!cause) return null;
+            // Only on proof: the refusal can also be gone because an older tab loaded the account.
+            const done = !restore && st.importLanded ? 'restored' : null;
+            if (!cause) return done;
             if (st.offline) return 'offline';
             if (st.storeFailed) return 'device-full';
             if (restore?.paused) return null; // its own words now, and no Try again
             if (restore && st.importRefusedAgain) return restore.full ? 'restore-full' : 'restore-refused';
-            return st.refused ? stoppedBy(st) : null; // null: others kept writing in between, the rest still waits
+            return st.refused ? stoppedBy(st) : done; // not refused: others kept writing in between, the rest still waits
         },
         async resetLocalSync() {
             // Local only: the messages waiting on the server stay (bd med-rxhu).
