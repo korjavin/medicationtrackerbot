@@ -200,15 +200,16 @@
         // med-m3j5: older rows are there, so "none before that" would be false. health.overview takes no window.
         const OLDEST_HINT = 'the oldest rows of these lists were left out, but they exist: never say there were none before oldest_kept, '
             + 'say from when on you can see them. Where the operation takes a smaller window (days/limit) or a query, ask with that';
-        // The rows' own time or day: the first field, also one level down, by which the whole list is in order.
+        // The rows' own time or day: the first field, also one level down, by which the whole list is in order. None when
+        // that field is the same in all rows: another one may run the other way (sessions of one day, by started_at).
         const timeOf = (rows) => {
             const flat = rows.map((r) => (r && typeof r === 'object'
                 ? Object.assign({}, ...Object.values(r).filter((v) => v && typeof v === 'object' && !Array.isArray(v)), r) : {}));
             for (const key of Object.keys(flat[0] || {})) {
                 const at = flat.map((r) => (/^\d{4}-\d\d-\d\d/.test(r[key]) ? Date.parse(r[key]) : NaN));
                 const up = at[0] < at[at.length - 1];
-                if (at[0] !== at[at.length - 1] && at.every((t, i) => !Number.isNaN(t) && (!i || (up ? at[i - 1] <= t : at[i - 1] >= t)))) {
-                    return { oldestFirst: up, of: (i) => flat[i][key] };
+                if (at.every((t, i) => !Number.isNaN(t) && (!i || (up ? at[i - 1] <= t : at[i - 1] >= t)))) {
+                    return at[0] === at[at.length - 1] ? null : { oldestFirst: up, of: (i) => flat[i][key] };
                 }
             }
             return null;
@@ -258,11 +259,13 @@
                 return JSON.stringify(Array.isArray(kept) ? [...kept, marker] : { ...kept, ...marker });
             };
             // Which lists give way, and down to how many rows; the longest one first. A list that repeats another, with
-            // several rows a day, goes first; the rows of the two newest days of every list go last.
+            // several rows a day, goes first, down to one row: the other list has the same ones. The rows of the two newest
+            // days of every other list go last, and a list is emptied only when one row of each is too much, the biggest first.
             const stages = lists.length ? [
                 [(l) => l.repeats && !l.daily, () => 1],
-                [() => true, (l) => l.twoDays],
-                [() => true, () => 0],
+                [() => true, (l) => Math.max(1, l.twoDays)],
+                [() => true, () => 1],
+                ...[...lists].sort((a, b) => JSON.stringify(b.rows).length - JSON.stringify(a.rows).length).map((big) => [(l) => l === big, () => 0]),
             ] : [];
             let keeps = lists.map((l) => l.rows.length);
             for (const [gives, least] of stages) {

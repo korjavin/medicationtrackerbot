@@ -1433,6 +1433,19 @@ describe('features/elevenlabs-call.js — cloud dynamic MCP client-tools', () =>
         expect(said.lists).toEqual([{ list: 'rows', omitted: 300 - said.result.rows.length, oldest_kept: when(said.result.rows.at(-1)) }]);
     });
 
+    it('a row too long for the answer takes no other list with it', async () => {
+        const said = await voiceAnswer(async () => ({ status: 'ok', result: { a: [{ note: 'x'.repeat(15000) }], b: [{ id: 1 }] } }));
+        expect(said.result).toEqual({ a: [], b: [{ id: 1 }] });
+        expect(said.lists).toEqual([{ list: 'a', omitted: 1 }]);
+    });
+
+    it('sessions of one day keep their start, whatever order they were begun in', async () => {
+        const rows = Array.from({ length: 200 }, (_, i) => ({ session: { id: i, scheduled_date: '2026-12-25', started_at: new Date(Date.parse('2026-12-25T06:00:00Z') + i * 60000).toISOString() }, group_name: 'n'.repeat(80) }));
+        const said = await voiceAnswer(async () => ({ status: 'ok', result: rows }));
+        expect(said.result).toEqual(rows.slice(0, said.result.length));
+        expect(said.lists).toEqual([{ list: 'result', omitted: 200 - said.result.length }]);
+    });
+
     it('registers no clientTools without a dispatcher', async () => {
         const { window, cleanup } = createConversationEnv();
         try {
