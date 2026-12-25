@@ -13,6 +13,13 @@ on:
         description: "versionCode of the app to update from: 2839 (1.0) or 2040"
         type: string
         default: '2839'
+      run:
+        description: "another build under test: its Android run id (then give sha and its versionCode in old)"
+        type: string
+        default: ''
+      sha:
+        type: string
+        default: ''
 permissions:
   contents: read
   actions: read
@@ -22,7 +29,7 @@ jobs:
     timeout-minutes: 75
     strategy:
       fail-fast: false
-      max-parallel: 2
+      max-parallel: 4
       matrix:
         api: ${{ fromJSON(inputs.api_level) }}
         rows: ${{ fromJSON(inputs.scenario) }}
@@ -31,8 +38,8 @@ jobs:
       - name: The two finished APKs, unchanged
         env:
           GH_TOKEN: ${{ github.token }}
-          OLD_RUN: ${{ inputs.old == '2040' && '50380117494' || '51715645270' }}
-          OLD_SHA: ${{ inputs.old == '2040' && '2c2ab98857aa304bcf4cad2492380ed942f5b6f0ffadd80c492e640e1dad519d' || '84c6a6057bf0b2d4d9cbf71228dc57298bc965b6abce8e46852733760e0cc076' }}
+          OLD_RUN: ${{ inputs.run || inputs.old == '2040' && '50380117494' || '51715645270' }}
+          OLD_SHA: ${{ inputs.sha || inputs.old == '2040' && '2c2ab98857aa304bcf4cad2492380ed942f5b6f0ffadd80c492e640e1dad519d' || '84c6a6057bf0b2d4d9cbf71228dc57298bc965b6abce8e46852733760e0cc076' }}
           OLD_NAME: medtracker-release-apk
         run: |
           gh run download "$OLD_RUN" -n "$OLD_NAME" -D "$RUNNER_TEMP/old"
@@ -70,6 +77,6 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: zone-${{ matrix.api }}-${{ strategy.job-index }}
+          name: zone-${{ matrix.api }}-${{ matrix.rows }}
           path: qa-out
           retention-days: 14
