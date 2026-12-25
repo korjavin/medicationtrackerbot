@@ -165,8 +165,8 @@ export default async function todayWidget(ctx) {
     });
     await ctx.step('erased in Settings: WD10 stays when the page has started again', async () => {
       const own = await ctx.launchLocal();
-      for (const end = Date.now() + 60_000; !(await xml()).includes('medId'); await sleep(1000)) expect(Date.now() < end, 'the page sent no list with a medicine');
-      expect(!/qa-Candecor/.test(await xml()), 'still the fixture, not the page\'s own list');
+      const ownList = async () => { const x = await xml(); return x.includes('medId') && !x.includes('qa-Candecor'); };
+      for (const end = Date.now() + 60_000; !(await ownList()); await sleep(1000)) expect(Date.now() < end, 'the page sent no list of its own with a medicine');
       await backupPage(own);
       await own.click('#importexport-local-erase-btn');
       await own.locator('.mt-confirm-modal__input').fill('ERASE');
