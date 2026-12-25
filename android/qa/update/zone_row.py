@@ -352,7 +352,7 @@ def row_return():
     ledger('return', [*STARTED, *FLOWN_W, ('29 22:30 Doxy', NYC), ('30 08:00 Aspirin', NYC), *FLOWN_E, ('30 22:30 Doxy', BER), ('30 23:00 Cipro', BER), ('31 08:00 Aspirin', BER)])
 
 
-def two_changes(last, clock_at, morning_in_ny, old_dose, coming):
+def two_changes(last, clock_at, morning_in_ny, old_dose, coming, then=lambda: []):
     """Webb's two-changes-example.md, a week earlier (28 to 31 December for 4 to 7 January, the same weekdays): one medicine, 08:00 and 20:00,
     Wednesday's 08:00 missed in Berlin. The missed dose is open ONCE, at the moment it was asked for in Berlin."""
     def opens(e, hm):
@@ -368,11 +368,25 @@ def two_changes(last, clock_at, morning_in_ny, old_dose, coming):
     fly(NYC, '2026-12-30 17:00:00'); restart(); e = read('T2-newyork', NYC); expect('T2', e, NYC, ['30 20:00 Alpha', '31 08:00 Alpha'], ['Alpha']); opens(e, '02:00')
     leave(); clock('2026-12-31 01:05:00'); front(); web(); time.sleep(6); takeapp('T3-newyork-evening', NYC, '30 20:00 Alpha')
     if morning_in_ny: leave(); clock('2026-12-31 13:05:00'); front(); web(); time.sleep(6); takeapp('T4-newyork-morning', NYC, '31 08:00 Alpha')
-    fly(last, clock_at); restart(); e = read('T5-second-landing', last); expect('T5', e, last, coming, ['Alpha']); opens(e, old_dose)
-    ledger('two changes', [('28 08:00 Alpha', BER), ('28 20:00 Alpha', BER), ('29 08:00 Alpha', BER), ('29 20:00 Alpha', BER), ('30 08:00 Alpha', BER), ('30 20:00 Alpha', NYC)] + ([('31 08:00 Alpha', NYC)] if morning_in_ny else []))
+    fly(last, clock_at); restart(); e = read('T5-second-landing', last); expect('T5', e, last, coming, ['Alpha']); opens(e, old_dose); more = then()
+    ledger('two changes', [*more, ('28 08:00 Alpha', BER), ('28 20:00 Alpha', BER), ('29 08:00 Alpha', BER), ('29 20:00 Alpha', BER), ('30 08:00 Alpha', BER), ('30 20:00 Alpha', NYC)] + ([('31 08:00 Alpha', NYC)] if morning_in_ny else []))
 
 
-def row_missed(): two_changes(LON, '2026-12-31 06:30:00', False, '07:00', ['31 08:00 Alpha', '31 20:00 Alpha'])  # example 2
+def answered():
+    """Take on the missed dose; after that neither it nor its second line (13:00 London) may ring. Thursday's 08:00 does."""
+    old = tag('30 08:00 Alpha', BER)
+    if old in [a for a, _ in posted()]: leave(); takeshade('30 08:00 Alpha', BER)
+    else:
+        log('NOTE the reminder of the missed dose is not on the shade any more: Take in the app'); r = [x for x in find(any='.*07:00.*Alpha.*Take') if x['c'] != 'WebView']
+        if not r: fail('the 07:00 dose has no Take')
+        b = min(r, key=lambda x: (x['b'][2] - x['b'][0]) * (x['b'][3] - x['b'][1]))['b']; t = now(); sh(f'input tap {b[2] - 90} {(b[1] + b[3]) // 2}'); TAKES.append((utc('30 08:00 Alpha', BER), 'Alpha', t, 'app')); time.sleep(8)
+    m = len(catlines()); front(); web(); time.sleep(6); e = read('T6-first-line-taken', LON); log('PENDING after Take on the first line', [x for x in e['timeline'] if 'Skip Take' in x])
+    hear('31 08:00 Alpha', LON); silent('second-line-time', '31 13:00 Alpha', LON, [('31 08:00 Alpha', LON)])
+    bad = [(lt(a, LON).strftime('%d %H:%M:%S'), g) for a, g in enq(m) if g in (old, tag('30 13:00 Alpha', LON))]
+    check(not bad, 'after Take the missed dose does not ring again, under neither of its times', bad); return [('31 08:00 Alpha', LON)]
+
+
+def row_missed(): two_changes(LON, '2026-12-31 06:30:00', False, '07:00', ['31 08:00 Alpha', '31 20:00 Alpha'], answered)  # example 2
 
 
 def row_straight(): two_changes(BER, '2026-12-31 13:30:00', True, '08:00', ['31 20:00 Alpha', '32 08:00 Alpha'])  # example 1
@@ -468,9 +482,17 @@ def row_late():
 
 
 def row_added():
-    """Medicines added in the evening after their time that day (Cipro 17:00, added about 21:00), nothing missed. One change of zone at a time, the list read
-    properly after each. Monday's Cipro was never due, so nothing is pending after any of them."""
+    """Medicines added in the evening after their time that day (Cipro 17:00, added about 21:00 on Monday), every dose taken. Zone changes 8 and 16 hours apart,
+    the list read properly after each and again before the next. Monday's Cipro was never due: nothing is pending at any time, and it never rings."""
     cure_begin(); york = ['29 13:00 Zinc', '29 17:00 Cipro', *WEST]
-    for i, (z, coming) in enumerate(((NYC, york), (BER, BERLIN), (NYC, york)), 1):
-        leave(); setzone(z); front(); time.sleep(10); drawn(); step = f'N{i}-' + z.split('/')[1]; e = read(step, z); expect(step, e, z, coming, [])
-    ledger('added', STARTED)
+    # Tuesday's Zinc: 13:00 New York had not come at the way back, 13:00 Berlin is past: asked for once, at 13:00 New York = 19:00 Berlin
+    home = ['29 17:00 Cipro', '29 19:00 Zinc', '29 22:30 Doxy', *BERLIN[3:]]
+    def look(step, z, coming): time.sleep(10); drawn(); e = read(step, z); expect(step, e, z, coming, []); log('PENDING', step, [x for x in e['timeline'] if 'Skip Take' in x])
+    leave(); setzone(NYC); front(); look('N1-one-change', NYC, york)
+    leave(); clock('2026-12-29 15:25:00'); front(); look('N2-one-change-8-h-later', NYC, york)
+    leave(); setzone(BER); front(); look('N3-two-changes', BER, home)
+    for d, u in (('29 17:00 Cipro', '29 16:01'), ('29 19:00 Zinc', '29 18:01'), ('29 22:30 Doxy', '29 21:31'), ('30 08:00 Aspirin', '30 07:01')):
+        leave(); clock(f'2026-12-{u}:00'); front(); web(); time.sleep(6); takeapp('N4-' + d[9:], BER, d)
+    look('N5-two-changes-next-morning', BER, BERLIN)
+    leave(); setzone(NYC); front(); look('N6-three-changes', NYC, [d for d in WEST if d != '30 08:00 Aspirin'])
+    ledger('added', [*STARTED, ('29 17:00 Cipro', BER), ('29 19:00 Zinc', BER), ('29 22:30 Doxy', BER), ('30 08:00 Aspirin', BER)])

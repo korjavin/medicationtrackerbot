@@ -24,7 +24,7 @@ for f in fs:
 print('in the package, equal to the commit:', fs)
 PY
   echo "versionCode $code sha256 $sha commit $head"
-  rows=${4:-'["alive","restart","late","return","unopened","control","missed","straight","added"]'}
+  rows=${4:-'["added","alive","restart","late","return","unopened","control","missed","straight"]'}
   timeout 30 gh workflow run android-qa.yml --ref tmp-zone-1.0 -f scenario="$rows" -f api_level="${5:-[34,35]}" -f old="$code" -f run="$2" -f sha="$sha"; sleep 8
   timeout 30 gh run list --branch tmp-zone-1.0 --limit 1 --json databaseId,status ;;
 esac
