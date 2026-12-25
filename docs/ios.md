@@ -1444,6 +1444,15 @@ zoom equal, and WebKit turns double-tap gestures off for a page it cannot scale.
 The cost: no pinch-zoom in the app. Mobile Safari still ignores the cap for
 gestures, so pinch works there.
 
+The visual viewport can also be too tall by the height of the keyboard's
+accessory bar (up / down / ✓), which puts a sheet's footer button behind the bar
+(med-ip52). While the keyboard opens, UIKit sometimes posts one more
+`keyboardWillShow` whose end frame leaves the bar out, although the bar is on
+screen. WebKit sizes the viewport from the last such frame and keeps it. The
+page cannot detect this, so once the height settles the dock changes the focused
+field's `inputmode` and puts it back. WebKit reloads the input views, and
+UIKit posts the full frame.
+
 jsdom cannot show any of this. It has no zoom, no keyboard and no visual
 viewport. The tests pin the viewport cap and the dock's arithmetic
 (`modals.header-actions.test.js`); only a device proves the layout.

@@ -98,14 +98,79 @@
             root.style.removeProperty('--wg-vv-top');
             root.style.removeProperty('--wg-vv-h');
         }
-        // Keyboard up = the visual viewport ends above the layout viewport's
-        // bottom. clientHeight, not innerHeight: iOS reports innerHeight as the
-        // visible height, so innerHeight - vv.height is ~0 there (why the old
-        // innerHeight-based dock never engaged on iOS).
-        const kb = on && Math.round(root.clientHeight - vv.height - vv.offsetTop) > 0;
+        // Keyboard up = the visual viewport is shorter than the layout one,
+        // wherever it is panned: iOS can pan it all the way to the layout
+        // bottom (med-ip52). clientHeight, not innerHeight: iOS reports
+        // innerHeight as the visible height, so innerHeight - vv.height is ~0
+        // there (why the old innerHeight-based dock never engaged on iOS).
+        const kb = on && Math.round(root.clientHeight - vv.height) > 0;
         for (const sheet of document.querySelectorAll('mt-modal.wg-sheet')) {
             sheet.classList.toggle('wg-scrim--kb', kb && !sheet.classList.contains('hidden'));
         }
+        remeasure(kb);
+    }
+
+    // -webkit-touch-callout exists only in iOS WebKit.
+    function isIOS() {
+        return Boolean(window.CSS && window.CSS.supports && window.CSS.supports('-webkit-touch-callout', 'none'));
+    }
+
+    // iOS sometimes ends a keyboard's opening by announcing a frame without its
+    // accessory bar (up / down / ✓). WebKit keeps that frame, so vv.height runs
+    // on under the bar and the sheet's foot sits behind it, where taps hit the
+    // bar (med-ip52). Nothing the page can read tells the two states apart, but
+    // an inputmode change on the focused field makes WebKit reload the input
+    // views, and iOS then announces the real frame. So once the height settles
+    // the mode is flipped and put straight back.
+    // A height that never got shorter after an ask is right, and is not asked
+    // about again in this focus; a bad one is, each time it comes back. One
+    // that got shorter and came back within the wait can be either (the bad
+    // frame again, or a blink over a right height): ask again, at most once per
+    // wait. Every other ask settles a height or lands on a shorter one.
+    // Already right: iOS repeats the same frame; on a password field its
+    // suggestions row can blink and move the sheet with it.
+    const SETTLE_MS = 300;
+    // Judge the answer only once it and that blink are over (up to 1.2 s on a
+    // loaded Simulator).
+    const ANSWER_MS = 2000;
+    let timer = 0;
+    let waiting = false;
+    let shortest = 0;
+    let field = null;
+    const right = new Set();
+
+    function remeasure(kb) {
+        const el = document.activeElement;
+        if (!kb || el !== field) {
+            right.clear();
+            waiting = false;
+        }
+        field = kb ? el : null;
+        const height = kb ? Math.round(window.visualViewport.height) : 0;
+        if (waiting) {
+            shortest = Math.min(shortest, height);
+            return;
+        }
+        clearTimeout(timer);
+        if (!kb || !isIOS() || !el.matches('input, textarea') || !el.closest('.wg-sheet, .wg-page, .mt-confirm-modal')) return;
+        if (right.has(height)) return;
+        timer = setTimeout(() => {
+            if (document.activeElement !== el) return;
+            const mode = el.getAttribute('inputmode');
+            // The nearest other mode: a number pad must not flash letters.
+            el.setAttribute('inputmode', { text: 'search', decimal: 'numeric', numeric: 'decimal' }[mode] || 'text');
+            if (mode === null) el.removeAttribute('inputmode');
+            else el.setAttribute('inputmode', mode);
+            waiting = true;
+            shortest = height;
+            timer = setTimeout(() => {
+                dock(); // counts the height on screen now
+                if (!waiting) return;
+                waiting = false;
+                if (shortest >= height) right.add(height);
+                dock();
+            }, ANSWER_MS);
+        }, SETTLE_MS);
     }
 
     // iOS WebKit (Safari and the app's WKWebView) zooms the page in when a
@@ -119,11 +184,9 @@
     // double-tap and pinch zoom (the shell honours the cap, med-r6sh); Mobile
     // Safari ignores the cap for gestures, so pinch-zoom stays there. iOS
     // only: Android Chrome would honour it for pinch too.
-    // -webkit-touch-callout exists only in iOS WebKit.
     function noFocusZoom() {
         const meta = document.querySelector('meta[name="viewport"]');
-        const ios = Boolean(window.CSS && window.CSS.supports && window.CSS.supports('-webkit-touch-callout', 'none'));
-        if (meta && ios && !/maximum-scale/.test(meta.content)) meta.content += ', maximum-scale=1';
+        if (meta && isIOS() && !/maximum-scale/.test(meta.content)) meta.content += ', maximum-scale=1';
     }
     noFocusZoom();
 
