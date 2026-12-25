@@ -1,6 +1,6 @@
 # {{NAME}} — Privacy Policy
 
-Effective 2026-12-24. This policy covers the {{NAME}} web app at
+Effective 2026-12-25. This policy covers the {{NAME}} web app at
 `{{HOST}}` and the {{NAME}} iPhone and Android apps (shown as
 "Med Tracker" on your home screen), which open the same web app. "We" is the
 operator of that service. The policy is written by category: what kind of data
@@ -54,7 +54,7 @@ runs in the European Union (Finland). Questions and requests about your data:
 |---|---|---|
 | Where your records live | On each of your devices, synced through our server as ciphertext | In the app's storage on this phone only |
 | What we receive | Ciphertext plus the operational metadata in section 2, and what the optional features send through our server (section 3) | Nothing, unless you use your own provider key, the free trial, feedback or an invite request (section 4) |
-| Sync between devices, reminders delivered while the app is closed, Telegram, AI-assistant connectors, sharing | Yes | No |
+| Sync between devices, reminders sent through our server, Telegram, AI-assistant connectors, sharing | Yes | No |
 | AI with your own key, free trial AI, on-device reminders, export and import | Yes | Yes |
 
 ## 1. Your health records
@@ -450,6 +450,7 @@ create accounts for them.
 - 2026-12-24: section 2 says what else our server keeps about such a message while the assistant works on it.
 - 2026-12-24: section 7 names the company that hosts the mailbox of our contact address.
 - 2026-12-24: section 2: resetting local sync no longer deletes the messages waiting for your app; messages a device can't open can be deleted in the app.
+- 2026-12-25: "Two ways to use the app": the reminders that need an account are those sent through our server; without one the phone sets them itself (section 6).
 
 Changes to this policy are published at this address: we update the
 effective date at the top and summarise material changes here. A feature that

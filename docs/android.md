@@ -2,8 +2,9 @@
 
 The Android app (epic `med-nt9p`) is a thin Kotlin WebView shell in `android/`,
 the twin of the iOS app ([ios.md](ios.md)). It is **never built locally**:
-every build, signing and Play upload runs on a GitHub-hosted ubuntu runner via
-[`.github/workflows/android.yml`](../.github/workflows/android.yml).
+every build and signing runs on a GitHub-hosted ubuntu runner via
+[`.github/workflows/android.yml`](../.github/workflows/android.yml), and the Play
+upload via [`android-play-upload.yml`](../.github/workflows/android-play-upload.yml).
 
 **Requires Android 12 (API 31) or later** (bd med-5xx2; was 14 until then).
 Android 14+ behaves exactly as before. What is limited on Android 12 and 13:
@@ -39,11 +40,15 @@ call newer than minSdk without a version check.
 - **Triggers:** PRs/pushes touching `android/**` or `android.yml` build a
   debug APK, run the unit tests and upload the APK as the
   `medtracker-debug-apk` workflow artifact. `workflow_dispatch` (any branch)
-  also builds a release AAB signed with the upload key and uploads it to the
-  Play **internal testing** track. Web and Go changes never start it.
+  also builds a release AAB and APK signed with the upload key and keeps them
+  as run artifacts; no run of it sends a build to Google. Web and Go changes
+  never start it.
 - `deploy.yml` ignores `android/**` and `android.yml`, so an Android-only
   merge does not redeploy production.
-- versionCode = the workflow run number, so every upload is unique.
+- versionCode = `android.yml`'s run number, so every new run has a higher one. Play
+  takes each versionCode once. *Re-run jobs* keeps the number, so another
+  upload needs a new run, not a re-run. Don't rename the workflow file: a
+  new one counts from 1 again.
 - The applicationId comes from the `ANDROID_PACKAGE` variable; without it the
   build uses the placeholder `com.example.medtracker` (forks, unconfigured
   runs). The package and the base domain are never committed; the package
@@ -57,8 +62,8 @@ call newer than minSdk without a version check.
 
 The debug APK builds with none of these. On a dispatch, each missing input is
 named in a notice and its step skipped while the run stays green: without the
-variables or upload-key secrets no release AAB is built; without the service
-account the signed AAB is kept as a run artifact but not uploaded to Play.
+variables or upload-key secrets no release AAB is built; the service
+account is read only by the Play upload workflow.
 
 **Variables** (not secret):
 
@@ -115,15 +120,23 @@ steps, never job-wide.
   Artifacts → `medtracker-debug-apk`, unzip, install the APK (allow *Install
   unknown apps* for the browser/files app). A debug APK and a Play install share
   the package but not the signature — uninstall one to switch to the other.
-- **Play internal testing:** Actions → **Android** → Run workflow → pick the
-  branch. Google requires the **first** AAB of a new app to be uploaded by hand
-  in Play Console: dispatch once the upload-key secrets exist (the service
-  account is not needed yet), download the run's `medtracker-release-aab`
-  artifact and upload it in Test and release → Internal testing. After that,
-  with `ANDROID_PLAY_SERVICE_ACCOUNT_JSON` set, every green dispatch lands there
-  by itself. While the app has never passed review, Play only accepts
-  draft releases — dispatch with `release_status: draft` and roll the draft
-  out in the Console.
+- **Play internal testing** takes two runs, so that the file that goes to
+  Google is the one that was checked (bd med-ftu1):
+  1. Actions → **Android** → Run workflow → pick the branch. The run's summary
+     shows the SHA-256 of `app-release.aab`. Check the files.
+  2. Actions → **Android Play upload** → Run workflow, with that run's id and the
+     SHA-256. It stops unless the run is a green manual run of `android.yml`
+     and its AAB has this SHA-256. Only with *upload* ticked (off by default)
+     does it send the AAB to Google, always to the internal testing track.
+     Without the tick it only checks, and never reads the service account.
+
+  The AAB artifact is kept for 7 days; after that, make a new build or upload a
+  saved copy by hand in Play Console. A branch whose `android.yml` is older than
+  this split still uploads to Play on every manual run. Google requires the
+  **first** AAB of a new app to be uploaded by hand (Test and release →
+  Internal testing). While the app has never passed review, Play only
+  accepts draft releases: use `release_status: draft` and roll the draft out in
+  the Console.
 
 ## The shell (bd med-nt9p.5)
 
@@ -1461,6 +1474,16 @@ same medication rings. The extra one never rings, has no row in the shell and is
 on Today; the planned one rings once and stays in the shade
 (`results.extraDose.tries`). In the same second both share one row and one notification:
 there it checks only one ring, and that the extra one is skipped and not due.
+
+**`voice-dose`** (bd med-m5c5; dispatch alone): the tool calls of "I took it at 12:00" go to
+the dispatcher a voice call uses, with the phone in UTC, the account in Berlin and the 11:00
+reminder in the shade. The planned dose is taken at 12:00 Berlin time, its reminder goes and
+does not come back; `log_past` without `extra` and a time still ahead store nothing. No call
+is made: hearing and the model's choice are not covered.
+
+**`course-last-day`** (bd med-m5c5; dispatch alone): in Berlin and New York a course that ends
+today, one new and one saved by an older version, has today's dose and nothing after it; Edit
+and Save moves nothing; the reminder rings and its Take stores each dose once.
 
 **`reminder-restricted`** (bd med-nt9p.78; dispatch alone, it opens the run's
 invite without claiming it): `notifications.restriction` follows the app's
@@ -3078,4 +3101,11 @@ For the person who tests:
   the update to WebView 159 or later. The app then shows the older restored
   records as current, without a message. With the app's own log on, the newer
   ones are kept in it, but not offered yet (med-4kmt.14.8). A stopgap only.
+- **Changes made on another device reach this phone's reminders only while the app
+  runs here.** The phone rings from the list it stored. After a medicine is added,
+  changed or stopped, or a dose taken, on another device, the phone keeps the old
+  list until the app here pulls the change, normally at the next open, once it is
+  unlocked and the sync gets through. Until then a new medicine doesn't ring, and an old time or a dose
+  already taken still does. Server push (FCM) would not change this: the server
+  sends no wake for a synced change (`internal/cloudserver/relay.go`, `sendNative`).
 - Minimum Android 12 (API 31); Health Connect needs Android 14 (see the top of this doc).
