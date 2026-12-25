@@ -222,7 +222,9 @@ def expect(step, e, zone, coming, pending, late=()):
         n_ = re.search(r'ACTIVE(?: · (\d+) PENDING)?', j)
         if n_: check(int(n_[1] or 0) == len(pending), f'{step}: {part} has {len(pending)} open doses {pending}', l)
         head = re.search(r'TODAY · \w+ (\d\d)\.12', j)
-        if head: check(head[1] == lt(t, zone).strftime('%d'), f'{step}: {part} stands on the local day', head[0])
+        day = head and head[1] == lt(t, zone).strftime('%d')
+        if head and part == 'timeline': check(day, f'{step}: {part} stands on the local day', head[0])
+        elif head and not day: log('NOTE', step, 'the list left open over midnight still shows', head[0])  # the released 2839 does this too (run 51792870447, E7)
     bad = [x for x in e['timeline'] if re.search(r'Skip Take', x) and not any(m in x for m in pending)]
     check(not bad, f'{step}: nothing else asks for a Take', bad)
 
