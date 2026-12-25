@@ -122,8 +122,8 @@ final class ZoneProbeTests: XCTestCase {
         reopen("8-reopened")
     }
 
-    private func clock(_ utc: String) {
-        guard let at = ISO8601DateFormatter().date(from: utc) else { return XCTFail("no time \(utc)") }
+    private func clock(_ utc: String, early: TimeInterval = 0) {
+        guard let at = ISO8601DateFormatter().date(from: utc)?.addingTimeInterval(-early) else { return XCTFail("no time \(utc)") }
         helper("clock", "\(Int(at.timeIntervalSince1970))", step: "clock")
         let off = Date().timeIntervalSince(at)
         if abs(off) > 20 { XCTFail("the clock did not move: \(off) s off") }
@@ -158,26 +158,25 @@ final class ZoneProbeTests: XCTestCase {
         shot(step)
     }
 
-    /// Moves the clock to 20 s before a full moment with the app in the
-    /// background and waits. `rings`: a reminder is expected and Take is pressed on it.
-    /// iOS may not follow a moved clock by itself: then the app is opened once
-    /// ("opened first" in the record), which hands iOS the plan anew.
+    /// Moves the clock to 90 s before a full moment (`utc` is 20 s before it) and
+    /// waits past it on the home screen. iOS counts a reminder's seconds and does
+    /// not follow a moved clock, so the app is opened for a moment first, which
+    /// hands iOS the plan anew. `rings`: Take is pressed on the reminder.
     private func stop(_ step: String, _ utc: String, rings: Bool, lookFirst: Bool = false) {
-        clock(utc)
-        var how = "by itself"
-        var rang = reminder().waitForExistence(timeout: 80)
-        if rings, !rang {
-            how = "opened first"
-            clock(utc)
-            look("\(step)-replanned")
-            rang = reminder().waitForExistence(timeout: 80)
-        }
+        clock(utc, early: 70)
+        let opened = Date()
+        app.activate()
+        _ = since(opened, 20, list: false)
+        Thread.sleep(forTimeInterval: 12)
+        record("\(step)-plan", page(5) { _ in true })
+        XCUIDevice.shared.press(.home)
+        let rang = reminder().waitForExistence(timeout: 110)
+        record("\(step)-rang", nil, want: rang ? "rang: \(reminder().label)" : rings ? "nothing rang" : "silent")
         shot("\(step)-screen")
-        record("\(step)-rang", nil, want: rang ? "rang, \(how): \(reminder().label)" : "nothing rang")
         helper("store", "-", step: "\(step)-rang")
         if lookFirst { look("\(step)-before-take") }
         if rings {
-            let pressed = rang && pressTakeOnReminder {}
+            let pressed = pressTakeOnReminder {}
             record("\(step)-take", nil, want: pressed ? "pressed" : "not pressed")
             Thread.sleep(forTimeInterval: 5)
             helper("store", "-", step: "\(step)-take")
@@ -353,6 +352,10 @@ final class ZoneProbeTests: XCTestCase {
             Thread.sleep(forTimeInterval: 5)
             shot("5-after-take")
             helper("store", "-", step: "5-after-take")
+            if ended { // iOS has to start the app for the press: read once more, later
+                Thread.sleep(forTimeInterval: 45)
+                helper("store", "-", step: "5-after-take-late")
+            }
         } else {
             put("5 Take on the reminder", "not part of this case")
         }

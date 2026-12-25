@@ -222,6 +222,8 @@ def table(flow):
         # 5 s after the press; the app waits in the background and was not opened.
         at = datetime.datetime.fromisoformat(json.load(open(path))['ios']['utc'].replace('Z', '+00:00')).timestamp() + 5
         after_take(flow, '5 Take pressed, app not opened', ring, at, store(flow, '5-after-take'), before)
+        if 'ended' in flow:
+            after_take(flow, '5 Take pressed 50 s ago, app not opened', ring, at + 45, store(flow, '5-after-take-late'), before)
     for what, page in (('6 opened, at once', first), ('6 opened, after 10 s', last)):
         doses = page.get('doses') if page else None
         state = next((d[4] for d in doses if d[0] == 'QA Ring' and iso(d[5]) == ring), 'not in the list') if doses else None
