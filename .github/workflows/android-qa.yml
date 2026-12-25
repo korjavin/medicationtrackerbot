@@ -1,315 +1,75 @@
 name: Android QA
-
-# Agent QA harness (bd med-nt9p.23, docs/android.md → Agent QA harness): boots an
-# emulator, installs a QA debug APK and drives native-screen scenarios, uploading
-# screenshots + logcat + the shell's diag log. Discovery evidence only, never
-# sign-off. Manual dispatch only; separate from android.yml's build/release path.
-# Needs ZERO secrets: the APK's base is the public placeholder qa.test and the
-# package is the committed placeholder, so nothing here touches real accounts.
+# THROWAWAY BRANCH: update test of two finished release APKs. No build, no secrets, nothing published.
 on:
   workflow_dispatch:
     inputs:
       scenario:
-        description: "Scenario (android/qa/scenarios/<name>.mjs), or all of them"
-        type: choice
-        options: [all, firstrun, invite-link, native-screens, native-dark, native-lock, native-fontscale, back-exit, back-stack, claim-page, not-found, load-error, load-retry, external-link, authn-probe, smoke, reminders-offline, local-smoke, local-visual, local-spike, local-app, local-state, local-lost, local-lost-restore, local-lost-live, log-cut, bad-log, app-restart, local-backup, local-to-cloud, local-to-cloud-seamless, move-ops, push-wake, delete-account, health-connect, pull-refresh, eu-register, core-local, meds-focus, offline-account, degraded-boot, update-banner, update-resume, local-lock, lock-race, lock-store, lock-prompt, file-backup, file-backup-age, food-photo, notifications-no-ask, reminder-tags, reminder-buttons, measure-buttons, reminder-press-full, reminder-due-start, extra-dose-not-taken, reminder-restricted, switch-reminder, store-shots, workout-swipe, workout-hide, food-swipe, food-swipe-entries, meds-second-tap, sqlite-backup, today-widget, widget-take, own-log, test-app, voice-dose, course-last-day, update-reminders]
-        default: all
-      font_scale:
-        description: "System font scale applied before each scenario"
-        type: choice
-        options: ['1.0', '1.3', '2.0']
-        default: '1.0'
-      dark:
-        description: "System dark mode"
-        type: boolean
-        default: false
-      landscape:
-        description: "Rotate to landscape"
-        type: boolean
-        default: false
-      api_level:
-        description: "Emulator API level (31 = minSdk; its stock WebView 91 is too old for the web bundle)"
         type: string
-        default: '34'
-      webview_snapshot:
-        description: "Replace the stock WebView by Chromium snapshot 1769688 (161.0.8215.0, LevelDB reuse_logs off)"
-        type: boolean
-        default: false
-
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.api_level }}
-  cancel-in-progress: false
-
+        default: '["plain","lock,idle"]'
+      api_level:
+        type: string
+        default: '[34,35]'
+      old:
+        description: "versionCode of the app to update from: 2839 (1.0) or 2040"
+        type: string
+        default: '2839'
 permissions:
   contents: read
-  actions: read # local-visual's compare downloads master's android-visual artifact
-
+  actions: read
 jobs:
-  qa:
+  update:
     runs-on: ubuntu-latest
-    timeout-minutes: 60 # local-visual: ~20 cold starts; all: ~41 min before offline-account joined it (bd med-nt9p.72)
+    timeout-minutes: 120
     strategy:
       fail-fast: false
-      matrix: # meds-second-tap and reminder-due-start are split over three emulators; every other scenario is one job
-        part: ${{ fromJSON((inputs.scenario == 'meds-second-tap' || inputs.scenario == 'reminder-due-start') && '[1, 2, 3]' || '[1]') }}
-    env:
-      QA_PART: ${{ matrix.part }}
-      CLOUD_BASE_DOMAIN: qa.test # public placeholder, NOT the deployment's base
-      QA_PKG: com.example.medtracker # ANDROID_PACKAGE stays unset → build.gradle.kts placeholder
-      QA_FONT_SCALE: ${{ inputs.font_scale }}
-      QA_DARK: ${{ inputs.dark }}
-      QA_LANDSCAPE: ${{ inputs.landscape }}
-      # local-visual's artifact (bd med-y5xx.9): android-visual, suffixed by each non-default input.
-      VISUAL_ARTIFACT: android-visual${{ inputs.api_level != '34' && format('-api{0}', inputs.api_level) || '' }}${{ inputs.font_scale != '1.0' && format('-font{0}', inputs.font_scale) || '' }}${{ inputs.dark && '-dark' || '' }}${{ inputs.landscape && '-landscape' || '' }}
+      max-parallel: 3
+      matrix:
+        api: ${{ fromJSON(inputs.api_level) }}
+        rows: ${{ fromJSON(inputs.scenario) }}
     steps:
-      # Private-repo runners have ~14GB free: the AVD userdata partition (7.4GB default) would not fit.
-      - name: Free runner disk
-        run: |
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android/sdk/ndk /opt/hostedtoolcache/CodeQL /usr/local/.ghcup
-          df -h /
-
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-
-      - uses: actions/setup-java@c5195efecf7bdfc987ee8bae7a71cb8b11521c00 # v4.7.1
-        with:
-          distribution: temurin
-          java-version: '17'
-
-      - uses: gradle/actions/setup-gradle@748248ddd2a24f49513d8f472f81c3a07d4d50e1 # v4.4.4
-        with:
-          gradle-version: '8.11.1'
-
-      # Local mode's bundle, as android.yml makes it, plus the visual QA driver at /qa/ (QA=1,
-      # bd med-nt9p.32.6): both APKs below carry it; neither ever ships.
-      - name: Bundle the web app for local mode (QA=1)
+      - name: The two finished APKs, unchanged
         env:
-          WG_BUNDLE_OUT: android/app/src/main/assets/web
-          WG_BUNDLE_PREFIX: android-qa # distinct from android.yml's line: this bundle never ships
-          QA: '1'
-        run: ios/bundle-web.sh "${{ github.run_number }}"
-
-      - name: Build QA debug APK (+ release, to prove it has no QA hooks)
-        working-directory: android
-        run: gradle --no-daemon assembleDebug assembleRelease
-
-      # bd med-nt9p.25: the soft authenticator is debug-source-set only. The unsigned release
-      # APK is built from the same tree as the AAB / publish_apk_release APK.
-      - name: Release APK carries no QA soft authenticator
-        working-directory: android/app/build/outputs/apk
+          GH_TOKEN: ${{ github.token }}
+          OLD_RUN: ${{ inputs.old == '2040' && '50380117494' || '51715645270' }}
+          OLD_SHA: ${{ inputs.old == '2040' && '2c2ab98857aa304bcf4cad2492380ed942f5b6f0ffadd80c492e640e1dad519d' || '84c6a6057bf0b2d4d9cbf71228dc57298bc965b6abce8e46852733760e0cc076' }}
+          OLD_NAME: medtracker-release-apk
         run: |
-          unzip -l debug/app-debug.apk | grep -q 'assets/qa-softauthn.js' || { echo 'debug APK lacks the asset'; exit 1; }
-          rel=$(ls release/*.apk | head -1)
-          assets=$(unzip -l "$rel" | grep -c 'qa-softauthn' || true)
-          dex=$(unzip -p "$rel" 'classes*.dex' | grep -ac 'qaSoftAuthn\|qa-softauthn\|wgQAScene\|wgQALock\|wgQALateAnswer\|wgQALateHandling\|QaPinScreen\|wgQAPinScreen\|wgQAFailLoads\|wgQALogCut\|wgQALocalError' || true)
-          echo "release $rel: qa-softauthn entries=$assets, dex mentions=$dex"
-          { echo "### Release APK QA-hook check"; echo; echo "\`$(basename "$rel")\`: qa-softauthn files **$assets**, dex mentions of qaSoftAuthn/qa-softauthn/wgQAScene/wgQALock/wgQALateAnswer/wgQALateHandling/QaPinScreen/wgQAPinScreen/wgQAFailLoads/wgQALogCut/wgQALocalError **$dex** (both must be 0)"; echo; } >> "$GITHUB_STEP_SUMMARY"
-          [ "$assets" = 0 ] && [ "$dex" = 0 ]
-
-      # bd med-3p2h.11: the test version that is installed next to the app (android-test-app.yml), as
-      # it ships: release build, no QA bundle, no service configured. The QA debug APK stays as built.
-      - name: Build the test version
-        if: inputs.scenario == 'test-app'
-        env:
-          WG_BUNDLE_OUT: android/app/src/main/assets/web
-          WG_BUNDLE_PREFIX: android-test
-          ANDROID_TEST_APP: '1'
-          CLOUD_BASE_DOMAIN: ''
-        run: |
-          ios/bundle-web.sh "${{ github.run_number }}"
-          sed -i "s/title: 'Med Tracker'/title: 'TEST Med Tracker'/" android/app/src/main/assets/web/cloud/js/reminders.js
-          for v in 1 2; do # the second one is installed over the first
-            (cd android && ANDROID_VERSION_CODE=$v gradle --no-daemon assembleRelease)
-            cp android/app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/test-app-$v.apk"
-            android/check-test-app.sh "$RUNNER_TEMP/test-app-$v.apk"
+          gh run download "$OLD_RUN" -n "$OLD_NAME" -D "$RUNNER_TEMP/old"
+          gh run download 51756988110 -n medtracker-release-apk -D "$RUNNER_TEMP/new"
+          cd "$RUNNER_TEMP"
+          printf '%s  %s\n' "$OLD_SHA" old/app-release.apk b7abaeb62e859804a92a7f46ba1cdf7cdf6e593cb3645afbc0e1f7d0c8fc855f new/app-release.apk | tee -a "$GITHUB_STEP_SUMMARY" | sha256sum -c
+          bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          for v in old new; do
+            "$bt/aapt2" dump badging $v/app-release.apk | grep -E "^package|debuggable|targetSdk" | tee -a "$GITHUB_STEP_SUMMARY"
+            "$bt/apksigner" verify --print-certs $v/app-release.apk | grep 'certificate SHA-256' | tee $v.cert
           done
-          echo "QA_TEST_APK=$RUNNER_TEMP/test-app-1.apk" >> "$GITHUB_ENV"
-          echo "QA_TEST_APK_2=$RUNNER_TEMP/test-app-2.apk" >> "$GITHUB_ENV"
-
-      # bd med-7o4h: two versions of Android 1.0 from its own source, then two of this tree, for real updates.
-      - name: Build the versions to update between
-        if: inputs.scenario == 'update-reminders'
-        env:
-          WG_BUNDLE_OUT: android/app/src/main/assets/web
-          WG_BUNDLE_PREFIX: android-qa
-          QA: '1'
-        run: |
-          git fetch --depth 1 origin 9b91186cd7e8a04641ee4d1094923f107d89ded7
-          git worktree add "$RUNNER_TEMP/android-1.0" FETCH_HEAD
-          (cd "$RUNNER_TEMP/android-1.0" && ios/bundle-web.sh "${{ github.run_number }}")
-          apks=
-          for v in 2 3 4 5; do
-            dir=$([ "$v" -lt 4 ] && echo "$RUNNER_TEMP/android-1.0" || echo "$PWD")
-            (cd "$dir/android" && ANDROID_VERSION_CODE=$v gradle --no-daemon assembleDebug)
-            cp "$dir/android/app/build/outputs/apk/debug/app-debug.apk" "$RUNNER_TEMP/update-$v.apk"
-            apks="$apks $RUNNER_TEMP/update-$v.apk"
-          done
-          echo "QA_UPDATE_APKS=${apks# }" >> "$GITHUB_ENV"
-
-      # The local cloud the emulator reaches (bd med-nt9p.24, docs/android.md → Agent QA harness):
-      # cmd/cloud on :8080 ← tlsfront on :443 (throwaway CA) ← emulator via 10.0.2.2.
-      - uses: actions/setup-go@d35c59abb061a4a6fb18e82ac0862c26744d6ab5 # v5.5.0
-        with:
-          go-version-file: go.mod
-
-      - name: Start the local cloud + TLS front, mint a test invite
-        env:
-          QA_SCENARIO: ${{ inputs.scenario }}
-        run: |
-          go build -o "$RUNNER_TEMP/tlsfront" ./android/qa/tlsfront
-          export SESSION_SECRET="$(openssl rand -base64 48)" CLOUD_DB_PATH="$RUNNER_TEMP/cloud.db" PORT=8080
-          if [[ "$QA_SCENARIO" = update-banner || "$QA_SCENARIO" = update-resume || "$QA_SCENARIO" = degraded-boot ]]; then
-            # Real embedded binaries, one source tree; overlay only deployment stamps.
-            # Match deploy.yml's HTML asset and SW byte-version stamping;
-            # fixture Settings labels distinguish A/B from the same source commit.
-            node android/qa/tlsfront/build-bundles.mjs
-            # tlsfront keeps its CA and receipts alive, owns serial A→B restart, and
-            # inherits the disposable session secret (environment only, never logged).
-            sudo --preserve-env=SESSION_SECRET,CLOUD_DB_PATH,PORT,CLOUD_BASE_DOMAIN -b nohup "$RUNNER_TEMP/tlsfront" -listen 127.0.0.1:443 -ca "$RUNNER_TEMP/ca.pem" -receipts "$RUNNER_TEMP/tlsfront-receipts.jsonl" -cloud-a "$RUNNER_TEMP/cloud-A" -cloud-b "$RUNNER_TEMP/cloud-B" -cloud-log "$RUNNER_TEMP/cloud.log" > "$RUNNER_TEMP/tlsfront.log" 2>&1
-            cp "$RUNNER_TEMP/cloud-A" "$RUNNER_TEMP/cloud"
-            echo "QA_BUNDLES=$RUNNER_TEMP/bundles.json" >> "$GITHUB_ENV"
-          else
-            go build -o "$RUNNER_TEMP/cloud" ./cmd/cloud
-            nohup "$RUNNER_TEMP/cloud" > "$RUNNER_TEMP/cloud.log" 2>&1 &
-          fi
-          for i in $(seq 1 30); do curl -s -o /dev/null http://127.0.0.1:8080/ && break; sleep 1; done
-          if [[ "$QA_SCENARIO" = update-banner || "$QA_SCENARIO" = update-resume || "$QA_SCENARIO" = degraded-boot ]]; then
-            # The supervised cloud runs under tlsfront's existing privileged
-            # launcher; mint as the same user so SQLite/WAL remain writable.
-            inv="$(sudo --preserve-env=SESSION_SECRET,CLOUD_DB_PATH,PORT,CLOUD_BASE_DOMAIN "$RUNNER_TEMP/cloud" admin invite)"
-          else
-            inv="$("$RUNNER_TEMP/cloud" admin invite)"
-          fi
-          # admin invite prints the landing form https://<base>/i/<sub>#<token>
-          # (bd med-ta2n.16); the scenarios drive the claim form the landing hands off to.
-          landing="$(grep -oE 'https://[^[:space:]/]+/i/[a-z0-9-]+#[a-f0-9]+' <<<"$inv" | head -1)"
-          [ -n "$landing" ] || { echo "no claim URL in: $inv"; exit 1; }
-          rest="${landing#https://}"; sub="${rest#*/i/}"; sub="${sub%%#*}"
-          host="$sub.${rest%%/*}"; claim="https://$host/#claim=${landing##*#}"
-          if [[ "$QA_SCENARIO" != update-banner && "$QA_SCENARIO" != update-resume && "$QA_SCENARIO" != degraded-boot ]]; then
-            if [[ "$QA_SCENARIO" = local-to-cloud-seamless ]]; then
-              sudo -b nohup "$RUNNER_TEMP/tlsfront" -listen 127.0.0.1:443 -ca "$RUNNER_TEMP/ca.pem" -receipts "$RUNNER_TEMP/tlsfront-receipts.jsonl" -move-fault "$host" > "$RUNNER_TEMP/tlsfront.log" 2>&1
-              echo "QA_MOVE_FAULT=1" >> "$GITHUB_ENV"
-            else
-              sudo -b nohup "$RUNNER_TEMP/tlsfront" -listen 127.0.0.1:443 -ca "$RUNNER_TEMP/ca.pem" -receipts "$RUNNER_TEMP/tlsfront-receipts.jsonl" "$host" > "$RUNNER_TEMP/tlsfront.log" 2>&1
-            fi
-          fi
-          for i in $(seq 1 30); do [ -s "$RUNNER_TEMP/ca.pem" ] && break; sleep 1; done
-          # tlsfront binds loopback only: some hosted runners already hold 127.0.0.2:443, which
-          # refuses a wildcard bind (bd med-7qdo). On failure, name whoever holds the port.
-          curl -sS --fail -o /dev/null --cacert "$RUNNER_TEMP/ca.pem" --resolve "$host:443:127.0.0.1" "https://$host/unlock" ||
-            { cat "$RUNNER_TEMP/tlsfront.log"; sudo ss -ltnp 'sport = :443'; exit 1; }
-          echo "QA_CLAIM_URL=$claim" >> "$GITHUB_ENV"
-          if [[ "$QA_SCENARIO" = all ]]; then
-            # bd med-nt9p.72: each scenario in all that claims an invite besides smoke gets its own,
-            # QA_CLAIM_URL_<NAME> (run.mjs). Minted before the backdated invite below.
-            for s in offline-account; do
-              l="$(grep -oE 'https://[^[:space:]/]+/i/[a-z0-9-]+#[a-f0-9]+' <<<"$("$RUNNER_TEMP/cloud" admin invite)" | head -1)"
-              [ -n "$l" ] || { echo "no claim URL from $s's admin invite"; exit 1; }
-              lrest="${l#https://}"; lsub="${lrest#*/i/}"; lsub="${lsub%%#*}"
-              echo "QA_CLAIM_URL_$(tr a-z- A-Z_ <<<"$s")=https://$lsub.${lrest%%/*}/#claim=${l##*#}" >> "$GITHUB_ENV"
-            done
-          fi
-          if [[ "$QA_SCENARIO" = smoke || "$QA_SCENARIO" = all ]]; then
-            # smoke's expired-link step (bd med-88x0.10): a second invite, its expiry backdated in the
-            # DB so the server's own check refuses it. Nothing provisions after this, so no sweep drops it.
-            exp="$(grep -oE 'https://[^[:space:]/]+/i/[a-z0-9-]+#[a-f0-9]+' <<<"$("$RUNNER_TEMP/cloud" admin invite)" | head -1)"
-            [ -n "$exp" ] || { echo "no claim URL from the second admin invite"; exit 1; }
-            erest="${exp#https://}"; esub="${erest#*/i/}"; esub="${esub%%#*}"
-            [ "$(sqlite3 "$CLOUD_DB_PATH" "UPDATE accounts SET claim_expires_unix = 1 WHERE subdomain = '$esub'; SELECT changes();")" = 1 ] || { echo "backdating $esub matched no row"; exit 1; }
-            echo "QA_EXPIRED_CLAIM_URL=https://$esub.${erest%%/*}/#claim=${exp##*#}" >> "$GITHUB_ENV"
-          fi
-          echo "QA_CA=$RUNNER_TEMP/ca.pem" >> "$GITHUB_ENV"
-          echo "QA_RECEIPTS=$RUNNER_TEMP/tlsfront-receipts.jsonl" >> "$GITHUB_ENV"
-
-      - name: Install Playwright + its Android driver APKs (no browsers)
-        working-directory: android/qa
-        env:
-          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
-        run: |
-          npm ci --ignore-scripts
-          npx playwright install android
-          if [[ "${{ inputs.scenario }}" = update-banner || "${{ inputs.scenario }}" = update-resume || "${{ inputs.scenario }}" = degraded-boot || "${{ inputs.scenario }}" = workout-hide ]]; then node no-focus-emulation.mjs; fi
-
-      - name: Upload debug APK for device visibility check
-        if: inputs.scenario == 'update-resume'
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: android-visibility-debug-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
-          retention-days: 14
-
-      # Chromium's own build bucket; the first x64 one after main@{#1769644}, the change 160.0.8195.60 took over.
-      - name: Fetch the Chromium snapshot WebView
-        if: inputs.webview_snapshot
-        run: |
-          curl -fsS -m 300 -o "$RUNNER_TEMP/wv.zip" https://commondatastorage.googleapis.com/chromium-browser-snapshots/AndroidDesktop_x64/1769688/chrome-android-desktop.zip
-          unzip -p "$RUNNER_TEMP/wv.zip" chrome-android-desktop/apks/SystemWebView.apk > "$RUNNER_TEMP/SystemWebView.apk"
-          rm "$RUNNER_TEMP/wv.zip"
-          echo "6f98dbc8edf7a2f33beee19ff0610be1be60babed5952fd1e2e8b4a8017fba5a  $RUNNER_TEMP/SystemWebView.apk" | sha256sum -c
-          echo "QA_WEBVIEW_APK=$RUNNER_TEMP/SystemWebView.apk" >> "$GITHUB_ENV"
-          echo "QA_WEBVIEW_VERSION=161.0.8215.0" >> "$GITHUB_ENV"
-
-      # KVM for the x86_64 emulator, per the android-emulator-runner README.
+          cmp old.cert new.cert && echo "same signing certificate" >> "$GITHUB_STEP_SUMMARY"
+          echo "PKG=$("$bt/aapt2" dump badging new/app-release.apk | sed -n "s/^package: name='\([^']*\)'.*/\1/p")" >> "$GITHUB_ENV"
+      - name: Free runner disk
+        run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android/sdk/ndk /opt/hostedtoolcache/CodeQL /usr/local/.ghcup
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
-
-      # The script fails on a scenario failure only after it has collected
-      # logcat + diag.xml; the upload below runs regardless.
-      - name: Run scenario on the emulator
-        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+      - uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
+        env:
+          OLD_CODE: ${{ inputs.old }}
         with:
-          api-level: ${{ inputs.api_level || '34' }}
+          api-level: ${{ matrix.api }}
           target: google_apis
           arch: x86_64
           profile: pixel_6
           cores: 2
           ram-size: 3072M
-          disk-size: 4096M # data partition; default 7.4GB no longer fits
+          disk-size: 4096M
           disable-animations: true
-          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back ${{ (inputs.scenario == 'local-spike' || inputs.scenario == 'invite-link' || inputs.scenario == 'food-photo') && 'emulated' || 'none' }}
-          script: bash android/qa/run.sh android/app/build/outputs/apk/debug/app-debug.apk ${{ inputs.scenario || 'all' }} qa-out
-
-      - name: Collect server logs
-        if: always()
-        run: |
-          mkdir -p qa-out
-          cp "$RUNNER_TEMP/cloud.log" "$RUNNER_TEMP/tlsfront.log" "$RUNNER_TEMP/tlsfront-receipts.jsonl" qa-out/ || true
-          if [ -f "$RUNNER_TEMP/bundles.json" ]; then cp "$RUNNER_TEMP/bundles.json" qa-out/; fi
-
-      # Visual QA tier (bd med-y5xx.9, docs/design/ios-visual-testing.md Phase 3): local-visual's
-      # visual/<scene>.png|json against master's latest dispatch with the same artifact name, as
-      # the iOS tiers do. The name carries every non-default input, so a dark or 1.3x run only
-      # ever compares with its own kind. Evidence only: never fails the job.
-      - name: Set up pnpm (visual compare)
-        if: always() && inputs.scenario == 'local-visual'
-        uses: pnpm/action-setup@a7487c7e89a18df4991f7f222e4898a00d66ddda # v4.1.0
-        with:
-          version: 10.10.0
-          run_install: false
-
-      - name: Compare with master (visual)
-        if: always() && inputs.scenario == 'local-visual'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: tests/visual/compare.sh "$VISUAL_ARTIFACT" qa-out/visual qa-out/visual/compare || true
-
-      - name: Upload visual artifact
-        if: always() && inputs.scenario == 'local-visual'
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none
+          script: python3 android/qa/update/up.py "$RUNNER_TEMP/old/app-release.apk" "$RUNNER_TEMP/new/app-release.apk" qa-out "${{ matrix.rows }}"
+      - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: ${{ env.VISUAL_ARTIFACT }}
-          path: qa-out/visual/
-          if-no-files-found: warn
-          retention-days: 90
-
-      - name: Upload QA artifact
-        if: always()
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: android-qa-${{ inputs.scenario || 'all' }}${{ matrix.part != 1 && format('-{0}', matrix.part) || '' }}
-          path: qa-out/
-          if-no-files-found: warn
+          name: update-${{ matrix.api }}-${{ strategy.job-index }}
+          path: qa-out
           retention-days: 14
