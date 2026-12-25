@@ -21,7 +21,7 @@ invariants:
   - Once there is room, "Try again" says "Syncing again" and removes both notes, and B shows every entry once in its last version
   - A device without an account never shows any of this
 covered_by:
-  web: web/cloud/js/tests/sync.test.js # the sync part; today.render.test.js and settings.importexport.test.js pin the notes and the dialog
+  web: manual # partial: web/cloud/js/tests/sync.test.js (entries, Try again), web/cloud/js/tests/inbox.test.js (the Telegram dose waits and is logged once), web/cloud/js/tests/cloud-boot.test.js (Try again collects it), web/static/js/tests/today.render.test.js and settings.importexport.test.js (notes, dialog); no test runs the whole flow in a browser with a real Telegram tap
   android: manual
   ios: manual
 source: [med-ggsf]

@@ -1269,7 +1269,7 @@ describe('cloud-boot inbox wake (med-5fo)', () => {
 
   // Boot far enough to reach the post-unlock inbox block, with a fake SW
   // collecting every `message` listener. `inbox` overrides the inbox.js surface.
-  async function bootInbox(inbox = {}, setupWindow) {
+  async function bootInbox(inbox = {}, setupWindow, sync = {}) {
     const handlers = [];
     fakeServiceWorker(handlers);
     let pollersStarted = 0;
@@ -1297,6 +1297,7 @@ describe('cloud-boot inbox wake (med-5fo)', () => {
           requestDrain: (c, opts) => { syncDrains.push({ c, opts }); },
           getSyncStatus: async () => ({ authExpired: false }),
           readAllLiveRecords: async () => [],
+          ...sync,
         },
         'reminders.js': {
           scheduleReminderRecompute: () => { debounced += 1; },
@@ -1367,6 +1368,24 @@ describe('cloud-boot inbox wake (med-5fo)', () => {
     await flush();
     expect(drains).toBe(2);
     expect(acks).toEqual(['ack']); // no other SW message may ack or drain
+  });
+
+  // bd med-ggsf: a stopped sync leaves doses confirmed in Telegram waiting.
+  it('Try again collects the waiting Telegram messages at once, but not while sync stays stopped', async () => {
+    let win;
+    let wedged = true;
+    const drainInbox = vi.fn(async () => ({ applied: 0 }));
+    await bootInbox({ drainInbox }, (w) => { win = w; }, {
+      retryStoppedSync: async () => ({ wedged, refused: wedged, writeError: wedged ? { status: 413 } : null }),
+    });
+    drainInbox.mockClear();
+    expect(await win.CloudVault.retrySync()).toBe('full');
+    await flush();
+    expect(drainInbox).not.toHaveBeenCalled();
+    wedged = false;
+    expect(await win.CloudVault.retrySync()).toBeNull();
+    await flush();
+    expect(drainInbox).toHaveBeenCalledTimes(1);
   });
 
   // bd med-9d1a — a warm notification body tap: the SW hands over the reminder
