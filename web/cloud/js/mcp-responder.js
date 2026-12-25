@@ -672,6 +672,11 @@ const ZONE_FIELDS = new Set(['tz', 'timeZone']);
 // (bd med-55kw). Counted between the two instants, so no clock change enters.
 const AGO_FIELDS = { taken_at: 'taken_ago', last_taken_at: 'last_taken_ago', takenAt: 'takenAgo' };
 
+// Beside counted_at: on the morning after a spring change voice moved 20:05-05:00 to
+// today's clock and said nine o'clock. Not in the tool descriptions: ElevenLabs keeps
+// its own copy of voice's (bd med-5dp6).
+const SAY_TIMES = "Say each time as written, with its own offset; never move it to today's clock.";
+
 function timeAgo(ms) {
   const min = Math.floor(ms / 60000);
   const h = Math.floor(min / 60);
@@ -683,21 +688,26 @@ function timeAgo(ms) {
 
 // A copy: the router may hand out rows that the app's pages hold too.
 function forAssistant(op, value, timeZone, nowMs) {
-  let counted = false; // whether any row got its time passed
+  // Whether the answer has any moment. Then it also says what time it is now and how to
+  // say a time: voice calls no mcp_help, so it knew neither (bd med-5dp6).
+  let timed = false;
   const copy = (v) => {
-    if (typeof v === 'string') return MOMENT.test(v) ? localMoment(v, timeZone) : v;
+    if (typeof v === 'string') {
+      if (!MOMENT.test(v) || Number.isNaN(Date.parse(v))) return v;
+      timed = true;
+      return localMoment(v, timeZone);
+    }
     if (Array.isArray(v)) return v.map(copy);
     if (!isPlainObject(v)) return v;
     return Object.fromEntries(Object.entries(v).filter(([key]) => !ZONE_FIELDS.has(key)).flatMap(([key, at]) => {
       const field = [key, isDayField(op, key) ? at : copy(at)];
       const ago = has(AGO_FIELDS, key) && !has(v, AGO_FIELDS[key]) && MOMENT.test(at) ? nowMs - Date.parse(at) : NaN;
       if (!(ago >= 0)) return [field]; // still ahead, or no readable moment
-      counted = true;
       return [field, [AGO_FIELDS[key], timeAgo(ago)]];
     }));
   };
   const result = copy(value);
-  return { result, ...(counted ? { counted_at: currentTimeHint(nowMs, timeZone) } : {}) };
+  return { result, ...(timed ? { counted_at: currentTimeHint(nowMs, timeZone), say_times: SAY_TIMES } : {}) };
 }
 
 // createDispatcher builds the mcp_help/mcp_call handlers over an injected
@@ -841,7 +851,7 @@ export function createDispatcher({ router, now = Date.now, saidAt }) {
       // not depend on the input: an agent that learned `health.bp.list` returns
       // its rows at `.result` must still find them there on the call that
       // happened to trip a warning. `warnings` is omitted when empty, matching
-      // Go's `json:"omitempty"`; so is `counted_at`, the time the ..._ago were counted at.
+      // Go's `json:"omitempty"`; so are `counted_at` and `say_times`, beside an answer's times.
       const resp = { status: 'ok', ...told, api_calls: 1 };
       // The Telegram reply says it itself (inbox-apply.js). The dose is stored: a
       // look-up that fails only leaves the sentence out.

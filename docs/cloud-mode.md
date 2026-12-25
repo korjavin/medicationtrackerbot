@@ -1232,9 +1232,14 @@ Claude Desktop ──stdio── cmd/mcpshim ──wss:// ciphertext ──► c
 - **How long ago a dose was** (bd med-55kw): the same copy adds a ready phrase beside every `taken_at`,
   `last_taken_at` and `takenAt` that is not ahead of the clock: `taken_ago`, `last_taken_ago`, `takenAgo`
   (`"14 h 5 min ago"`), counted between the two instants, because models subtract the clock times and are an hour
-  off after a clock change. Such an answer carries `counted_at`, the clock it was counted at, in the form of
-  `current_time`; on Telegram that is the time the message was sent. `time_passed` in every `mcp_help` answer says
+  off after a clock change. `time_passed` in every `mcp_help` answer says
   to repeat the phrase and to call again later, and to count any other time with the offsets. Never stored; sent back with a row, the phrase is ignored.
+- **The present time beside every answer with times** (bd med-5dp6): an answer that holds at least one moment, whatever
+  it is about, carries `counted_at`, the clock its phrases were counted at, in the form of `current_time` (on Telegram
+  the time the message was sent), and `say_times`, one sentence: say each time as written, never move it to today's
+  clock. Voice calls no `mcp_help`, and ElevenLabs keeps its own copy of voice's tool descriptions, so the answer is
+  the one place that reaches it. An answer with calendar days only, or with milliseconds, has neither
+  (`food.days.list`, `health.overview`, `workouts.sessions.next` before the workout is started).
 - **The `mcp_call` envelope** (canonical definition: `createDispatcher` in `web/cloud/js/mcp-responder.js`): `operation_id` (with
   `op` kept as a back-compat alias), `params`, `path_params`, `body`, `mode`, `intent`. The three
   definitions that must stay in lockstep are `web/cloud/js/mcp-responder.js`,
