@@ -11,7 +11,7 @@ import { mergeGamificationJournal } from '../../domain/gamification.js';
 import { mergeIntake, LEDGERCUT_RECORD_ID, LEDGERCUT_RECORD_TYPE } from '../../domain/medintake.js';
 import { mergeSleep, sameBody, isLiveSleepDayRow } from '../../domain/healthsource.js';
 import { mergeTzFloor } from '../../domain/settings.js';
-import { finishStands, mergeWorkoutSession } from '../../domain/workoutsession.js';
+import { finishStands, mergeWorkoutSession, tiedSessions } from '../../domain/workoutsession.js';
 
 // Task 6: the NK (push notification key) is itself a vault record so every
 // enrolled device converges on the same one via the ordinary oplog, exactly
@@ -1281,7 +1281,11 @@ async function applyIncoming(recordType, record, epoch) {
     if (policy) {
       const merged = policy(existing, record);
       const lww = lwwWinner(existing, record);
-      if (REPAIR_TYPES[recordType] && merged !== lww && !sameBody(merged, lww)) {
+      // At one stamp an old page keeps the row it has, so the winner is lifted
+      // above it here too, not only where it arrives (bd med-ds3k).
+      const loser = recordType === 'workoutsession' && existing && tiedSessions(existing, record)
+        ? (merged === existing ? record : existing) : lww;
+      if (REPAIR_TYPES[recordType] && merged !== loser && !sameBody(merged, loser)) {
         return (await putRepair(recordType, merged, existing, record, epoch)) ? recordType : EPOCH_MOVED;
       }
       if (merged === existing) return null;

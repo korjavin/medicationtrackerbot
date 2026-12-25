@@ -19,6 +19,7 @@ async function person(server, ctx, { old = false } = {}) {
   if (old) {
     vi.doMock('../../../domain/workoutsession.js', () => ({
       finishStands: () => false,
+      tiedSessions: () => false,
       mergeWorkoutSession: (local, incoming) => (!local || incoming.clientTs > local.clientTs ? incoming : local),
     }));
   }
@@ -65,6 +66,13 @@ async function setup() {
   const reopen = (ms) => a.at(ms, (w) => w.setSessionStatus(id, 'in_progress'));
   const fresh = async () => { const c = await person(server, ctx); await c.sync1(); return c; };
   return { server, ctx, a, b, id, group, variants, finish, reopen, fresh };
+}
+
+// Pulls while the uploads fail, so two devices can repair without seeing each other.
+async function pullOnly(server, d) {
+  server.appendStatus = () => 503;
+  await d.sync1();
+  server.appendStatus = null;
 }
 
 const shape = (s) => ({ status: s.status, deleted: !!s.deleted, completed_at: s.completed_at, variant_id: s.variant_id, snapshot: (s.exercise_snapshot || []).length });
@@ -182,6 +190,94 @@ describe('what a person does on purpose still counts', () => {
 
     await a.settle(b, c);
     for (const d of [a, b, c, await s.fresh()]) expect(shape(await d.session())).toMatchObject(want);
+  });
+
+  // The reopen keeps the finish time, so it beats the Start itself. Named limit:
+  // it loses to the plain finish another device repaired above that Start.
+  it.each([
+    ['the Start', true, 'in_progress'],
+    ['the finish repaired above the Start', false, 'completed'],
+  ])('an unsent reopen, older than an unknowing Start, meets %s', async (_what, old, status) => {
+    const { server, ctx, a, b: known, finish, reopen, id } = await setup();
+    const b = old ? await person(server, ctx, { old }) : known;
+    await b.sync1();
+    await finish(100);
+    await a.sync1();
+    await reopen(150);
+    await b.at(200, (w) => w.startSession(id));
+    await b.sync1();
+    await a.settle(b);
+    for (const d of [a, b]) expect(shape(await d.session())).toMatchObject({ status, completed_at: new Date(T + 100).toISOString() });
+  });
+
+  // An old page sends its unknowing Start at 200. Every device that knows the
+  // finish repairs its own copy to 201: different rows, one stamp.
+  const TIES = [
+    ['a reopen and the finish', 'in_progress', null, 'in_progress'],
+    ['a reopen with an exercise removed (the smaller body) and the finish', 'in_progress', null, 'in_progress', 'Bench'],
+    ['a skip and the finish', 'skipped', null, 'skipped'],
+    ['a skip and a reopen', 'skipped', 'in_progress', 'skipped'], // the larger body
+    ['a reopen and a skip', 'in_progress', 'skipped', 'skipped'],
+  ];
+  it.each(TIES.flatMap(([name, onA, onC, status, removed]) => ['first', 'last'].map((order) => [name, onA, onC, status, order, removed])))('%s repaired to one stamp end on one row (%s, %s: %s; A syncs %s)', async (_what, onA, onC, status, order, removed) => {
+    const { server, ctx, a, id, finish, fresh } = await setup();
+    const c = await fresh();
+    const old = await person(server, ctx, { old: true });
+    await old.sync1();
+    await finish(100);
+    await a.sync1();
+    await c.sync1();
+    await a.at(150, (w) => w.setSessionStatus(id, onA));
+    if (removed) await a.at(155, (w) => w.removePlannedExercise({ session_id: id, exercise_name: removed }));
+    if (onC) await c.at(160, (w) => w.setSessionStatus(id, onC));
+    await old.at(200, (w) => w.startSession(id));
+    old.use();
+    await old.sync.flushConfirmed(ctx);
+    for (const d of [a, c]) await pullOnly(server, d);
+    for (const d of [a, c]) expect((await d.session()).clientTs).toBe(T + 201);
+
+    await (order === 'first' ? a.settle(c, old) : c.settle(old, a));
+
+    const row = { status, completed_at: new Date(T + 100).toISOString() };
+    for (const d of [a, c, old]) expect(await d.session()).toMatchObject({ ...row, clientTs: T + 202 });
+    const posts = () => server.requests.filter((r) => r === 'POST ops').length;
+    const before = posts();
+    await a.settle(c, old);
+    expect(posts()).toBe(before);
+
+    // A new device replays the old rows one by one and may lift the same row
+    // once more; the next new one ends where all the others are.
+    const all = [a, c, old];
+    const stamps = [];
+    for (let i = 0; i < 2; i += 1) {
+      all.push(await fresh());
+      await a.settle(...all.slice(1));
+      for (const d of all) expect(await d.session()).toMatchObject(row);
+      const at = [];
+      for (const d of all) at.push((await d.session()).clientTs - T);
+      expect(new Set(at).size).toBe(1);
+      stamps.push(at[0]);
+    }
+    expect(stamps[1]).toBe(stamps[0]);
+    expect(stamps[0]).toBeLessThanOrEqual(203);
+  });
+
+  it('the device with the winner lifts it too: an old page holds the other row, its sender is gone', async () => {
+    const { server, ctx, a, id, finish, reopen, fresh } = await setup();
+    const c = await fresh();
+    const old = await person(server, ctx, { old: true });
+    await old.sync1();
+    await finish(100);
+    await a.sync1();
+    await c.sync1();
+    await reopen(150);
+    await old.at(200, (w) => w.startSession(id));
+    old.use();
+    await old.sync.flushConfirmed(ctx);
+    await pullOnly(server, a);
+    await c.sync1();
+    await old.settle(a);
+    for (const d of [a, old]) expect(await d.session()).toMatchObject({ status: 'in_progress', clientTs: T + 202 });
   });
 
   // Named limit: the sets of a workout deleted this way stay stored.
