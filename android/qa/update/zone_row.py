@@ -351,6 +351,11 @@ def row_return():
 def row_unopened():
     """West, the app not opened after landing. Expected as today: Berlin's moments go on: Doxy 16:30, Aspirin 02:00, Zinc 07:00 New York. Opened the next morning at 08:01."""
     cure_begin(); fly(NYC, '2026-12-29 16:10:00'); rowsnow('landed, not opened')
+    if follows(stored())[NYC]:  # better than expected: the plan moved by itself, so the local hours must ring
+        log('UNOPENED: the plan is already in the new zone'); silent('unopened-1300', '29 13:00 Zinc', NYC, FLOWN_W[1:]); silent('unopened-old-doxy', '29 22:30 Doxy', BER)
+        hear('29 22:30 Doxy', NYC); silent('unopened-old-aspirin', '30 08:00 Aspirin', BER); hear('30 08:00 Aspirin', NYC); asked = [*FLOWN_W, ('29 22:30 Doxy', NYC), ('30 08:00 Aspirin', NYC)]
+        front(); web(); time.sleep(6); expect('U1', read('U1-first-opened', NYC), NYC, WEST, ['Zinc', 'Cipro', 'Doxy', 'Aspirin'], asked); hear('30 13:00 Zinc', NYC)
+        due_after_open('U2-zinc', NYC, '30 13:00 Zinc', WEST, ['Zinc', 'Cipro', 'Doxy', 'Aspirin', 'Zinc']); return ledger('unopened', [*STARTED, *asked, ('30 13:00 Zinc', NYC)])
     silent('unopened-1300', '29 13:00 Zinc', NYC, FLOWN_W[1:]); hear('29 22:30 Doxy', BER); silent('unopened-2230', '29 22:30 Doxy', NYC)
     hear('30 08:00 Aspirin', BER); hear('30 13:00 Zinc', BER); rowsnow('still not opened'); silent('unopened-0800', '30 08:00 Aspirin', NYC, [('30 13:00 Zinc', BER)])
     front(); web(); time.sleep(6); e = read('U1-first-opened', NYC)
@@ -372,3 +377,49 @@ def row_control():
     e = takeapp('K5-evening-marked', BER, '29 22:30 Doxy'); expect('K5', e, BER, BERLIN, ['Zinc'])
     hear('30 08:00 Aspirin', BER); leave(); takeshade('30 08:00 Aspirin', BER); front(); time.sleep(8); e = read('K6-morning', BER); expect('K6', e, BER, BERLIN + ['31 08:00 Aspirin'], ['Zinc'])
     ledger('control', [*STARTED, *FLOWN_W, ('29 22:30 Doxy', BER), ('30 08:00 Aspirin', BER)])
+
+
+def moved(step, zone, limit, t0):
+    """Nothing is touched. Seconds until the plan stored in the phone is in `zone`, and is it the right plan? Zinc, Cipro and Doxy of Tuesday at the local hours, Aspirin (taken) not again."""
+    took = None
+    while time.time() - t0 < 30:
+        rows = stored(); f = follows(rows)
+        if f[zone] and not any(v for k, v in f.items() if k != zone): took = round(time.time() - t0, 1); break
+        time.sleep(.4)
+    check(took is not None and took <= limit, f'{step}: untouched, the stored reminders are in the new zone within {limit} s', f'took {took} s, follow {f}')
+    t = now(); got = sorted((a, named(b)) for a, s, b in rows if s == a and t < a < t + 22 * 3600)
+    want = [(utc(d, zone), d[9:]) for d in ('29 13:00 Zinc', '29 17:00 Cipro', '29 22:30 Doxy')]
+    check(got == want, f'{step}: the next doses are Zinc 13:00, Cipro 17:00, Doxy 22:30 local, Aspirin is not asked again', [f'{lt(a, zone):%d %H:%M} {m}' for a, m in got]); shot(step)
+
+
+def cpu():
+    """Processor ticks (1/100 s) used so far by the app and by the web page's own process."""
+    o = {}
+    for l in sh(f"ps -A -o PID,NAME | grep -E 'sandboxed_process|{PKG}'").splitlines():
+        f = l.split()
+        if len(f) != 2: continue
+        st = sh(f'cat /proc/{f[0]}/stat').rsplit(')', 1)[-1].split()
+        if len(st) > 12: o[f[1][-45:] + ' ' + f[0]] = int(st[11]) + int(st[12])
+    return o
+
+
+def quiet(what, secs):
+    """What the app does on its own for `secs`: plans written, the file's time, alarms, processor time, freezing."""
+    f = f'stat -c %y /data/user_de/0/{PKG}/shared_prefs/reminders.xml'; m = len(catlines()); a, c = sh(f), cpu(); time.sleep(secs); b, d = sh(f), cpu(); new = [l for l in catlines()[m:] if PKG in l or 'Notifications: ' in l]
+    log('QUIET', what, secs, 's; reminders file written', a, '->', b, '; plans in the log', sum('schedule items' in l for l in new), '; ticks', {k: d[k] - c.get(k, 0) for k in d},
+        '; state', sh(f"dumpsys activity processes {PKG} | grep -iE 'isFrozen|curProcState' | head -4"), '; log lines of ours', len(new), [l.strip()[:180] for l in new[:25]])
+    check(a == b, f'{what}: the reminders are not written again while nothing happens', (a, b))
+
+
+def row_late():
+    """The phone's zone changes while the app lives; the person touches nothing. The plan is read from the phone's own state."""
+    cure_begin()
+    leave(); setzone(NYC); t = time.time(); front(); moved('L1-back-from-background', NYC, 10, t)
+    leave(); t = time.time(); sh(f'cmd alarm set-timezone {BER}; am start -a android.intent.action.MAIN -c android.intent.category.LAUNCHER -n {PKG}/com.example.medtracker.MainActivity'); moved('L2-back-at-the-same-moment', BER, 10, t)
+    time.sleep(20); t = time.time(); sh(f'cmd alarm set-timezone {NYC}'); moved('L3-lying-open-in-front', NYC, 8, t)
+    time.sleep(10); quiet('open in front', 60)
+    sh('input keyevent KEYCODE_HOME'); time.sleep(20); quiet('in the background', 240); front(); time.sleep(10)
+    t = time.time(); sh(f'cmd alarm set-timezone {BER}'); moved('L4-open-again-after-minutes-in-the-background', BER, 8, t)
+    sh('input keyevent KEYCODE_HOME'); time.sleep(180); sh(f'cmd alarm set-timezone {NYC}'); time.sleep(15); rowsnow('zone changed in the background, app not opened'); t = time.time(); front(); moved('L5-back-after-minutes', NYC, 10, t)
+    e = read('L6-list', NYC); expect('L6', e, NYC, ['29 13:00 Zinc', '29 17:00 Cipro', *WEST], [])
+    ledger('late', STARTED)
