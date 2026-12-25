@@ -48,6 +48,16 @@ export default async function talkback(ctx) {
   const finger = async (x, y, ms = 40) => { emu(x, y, 0, 1); await sleep(ms); emu(x, y, 0, 0); };
   const doubleTap = async (x, y) => { await finger(x, y); await sleep(60); await finger(x, y); };
 
+  // On the API 35 image a console touch does not move TalkBack 15's focus. There the probe service sets the focus and
+  // presses, with the two actions TalkBack uses itself; what is said is still TalkBack's.
+  const byProbe = Number(await shell('getprop ro.build.version.sdk')) >= 35;
+  const ON = byProbe ? [TB, PROBE] : [TB];
+  const act = async (what, name = 'x') => {
+    const got = await during('QaA11y', () => shell(`am broadcast -a ${pkg}.QA_A11Y -p ${pkg} --es act ${what} --es name '${name}'`), 1000);
+    const did = got.find((l) => l.startsWith('ACT '));
+    if (!/done=true/.test(did)) note(`probe: ${did}`);
+  };
+
   let page;
   let origin; // where CSS (0, 0) is on the screen, in pixels, and the pixels of one CSS pixel
   const calibrate = async () => {
@@ -109,9 +119,9 @@ export default async function talkback(ctx) {
       note(`${name} | ${what}: never took`);
       r.failed = true;
     };
-    const touch = () => say('touch', async () => finger(...(await at(sel)), 800), (e) => e.said.join(' ').includes(spoken));
-    const press = () => say('double tap', async () => { await doubleTap(...(await at(sel))); if (after) await after(); }, (e) => e.now !== e.before);
-    const away = () => say('away', () => finger(...elsewhere, 800), () => true, 3500);
+    const touch = () => say(byProbe ? 'focus' : 'touch', async () => (byProbe ? act('focus', spoken) : finger(...(await at(sel)), 800)), (e) => e.said.join(' ').includes(spoken));
+    const press = () => say(byProbe ? 'click' : 'double tap', async () => { await (byProbe ? act('click', spoken) : doubleTap(...(await at(sel)))); if (after) await after(); }, (e) => e.now !== e.before);
+    const away = () => say('away', () => (byProbe ? act('away') : finger(...elsewhere, 800)), () => true, 3500);
     await touch(); await press(); await away();
     await touch(); await press(); await away();
     await touch();
@@ -133,7 +143,7 @@ export default async function talkback(ctx) {
   for (const p of [pkg, TALKBACK]) await shell(`pm grant ${p} android.permission.POST_NOTIFICATIONS`);
   await ctx.step('TalkBack on with the voice that logs, then the app', async () => {
     await shell(`settings put secure tts_default_synth ${pkg}`);
-    await services([TB]);
+    await services(ON);
     await sleep(5000);
     // No force-stop from here on: it would end the voice, which is in the app's process.
     await shell(`am start -W -n ${main} --ez wgLocalMode true`);
@@ -178,7 +188,7 @@ export default async function talkback(ctx) {
     // Is the page still there for TalkBack behind the PIN screen, without a reload?
     await services([TB, PROBE]);
     await dump('App lock page after the PIN screens, no reload');
-    await services([TB]);
+    await services(ON);
   });
   await shell(`locksettings clear --old ${PIN}`);
 

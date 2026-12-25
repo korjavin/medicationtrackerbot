@@ -42,6 +42,21 @@ class QaA11y : AccessibilityService() {
         override fun onReceive(context: Context, intent: Intent) {
             Handler(thread.looper).post {
                 var n = 0
+                val act = intent.getStringExtra("act")
+                if (act != null) {
+                    // focus / click = TalkBack's own two actions on the toggle called `name`; away = focus on some plain text
+                    val name = intent.getStringExtra("name").orEmpty()
+                    fun find(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
+                        val text = node.text?.toString().orEmpty()
+                        if (if (act == "away") !node.isCheckable && node.isVisibleToUser && text.isNotBlank() else node.isCheckable && name in text) return node
+                        for (i in 0 until node.childCount) node.getChild(i)?.let(::find)?.let { return it }
+                        return null
+                    }
+                    val node = rootInActiveWindow?.let(::find)
+                    val done = node?.performAction(if (act == "click") AccessibilityNodeInfo.ACTION_CLICK else AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS)
+                    Log.i("QaA11y", "ACT $act $name on=${node?.text} done=$done")
+                    return@post
+                }
                 fun walk(node: AccessibilityNodeInfo) {
                     n++
                     if (node.isCheckable || node.className?.contains(Regex("Check|Toggle|Switch|Radio|Button")) == true) log("NODE", node)
