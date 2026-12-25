@@ -25,6 +25,8 @@ import { createVoiceLLMResponder } from '../../../cloud/js/voice-llm-responder.j
 import { operatorName } from '../../../cloud/js/operator-name.js';
 import { createDispatcher } from '../../../cloud/js/mcp-responder.js';
 import { createVitalsDomain } from '../../../domain/vitals.js';
+import { createApiRouter } from '../../../cloud/js/apishim.js';
+import { createInMemoryRecordsPort } from './helpers/cloud-shim-harness.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1427,7 +1429,7 @@ describe('features/elevenlabs-call.js — cloud dynamic MCP client-tools', () =>
     ])('a long list that starts with the newest row keeps its start: %s', async (_, row, when) => {
         const rows = Array.from({ length: 300 }, (__, i) => row(new Date(Date.parse('2026-12-25T07:00:00Z') - i * 864e5).toISOString()));
         const goals = [{ id: 7 }];
-        const said = await voiceAnswer(async () => ({ status: 'ok', result: { rows, goals } }));
+        const said = await voiceAnswer(async () => ({ status: 'ok', result: { rows, goals }, counted_at: '2026-12-25T10:00:00Z (Friday)' }));
         expect(said.result.rows.length).toBeGreaterThan(50);
         expect(said.result).toEqual({ rows: rows.slice(0, said.result.rows.length), goals });
         expect(said.lists).toEqual([{ list: 'rows', omitted: 300 - said.result.rows.length, oldest_kept: when(said.result.rows.at(-1)) }]);
@@ -1436,15 +1438,91 @@ describe('features/elevenlabs-call.js — cloud dynamic MCP client-tools', () =>
     it('a row too long for the answer takes no other list with it', async () => {
         const many = Array.from({ length: 200 }, (_, id) => ({ id, note: 'n'.repeat(90) }));
         const said = await voiceAnswer(async () => ({ status: 'ok', result: { a: [{ note: 'x'.repeat(15000) }], b: [{ id: 1 }], inner: { many } } }));
-        expect(said.result).toEqual({ a: [], b: [{ id: 1 }], inner: { many: [many[0]] } });
-        expect(said.lists).toEqual([{ list: 'a', omitted: 1 }, { list: 'many', omitted: 199 }]);
+        const kept = said.result.inner.many.length;
+        expect(kept).toBeGreaterThan(100);
+        expect(said.result).toEqual({ a: [], b: [{ id: 1 }], inner: { many: many.slice(0, kept) } });
+        expect(said.lists).toEqual([{ list: 'a', omitted: 1 }, { list: 'many', omitted: 200 - kept }]);
     });
 
-    it('sessions of one day keep their start, whatever order they were begun in', async () => {
+    it('of the lists that do not fit even with one row each, the one with the longest last row is emptied, and no other', async () => {
+        const day = (d) => `2026-12-${String(d).padStart(2, '0')}T08:00:00Z`;
+        const readings = [{ at: day(1), note: 'x'.repeat(20000) }, ...Array.from({ length: 20 }, (_, i) => ({ at: day(i + 2), note: 'ok' }))];
+        const said = await voiceAnswer(async () => ({ status: 'ok', result: { few: [{ id: 1 }], readings, brief: [{ text: 'x'.repeat(15000) }] }, counted_at: '2026-12-25T10:00:00Z (Friday)' }));
+        expect(said.result).toEqual({ few: [{ id: 1 }], readings: readings.slice(1), brief: [] });
+        expect(said.lists).toEqual([{ list: 'readings', omitted: 1, oldest_kept: day(2) }, { list: 'brief', omitted: 1 }]);
+    });
+
+    it('sessions of one day go by the time they were begun at', async () => {
         const rows = Array.from({ length: 200 }, (_, i) => ({ session: { id: i, scheduled_date: '2026-12-25', started_at: new Date(Date.parse('2026-12-25T06:00:00Z') + i * 60000).toISOString() }, group_name: 'n'.repeat(80) }));
-        const said = await voiceAnswer(async () => ({ status: 'ok', result: rows }));
-        expect(said.result).toEqual(rows.slice(0, said.result.length));
-        expect(said.lists).toEqual([{ list: 'result', omitted: 200 - said.result.length }]);
+        const said = await voiceAnswer(async () => ({ status: 'ok', result: rows, counted_at: '2026-12-25T10:00:00Z (Friday)' }));
+        expect(said.result).toEqual(rows.slice(-said.result.length));
+        expect(said.lists).toEqual([{ list: 'result', omitted: 200 - said.result.length, oldest_kept: said.result[0].session.started_at }]);
+    });
+
+    // A list that reaches ahead loses the rows furthest from now, at either end: never a dose that is due.
+    const vaultAnswer = async (at, rows, operation_id, params = {}) => {
+        const now = () => Date.parse(at);
+        const records = createInMemoryRecordsPort();
+        for (const [type, row] of rows) await records.put(type, { clientTs: 1, deleted: false, ...row });
+        const dispatcher = createDispatcher({ router: createApiRouter(null, { records, now, timeZone: 'Europe/Berlin' }), now });
+        const ask = () => dispatcher.handle('mcp_call', { operation_id, params });
+        return { full: await ask(), said: await voiceAnswer(ask) };
+    };
+    const medicines = (n) => Array.from({ length: n }, (_, i) => ['medication', { recordId: String(i + 1), name: `Medicine ${i + 1}`, dosage: '100 mg', schedule: '{"type":"daily","times":["08:00","20:00"]}', archived: false, start_date: '2026-12-01T00:00:00Z', created_at: '2026-12-01T00:00:00Z' }]);
+    // The ten days before today, all taken.
+    const taken = (n) => medicines(n).flatMap(([, m]) => Array.from({ length: 20 }, (_, i) => {
+        const at = Date.parse('2026-12-24T19:00:00Z') - i * 12 * 36e5;
+        return ['intake', { recordId: `intake-${m.recordId}-${at / 1000}`, medication_id: m.recordId, scheduled_at: new Date(at).toISOString(), taken_at: new Date(at).toISOString(), status: 'TAKEN', source: 'schedule' }];
+    }));
+    const windows = [['the usual window', {}], ['ten days back to tomorrow', { from: '2026-12-15T00:00:00+01:00', to: '2026-12-26T23:59:59+01:00' }]];
+    it.each([6, 8, 12].flatMap((n) => ['12:00', '23:30'].flatMap((time) => windows.map(([name, params]) => [n, time, name, params]))))('the doses of %i medicines at %s, %s: every due one and all of today are there', async (n, time, _, params) => {
+        const { full, said } = await vaultAnswer(`2026-12-25T${time}:00+01:00`, [...medicines(n), ...taken(n)], 'medications.doses.list', params);
+        const all = full.result;
+        const kept = said.result;
+        const first = all.findIndex((d) => d.occId === kept[0].occId);
+        expect(kept).toEqual(all.slice(first, first + kept.length));
+        const today = (list) => list.filter((d) => d.localDate === '2026-12-25');
+        expect(today(all)).toHaveLength(2 * n);
+        expect(today(kept)).toEqual(today(all));
+        expect(today(kept).every((d) => d.occId)).toBe(true);
+        const dueToday = (list) => today(list).filter((d) => d.state === 'due');
+        expect(dueToday(kept).length).toBe(time === '12:00' ? n : 2 * n);
+        expect(said.truncated).toBe(true);
+        const older = first > 0;
+        const later = first + kept.length < all.length;
+        expect(said.lists).toEqual([{ list: 'result', omitted: all.length - kept.length,
+            ...(older ? { oldest_kept: kept[0].plannedAt } : {}), ...(later ? { latest_kept: kept.at(-1).plannedAt } : {}) }]);
+        expect(said.hint).toMatch(later ? /or that nothing is planned after latest_kept/ : /never say there were none before oldest_kept/);
+    });
+
+    it('a list that starts with the newest row and reaches ahead is cut at both ends', async () => {
+        const rows = Array.from({ length: 300 }, (_, i) => ({ id: i, scheduled_at: new Date(Date.parse('2026-12-31T10:00:00Z') - i * 36e5).toISOString(), note: 'n'.repeat(80) }));
+        const said = await voiceAnswer(async () => ({ status: 'ok', result: rows, counted_at: '2026-12-25T11:00:00+01:00 (Friday)' }));
+        const nowAt = rows.findIndex((r) => r.scheduled_at === '2026-12-25T10:00:00.000Z');
+        const first = said.result[0].id;
+        expect(said.result).toEqual(rows.slice(first, first + said.result.length));
+        expect(Math.abs((nowAt - first) - (said.result.at(-1).id - nowAt))).toBeLessThanOrEqual(1);
+        expect(said.lists).toEqual([{ list: 'result', omitted: 300 - said.result.length, oldest_kept: said.result.at(-1).scheduled_at, latest_kept: said.result[0].scheduled_at }]);
+    });
+
+    it('two weeks of meals keep today, though only the entries of a day carry its time', async () => {
+        const meals = Array.from({ length: 14 * 4 }, (_, i) => ['foodlog', { recordId: String(i + 1), name: `Meal ${i} ${'n'.repeat(200)}`, weight: 100, carbs: 10, protein: 5, fat: 3, calories: 90, is_meal: false,
+            eaten_at: new Date(Date.parse('2026-12-25T18:00:00Z') - Math.floor(i / 4) * 864e5 - (i % 4) * 3 * 36e5).toISOString() }]);
+        const { full, said } = await vaultAnswer('2026-12-25T21:00:00+01:00', meals, 'food.log.list', { date: '2026-12-25', days: 14 });
+        expect(full.result).toHaveLength(14);
+        expect(said.result.length).toBeGreaterThan(1);
+        expect(said.result).toEqual(full.result.slice(-said.result.length));
+        expect(said.lists).toEqual([{ list: 'result', omitted: 14 - said.result.length, oldest_kept: said.result[0].logs[0].eaten_at }]);
+    });
+
+    it('a huge diary note leaves the blood pressure readings of the brief alone', async () => {
+        const at = (h) => new Date(Date.parse('2026-12-25T08:00:00Z') - h * 36e5).toISOString();
+        const rows = Array.from({ length: 40 }, (_, k) => ['bp', { recordId: `bp_${k}`, measured_at: at(k * 12), systolic: 120, diastolic: 80 }]);
+        rows.push(['note', { recordId: String(Date.parse(at(23))), content: 'long '.repeat(4000), tag: null, created_at: at(23) }]);
+        const { full, said } = await vaultAnswer('2026-12-25T12:00:00+01:00', rows, 'health.brief', { days: 30, sections: 'bp,notes' });
+        expect(full.result.bp.readings).toHaveLength(40);
+        expect(said.result.bp).toEqual(full.result.bp);
+        expect(said.lists).toEqual([{ list: 'notes', omitted: 1 }]);
     });
 
     it('registers no clientTools without a dispatcher', async () => {
