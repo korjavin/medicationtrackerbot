@@ -177,6 +177,31 @@ describe.each([['with an account', {}], ['on this device only', { local: true }]
     expect(await d.rows()).toHaveLength(1);
   });
 
+  it('new times after an archive that had no history: the first row filled in has no link though the record names a row', async () => {
+    const { d } = await phone(opts);
+    await d.port.put('medication', OLD_MED);
+    await d.save({ archived: true });
+    const [archive] = await d.rows();
+    at('21T09:00');
+    await d.save({ schedule: daily('12:00') });
+    const rows = await d.rows();
+    expect(rows).toHaveLength(3);
+    const base = rows.find(isBase);
+    expect(base.clientTs).toBe(0);
+    expect(links(base)).toEqual({});
+    expect(links(rows.at(-1))).toEqual({ card_ts: T('21T09:00'), of: rows.at(-1).recordId, prev: archive.recordId });
+  });
+
+  it('a rename carries the name on though a newer row, as a Merge writes one, says the record too', async () => {
+    const { d } = await phone(opts);
+    await d.create();
+    const [row] = await d.rows();
+    await d.port.put('medsched', { ...row, recordId: `medsched-${row.medication_id}-${T('21T09:00') / 1000}-merge`, clientTs: T('21T09:00'), from: '2026-12-21T09:00:00.000Z' });
+    at('22T09:00');
+    await d.save({ name: 'Testol forte' });
+    expect(await d.card()).toMatchObject({ name: 'Testol forte', sched_row: row.recordId });
+  });
+
   it.each([
     ['other times', { schedule: daily('12:00') }],
     ['another policy', { tz_shift_policy: 'strict' }],
@@ -197,6 +222,18 @@ describe.each([['with an account', {}], ['on this device only', { local: true }]
     await d.port.put('medication', { ...without, clientTs: T('23T09:00') });
     await d.save({ name: 'Testol forte' });
     expect(links(await d.card())).toEqual({});
+  });
+
+  it('new times when the record names no row and its newest one says something else: no prev, no named, and the new row is named', async () => {
+    const { d } = await phone(opts);
+    await d.create();
+    const { sched_row: _gone, ...without } = await d.card();
+    await d.port.put('medication', { ...without, clientTs: T('21T09:00'), schedule: daily('12:00') });
+    at('22T09:00');
+    await d.save({ schedule: daily('20:00') });
+    const next = (await d.rows()).at(-1);
+    expect(links(next)).toEqual({ card_ts: T('22T09:00'), of: next.recordId });
+    expect((await d.card()).sched_row).toBe(next.recordId);
   });
 
   it('archive, and the restore with new times, after an older page\'s new times: each row of the save has named', async () => {

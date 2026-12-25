@@ -381,7 +381,9 @@ describe('cloud medication identity through the real RxNorm port', () => {
         expect(await window.apiCall('/api/medications/1', 'POST', {
             name: 'Lipitor', dosage: '20mg', schedule: saved.schedule, supplement: true, tz_shift_policy: 'strict',
         })).toEqual({ status: 'updated', changed: [{ field: 'dosage', old: '10mg', new: '20mg' }], inventory_count: null });
-        const [after] = await env.records.list('medication');
+        // sched_row (bd med-2cxg): no history yet, so it names the first row to come.
+        const [{ sched_row: row, ...after }] = await env.records.list('medication');
+        expect(row).toBe(`medsched-1-${Date.parse(saved.created_at) / 1000}-base`);
         expect(JSON.stringify({ ...after, clientTs: 1, dosage: '10mg' })).toBe(JSON.stringify(before));
     });
 
@@ -2528,7 +2530,7 @@ describe('stock ledger (bd med-wi09.13)', () => {
         ])('%s keeps every field and writes no history', async (_name, body) => {
             const rows = await history();
             expect(await post(body)).toEqual({ status: 'updated', changed: [], inventory_count: 10 });
-            expect(await stored()).toEqual({ ...before, clientTs: clock });
+            expect(await stored()).toEqual({ ...before, clientTs: clock, sched_row: `medsched-1-${Date.parse(before.created_at) / 1000}-base` });
             expect(await history()).toBe(rows);
         });
 
