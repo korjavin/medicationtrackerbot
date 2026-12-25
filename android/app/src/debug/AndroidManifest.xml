@@ -25,6 +25,31 @@
             android:taskAffinity="${applicationId}.qapin"
             android:excludeFromRecents="true"
             android:exported="false" />
+        <!-- android-qa talkback (bd med-mgbv, QaSpeech.kt): a voice that logs its text, a service that logs nodes. -->
+        <service
+            android:name=".QaVoice"
+            android:label="QA voice"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.TTS_SERVICE" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <meta-data
+                android:name="android.speech.tts"
+                android:resource="@xml/qa_voice" />
+        </service>
+        <service
+            android:name=".QaA11y"
+            android:label="QA node log"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/qa_a11y" />
+        </service>
         <!-- android-qa's fake FCM message (bd med-erq1.5, QaPush.kt). -->
         <receiver
             android:name=".QaPush"
