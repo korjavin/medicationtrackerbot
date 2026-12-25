@@ -551,3 +551,29 @@ def row_changed():
     r = [(lt(a, NYC).strftime('%d %H:%M'), g) for a, g in enq(m)]
     check(r == [('06 20:00', tag('37 20:00 Alpha', NYC)), ('07 08:00', tag('38 08:00 Alpha', NYC))], 'since the landing only 20:00 and 08:00 rang, once each', r)
     ledger('changed', [*((d, BER) for d in taken), ('37 20:00 Alpha', NYC), ('38 08:00 Alpha', NYC)])
+
+
+def row_border():
+    """Limit 3: Madrid -> Lisbon -> Madrid within the hour, the 08:00 dose missed at home and open before the first change. Expected (Webb's test bench, 25 Dec 18:44):
+    open once in Lisbon at 07:00; back in Madrid it waits until 09:00 Madrid (08:00 Lisbon), rings then once, Take is saved once, nothing else rings."""
+    MAD, LIS = 'Europe/Madrid', 'Europe/Lisbon'; PLAN.clear(); PLAN['Alpha'] = '08:00'
+    adb('uninstall', PKG); sh('rm -rf /sdcard/Download/*'); setzone(MAD); clock('2026-12-29 05:00:00'); install(OLD); check(version()[0] == os.environ['OLD_CODE'], 'setup: the build under test', version()); CATAT[0] = len(catlines()) - 1
+    front(); firstrun(); allow_reminders(); addmed('Alpha', '5mg', '08:00', also='20:00'); check(find(any='.*08:00.*20:00.*'), 'setup: the medicine has 08:00 and 20:00', texts())
+    for d, u in (('29 08:00', '07:05'), ('29 20:00', '19:05')): leave(); clock(f'2026-12-29 {u}:00'); front(); web(); time.sleep(6); takeapp('B0-madrid-' + d[3:5], MAD, d + ' Alpha')
+    old = ('30 08:00 Alpha', MAD); hear(*old); due_after_open('B1-madrid-missed', MAD, old[0], ['30 20:00 Alpha', '31 08:00 Alpha'], ['Alpha']); m = len(catlines())
+
+    def look(step, z, coming, pending, late, opened, row):
+        front(); web(); time.sleep(8); drawn(); e = read(step, z); log('SHADE', step, posted()); log('PENDING', step, [x for x in e['timeline'] if 'Take' in x])
+        expect(step, e, z, coming, pending, late); got = open_doses(e['timeline']); check(got == opened, f'{step}: asked for now: {sorted(opened)}', (sorted(got), e['timeline']))
+        check(len(re.findall(row, ' '.join(e['timeline']))) == 1, f'{step}: the missed dose is in the list, once ({row})', e['timeline'])
+
+    fly(LIS, '2026-12-30 07:10:00'); look('B2-lisbon', LIS, ['30 20:00 Alpha', '31 08:00 Alpha'], ['Alpha'], [old], {(30, '07:00')}, r'07:00 ?Alpha 5mg(?! Taken)')
+    fly(MAD, '2026-12-30 07:20:00'); look('B3-madrid-again', MAD, ['30 09:00 Alpha', '30 20:00 Alpha', '31 08:00 Alpha'], [], [], set(), r'0[89]:00 ?Alpha 5mg(?! Taken)')
+    leave(); ringcheck('B4-0900', '2026-12-30 08:00:00'); r = [(a, g) for a, g in enq(m) if re.fullmatch(r's:\d+', g)]
+    show = [(lt(a, MAD).strftime('%d %H:%M:%S'), lt(int(g[2:]), MAD).strftime('dose of %H:%M')) for a, g in r]
+    check(len(r) == 1 and lt(r[0][0], MAD).strftime('%H:%M') == '09:00', 'from the first change on: one ring, at 09:00 Madrid', show)
+    if not r: fail('the missed dose has not come back at 09:00')
+    dose = f"30 {lt(int(r[-1][1][2:]), MAD):%H:%M} Alpha"; takeshade(dose, MAD); check(not [x for x in posted() if x[1] and re.search('(?i)not (logged|saved)', x[1])], f'{dose}: Take is not refused', posted())
+    look('B5-taken', MAD, ['30 20:00 Alpha', '31 08:00 Alpha'], [], [], set(), r'\d\d:\d\d ?Alpha 5mg Taken 09:0')
+    silent('B6-1000', '30 10:00 Alpha', MAD); hear('30 20:00 Alpha', MAD); front(); web(); time.sleep(6); read('B7-evening', MAD)
+    ledger('border', [('29 08:00 Alpha', MAD), ('29 20:00 Alpha', MAD), old, (dose, MAD), ('30 20:00 Alpha', MAD)])
