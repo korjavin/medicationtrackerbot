@@ -575,14 +575,14 @@ class AppRestartTest {
     fun aJoinEraseThatOutlivesItsTime() {
         val a = joined()
         for ((title, answer) in listOf("wg-wipe-failed" to "erase failed", "wg-wiped" to "true")) {
-            shell.edit().putString(MainActivity.LEAVE_HOST_KEY, "old.example.com").commit()
+            shell.edit().putString("leaveHost", "old.example.com").commit()
             val at = arm(Invite.ERASE_TTL_MS - 3000)
             val replies = erase(a)
             assertEquals("the wipe runs", 0, replies.size)
             Thread.sleep(3200)
             LocalStateTest.WipeView.wiped(c, title)
             assertEquals(answer, replies.single().let { it.optString("error").ifEmpty { it.get("result").toString() } })
-            if (answer == "true") assertFalse(shell.contains(Invite.ERASE_HOST_KEY) || shell.contains(MainActivity.LEAVE_HOST_KEY))
+            if (answer == "true") assertFalse(shell.contains(Invite.ERASE_HOST_KEY) || shell.contains("leaveHost"))
             else assertEquals(account to at, shell.getString(Invite.ERASE_HOST_KEY, null) to stamp)
         }
     }
@@ -622,6 +622,39 @@ class AppRestartTest {
         } finally {
             flag.setBoolean(null, false)
             file.delete()
+        }
+    }
+
+    /** The account without the flag on the disk would answer "nothing was asked for", as done. */
+    @Test
+    fun aFullPhoneStoresTheAccountAndItsJoinEraseTogetherOrNeither() {
+        val h = "sub.${BuildConfig.BASE_DOMAIN}"
+        val leave = JSONObject().put("op", "local.leave").put("id", 1)
+            .put("args", JSONObject().put("url", "https://$h/claim#QaSlot.QaTk").put("erase", true)).toString()
+        val flag = MainActivity::class.java.getDeclaredField("leaveStashed").apply { isAccessible = true }
+        for (spare in listOf(true, false)) {
+            shell.edit().clear().putString("qa", "x").commit()
+            FullDisk.save(c, shell, shell.edit()) // makes the spare
+            flag.setBoolean(null, true)
+            val a = activity(local = true)
+            val replies = mutableListOf<String>()
+            val phone = FullPhone(File(dir, "shell.xml"), spare)
+            try {
+                // Throws where it shows the page: this activity has no views. All settings are written by then.
+                runCatching {
+                    MainActivity::class.java.declaredMethods.single { it.name == "onBridge" }.apply { isAccessible = true }
+                        .invoke(a, leave, Uri.parse(LocalOrigin.HOME), true, { s: String -> replies += s; Unit })
+                }
+                assertTrue(JSONObject(replies.single()).getBoolean("result"))
+                assertEquals("remembered in this process", h, shell.getString(Invite.ERASE_HOST_KEY, null))
+                assertFalse("an older leave stash is not this account's", flag.getBoolean(null))
+            } finally {
+                phone.end()
+                flag.setBoolean(null, false)
+            }
+            val want = if (spare) h else null
+            assertEquals("the account, spare=$spare", want, shell.getString("accountHost", null))
+            assertEquals("its erase, spare=$spare", want, shell.getString(Invite.ERASE_HOST_KEY, null))
         }
     }
 
