@@ -434,7 +434,7 @@ def backup(tag, locked=False):
     v = json.loads(gzip.decompress(raw)); shot('backup-' + tag)
     if tag == 'before': open('/tmp/old-backup.json.gz', 'wb').write(raw); BEFORE[:] = [new[0], v]
     for _ in range(4):
-        if there(1, any='Meds( \\d+)?', c='Button') and there(1, any='Today( \\d+)?', c='Button'): break
+        if not there(1, id='importexport-export-btn') and there(1, any='Meds( \\d+)?', c='Button'): break  # WebView 113 lists the nav under the open page too
         sh('input keyevent KEYCODE_BACK'); time.sleep(1.2)
     log(tag, new[0], len(raw), 'counts', json.dumps(counts(v)))
     return v, s, new[0]
@@ -590,17 +590,16 @@ def limit(quiet, what, detail):
     check(True, ('KNOWN LIMIT confirmed: ' if quiet else 'known limit does NOT show: ') + what, detail)
 
 
-def row_lastday():
+def row_evening(): row_lastday(False)
+
+
+def row_lastday(morning=True):
     """Courses ending today. In the old build without any clock jump; then the same evening after the update."""
-    adb('uninstall', PKG); sh('rm -rf /sdcard/Download/*'); clock('2026-12-25 09:25:00'); install(OLD); start(); firstrun(); allow_reminders()
-    addmed('Doxy', '1mg', '10:10', end='2026-12-25'); addmed('Keflex', '1mg', '10:12', end='2026-12-26'); addmed('Zithro', '1mg', '10:14')
+    adb('uninstall', PKG); sh('rm -rf /sdcard/Download/*'); clock('2026-12-25 09:25:00' if morning else '2026-12-25 20:10:00'); install(OLD); start(); firstrun(); allow_reminders()
+    if morning: addmed('Doxy', '1mg', '10:10', end='2026-12-25'); addmed('Keflex', '1mg', '10:12', end='2026-12-26'); addmed('Zithro', '1mg', '10:14')
     addmed('Amoxil', '1mg', '21:00', end='2026-12-25'); addmed('Bactrim', '1mg', '21:00')
     addmed('Cefdin', '1mg', '21:02', end='2026-12-26'); addmed('Penicil', '1mg', '21:10', end='2026-12-25')
-    if now() > int(slot('10:09')[2:]): raise Red('entry took too long for the 10:10 control')
-    sh('input keyevent KEYCODE_HOME'); mark = len(catlines()); log('alarms old', alarms())
-    waitring('Keflex', '10:12, ends tomorrow, old build', 2400); waitring('Zithro', '10:14, no end, old build', 400); time.sleep(5)
-    t = [x[1] for x in enq(mark)]; log('old build rang', t)
-    limit(slot('10:10') not in t, 'old build without an update, no clock jump: a course ending today does not ring today (10:10)', f'posted {t}; tomorrow-end 10:12 and no-end 10:14 rang')
+    if morning: oldrings()
     clock('2026-12-25 20:48:00'); opened(False); v1, _, _ = backup('before'); sh('input keyevent KEYCODE_HOME')
     install(NEW, '-r'); opened(False); noloss(); v2, _, _ = backup('after'); compare(v1, v2, 'courses, old vs new build')
     e = lambda v: {m['name']: m.get('end_date') for m in v['data']['medications']['items']}
@@ -618,6 +617,14 @@ def row_lastday():
     check(es.count(slot('21:10')) == 1, 'after open + Save the course ending today rings today, once', es); shot('ring-2110')
     check(all(es.count(slot(h)) == 1 for h in ('21:00', '21:02')), '21:00 and 21:02 rang once each', es)
     check(not [x for _, x in posted() if x and 'Amoxil' in x], 'nothing late for the course not saved again', posted())
+
+
+def oldrings():
+    if now() > int(slot('10:09')[2:]): raise Red('entry took too long for the 10:10 control')
+    sh('input keyevent KEYCODE_HOME'); mark = len(catlines()); log('alarms old', alarms())
+    waitring('Keflex', '10:12, ends tomorrow, old build', 2400); waitring('Zithro', '10:14, no end, old build', 400); time.sleep(5)
+    t = [x[1] for x in enq(mark)]; log('old build rang', t)
+    limit(slot('10:10') not in t, 'old build without an update, no clock jump: a course ending today does not ring today (10:10)', f'posted {t}; tomorrow-end 10:12 and no-end 10:14 rang')
 
 
 def row_seed(): seed(False); takeaspirin(); backup('before')
@@ -641,7 +648,9 @@ def row_oldfile():
     settings(); tap(any='Sync & backup.*'); tap(any='Choose', after=3); log('picker', texts()); shot('picker')
     if not there(3, any=re.escape(f1)): log('open Downloads'); tap(any='Show roots', scroll=False); tap(any='Downloads', scroll=False)
     tap(any=re.escape(f1), after=3); shot('chosen'); tap(id='importexport-import-btn', after=2); log('confirm', texts()); shot('replace')
-    tap(c='EditText', scroll=False); sh('input text REPLACE'); noime(); tap(any='Replace', scroll=False, after=6); web(); shot('restored'); time.sleep(3)
+    if there(4, c='EditText'): tap(c='EditText', scroll=False); sh('input text REPLACE'); noime(); tap(any='Replace', scroll=False, after=6)
+    else: log('an empty phone is not asked to type REPLACE')
+    web(); shot('restored'); time.sleep(3)
     if there(1, any='OK'): tap(any='OK', scroll=False)
     v, _, _ = backup('restored'); compare(v1, v, 'backup file of the old build opened in the new build')
 
