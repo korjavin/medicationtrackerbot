@@ -408,6 +408,7 @@ function mergeAcrossZones(existing, incoming, { now, deviceTimeZone, guessed }) 
       tz_shift_policy: med.tz_shift_policy || 'flexible',
       from: new Date(now).toISOString(),
       merged: true,
+      card_ts: med.clientTs,
     };
     if (!mine) {
       const date = Math.min(today(timeZone), today(doses[doses.length - 1].tz));

@@ -88,7 +88,7 @@ async function open(server, ctx, { zone = 'UTC', local = false } = {}) {
   });
 }
 
-const repairRows = (rows) => rows.filter((h) => h.card_ts !== undefined);
+const repairRows = (rows) => rows.filter((h) => String(h.recordId).includes('-repair'));
 
 // One account, medicine since 20 Dec, on a phone and a laptop. The ledger cut
 // is the server's (sync.go answers ledger_cut_at): without it a doubled dose hides.
@@ -480,6 +480,62 @@ describe('two devices that keep different copies of the medicine', () => {
   });
 });
 
+// A device that reloads the account while an edit of its own waits keeps its
+// older copy. The stamps are far ahead of the clock (the laptop's ran an hour
+// fast once), so the newest row, 08:20, is below every copy of the medicine.
+// Compared with an account where nothing is ever repaired.
+describe('a device with an older copy of the medicine writes nothing', () => {
+  async function play({ repair, doses, old }) {
+    const w = await account({ schedule: daily('09:30') });
+    at('25T09:00');
+    await w.laptop.save({ name: 'Testol neu' });
+    at('25T08:01');
+    for (const d of [w.laptop, w.phone]) await d.sync1({ repair });
+    at('25T08:10');
+    await offline(w, w.phone, { schedule: daily('20:00') });
+    at('25T08:20');
+    await w.laptop.save({ name: 'Testol forte' });
+    await w.laptop.save({ schedule: daily('21:00') });
+    if (old) { // the row as a page from before card_ts wrote it
+      const { recordType, card_ts, ...row } = (await w.laptop.rows('medsched')).find((h) => h.schedule === daily('21:00'));
+      await w.laptop.sync.writeRecord(w.ctx, 'medsched', { ...row, clientTs: row.clientTs + 1 }, undefined, { flush: false });
+    }
+    await w.laptop.sync1({ repair });
+    at('25T08:30');
+    const vault = await vaultOf(w.laptop);
+    const file = JSON.parse(await vault.exportAll());
+    if (doses) {
+      const { intakes, items } = file.data.medications;
+      const iso = '2026-12-24T00:30:00.000Z';
+      intakes.push({ record_id: `intake-${items[0].id}-${Date.parse(iso) / 1000}`, medication_id: items[0].id, scheduled_at: iso, taken_at: iso, status: 'TAKEN', snoozed_until: null, source: 'schedule', tz: 'Asia/Tokyo' });
+    }
+    expect((await vault.importAll(JSON.stringify(file), { mode: 'merge' })).upload).toBe('synced');
+    const seen = [];
+    // The laptop is away until the next morning.
+    for (const when of ['25T11:00', '25T21:30', '26T10:00', '26T21:30']) {
+      at(when);
+      await w.phone.sync1({ repair });
+      if (when > '26') for (const d of [w.laptop, w.phone]) await d.sync1({ repair });
+      seen.push([when, await look(w.phone), await look(w.laptop)]);
+    }
+    expect((await w.phone.med()).schedule).toBe(daily('20:00'));
+    expect(repairRows(await w.laptop.rows('medsched')).filter((h) => h.clientTs === 0)).toEqual([]);
+    return seen;
+  }
+
+  it.each([
+    ['', false, false],
+    [', the Merge writes a row of its own', true, false],
+    [', the newest row has no card_ts', false, true],
+    [', the older row has none, the Merge\'s has', true, true],
+  ])('whatever the clocks say%s', async (_name, doses, old) => {
+    const seen = await play({ repair: true, doses, old });
+    expect(seen).toEqual(await play({ repair: false, doses, old }));
+    expect(seen.at(-1)[1].doses).toContain('25T21:00 due');
+    expect(seen.at(-1)[2].doses).toContain('25T21:00 due');
+  });
+});
+
 describe('without an account', () => {
   const NONE = { fetch: async (u) => { throw new Error(`network used: ${u}`); } };
   const localPhone = async () => open(NONE, { accountId: 'local' }, { local: true });
@@ -537,7 +593,10 @@ describe('without an account', () => {
   });
 
   // d
-  it('a restored backup with the fault is repaired by the start after it', async () => {
+  // Known limit (bd med-2cxg, RH2CX-7): a backup carries no card_ts, as an import
+  // stamps its rows anew, and a newest row without it is not answered. The fault
+  // comes back with the backup and stays until the times are changed again.
+  it('a restored backup brings the fault back, and no start repairs it', async () => {
     const noise = vi.spyOn(console, 'error').mockImplementation(() => {});
     const p = await started();
     const put = failHistory(true);
@@ -552,11 +611,9 @@ describe('without an account', () => {
     const storage = { getItem: (k) => kv.get(k) ?? null, setItem: (k, v) => kv.set(k, String(v)), removeItem: (k) => kv.delete(k) };
     at('25T10:00');
     await (await vault()).importAll(file, { win: { localStorage: storage, sessionStorage: storage, location: { reload() {} } } });
-    expect(await q.repair()).toBe(1);
-    const seen = await views(q);
-    expect(Object.fromEntries(seen)['26T20:30'].doses).toContain('26T20:00 due');
-    expect(Object.fromEntries(seen)['26T20:30'].repeats).toContain('26T20:00');
-    expect(Object.fromEntries(seen)['26T08:30'].rings).toEqual(['26T20:00']);
+    for (const t of ['25T10:10', '26T10:00']) { at(t); expect(await q.repair()).toBe(0); }
+    expect((await q.med()).schedule).toBe(daily('20:00'));
+    expect((await q.rows('medsched')).map((h) => h.schedule)).toEqual([daily('08:00')]);
   });
 });
 
@@ -624,7 +681,7 @@ describe('an account whose history says what the cards say', () => {
 
 describe('historyRepairs', () => {
   const med = (over = {}) => ({ recordId: 1, clientTs: 5000, schedule: daily('08:00'), tz_shift_policy: 'flexible', archived: false, created_at: '2026-12-01T00:00:00.000Z', ...over });
-  const row = (over = {}) => ({ recordId: 'medsched-1-1-base', clientTs: 1, medication_id: 1, schedule: daily('08:00'), tz_shift_policy: 'flexible', from: '2026-12-01T00:00:00.000Z', ...over });
+  const row = (over = {}) => ({ recordId: 'medsched-1-1-base', clientTs: 1, card_ts: 1, medication_id: 1, schedule: daily('08:00'), tz_shift_policy: 'flexible', from: '2026-12-01T00:00:00.000Z', ...over });
   const run = (m, scheds, when = '25T11:00') => historyRepairs({ medications: [m], scheds, timeZone: 'UTC', nowMs: ms(when) });
 
   // h
@@ -675,13 +732,19 @@ describe('historyRepairs', () => {
     expect(scheds.length).toBeLessThanOrEqual(3);
   });
 
-  // s: a backup carries no card_ts, so its repair rows read as ordinary ones.
-  it('after an import that dropped the field: one repair at most, then none', () => {
-    const scheds = [row({ schedule: daily('12:00') })];
-    const { card_ts, ...stripped } = run(med({ schedule: daily('20:00') }), scheds)[0];
-    let all = [...scheds, stripped];
-    for (let i = 1; i < 6; i += 1) all = [...all, ...run(med(), all, `25T1${i}:00`)];
-    expect(all).toHaveLength(3);
+  // s: nor is a repair row from a backup, which carries no card_ts.
+  it('a newest row without card_ts is not answered, whatever its own stamp', () => {
+    for (const clientTs of [1, 9000]) {
+      const old = row({ clientTs, card_ts: undefined, from: '2026-12-25T09:00:00.000Z', schedule: daily('20:00') });
+      expect(run(med(), [row(), old])).toEqual([]);
+      expect(run(med(), [row(), { ...old, card_ts: 1 }])).toHaveLength(1);
+    }
+  });
+
+  it('nor is anything written while any row was made with a higher copy', () => {
+    const newest = row({ recordId: 'medsched-1-9', from: '2026-12-25T09:00:00.000Z', schedule: daily('20:00') });
+    expect(run(med(), [row({ card_ts: 5001 }), newest])).toEqual([]);
+    expect(run(med(), [row({ card_ts: 5000 }), newest])).toHaveLength(1);
   });
 
   // t: the state of med-6ml3, a device that keeps the lower copy.
@@ -706,8 +769,13 @@ describe('historyRepairs', () => {
 // the repair and without either; from the start of the repair's local day on both
 // show the same doses, ask the same repeats, ring at the same times and answer
 // Take alike. `CXG_SEED=<first> CXG_SEEDS=<count>` runs others.
-// Not compared: a zone change that arrives after the repair but was made before
-// it (docs/cloud-mode.md, "The history says what the card says", Limits).
+// Two shapes may differ (bd med-2cxg, RH2CX-4); their seeds carry the name, nobody
+// takes a dose in them, and what may differ is all that is let through:
+//   - LATE: a zone change made before the repair on a device that syncs after it
+//     (bd med-3vh5). From 48 hours after the repair on nothing differs.
+//   - OLD: rows without `boundary`, the times changed this morning, the zone
+//     after that. The control then lists a dose from before that change as due,
+//     which was never asked for; the repaired account does not.
 describe('random accounts against the same ones that never lost an edit', () => {
   const TIMES = [
     daily('08:00'), daily('20:00'), daily('09:30'), daily('08:00', '20:00'), daily('08:00', '21:00'), daily('09:00', '21:00'), daily('07:00', '13:00', '22:00'),
@@ -715,6 +783,9 @@ describe('random accounts against the same ones that never lost an edit', () => 
   ];
   const VIEWS = ['25T10:20', '25T11:10', '25T20:30', '26T00:30', '26T07:55', '26T10:30', '26T22:30', '27T10:30', '28T10:30', '30T10:30'];
   const HOURS_BEHIND = { 'America/New_York': 5, 'Asia/Tokyo': -9, 'Europe/Berlin': -1 };
+
+  const LATE = 'late zone change';
+  const OLD = 'old rows, changed this morning, then the zone';
 
   function caseOf(seed) {
     let x = (seed * 2654435761) >>> 0;
@@ -733,6 +804,9 @@ describe('random accounts against the same ones that never lost an edit', () => 
     c.moveAt = c.zone && pick(['23T12:00', '25T10:30', '25T21:30', '26T12:30']);
     c.meetAt = pick(['25T10:10', '25T11:00', '25T20:10', '26T07:50', '26T10:00']);
     c.merge = next() < 0.2;
+    c.late = c.moveAt === '25T10:30' && c.meetAt > c.moveAt && next() < 0.5;
+    if (c.late) c.known = LATE;
+    else if (c.old && c.honest === 'same day' && c.zone && c.moveAt > '25T08:40') c.known = OLD;
     return c;
   }
 
@@ -753,12 +827,15 @@ describe('random accounts against the same ones that never lost an edit', () => 
     const w = await account({ schedule: c.honest === 'same day' ? c.other : c.kept, policy: c.policy });
     const both = async () => { for (const d of [w.laptop, w.phone, w.laptop]) await d.sync1(); };
     let moved = false;
+    const setZone = async (d) => {
+      if ((await d.api('/api/settings', 'POST', { timezone: c.zone })).planCreated) await d.api('/api/tz-plan/current/approve', 'POST', {});
+      moved = true;
+    };
     const moveZone = async () => {
       at(c.moveAt);
       await w.laptop.sync1();
-      if ((await w.laptop.api('/api/settings', 'POST', { timezone: c.zone })).planCreated) await w.laptop.api('/api/tz-plan/current/approve', 'POST', {});
+      await setZone(w.laptop);
       await w.laptop.sync1();
-      moved = true;
     };
     if (c.zone && c.moveAt < '24') { await moveZone(); await both(); }
     if (c.honest === 'there and back') {
@@ -784,11 +861,22 @@ describe('random accounts against the same ones that never lost an edit', () => 
     at('25T08:55');
     await both();
     if (faulty) await lose(w, ...c.lost.map((schedule) => ({ schedule })));
-    if (c.zone && !moved && c.moveAt < c.meetAt) await moveZone();
+    let tablet;
+    if (c.late) {
+      at('25T10:20');
+      tablet = await w.open();
+      await tablet.sync1({ repair: false });
+      at(c.moveAt);
+      w.server.down = true;
+      await setZone(tablet);
+      await tablet.sync.flushConfirmed(w.ctx);
+      w.server.down = false;
+    } else if (c.zone && !moved && c.moveAt < c.meetAt) await moveZone();
     const { all, wrote } = await meet(w, c.meetAt);
+    if (tablet) { vi.setSystemTime(Date.now() + 3e5); await tablet.sync1(); all.push(tablet); }
     if (faulty) expect(wrote).toBeLessThanOrEqual(1);
 
-    const behind = moved ? HOURS_BEHIND[c.zone] * HOUR : 0;
+    const behind = moved && !c.late ? HOURS_BEHIND[c.zone] * HOUR : 0;
     const start = Math.floor((ms(c.meetAt) - behind) / (24 * HOUR)) * 24 * HOUR + behind;
     const seen = [];
     for (const [n, when] of VIEWS.entries()) {
@@ -804,14 +892,70 @@ describe('random accounts against the same ones that never lost an edit', () => 
         expect(s.rings).toEqual(expect.arrayContaining(ahead));
         expect(s.doses.map((x) => x.split(' ')[0])).toEqual(expect.arrayContaining(ahead));
       }
-      if ((c.seed + n) % 3 === 0) { seen.push(['Take', ...await take(all[1], start)]); await all[1].sync1(); }
+      if (!c.known && (c.seed + n) % 3 === 0) { seen.push(['Take', ...await take(all[1], start)]); await all[1].sync1(); }
     }
     return seen;
   }
 
   const first = Number(process.env.CXG_SEED || 1);
-  it.each(Array.from({ length: Number(process.env.CXG_SEEDS || 12) }, (_, i) => first + i))('seed %i', async (seed) => {
-    const c = caseOf(seed);
-    expect(await play(c, true), JSON.stringify(c)).toEqual(await play(c, false));
+  const cases = Array.from({ length: Number(process.env.CXG_SEEDS || 12) }, (_, i) => caseOf(first + i));
+  // What may differ in a known shape, taken out of both.
+  const judged = (seen, c) => {
+    if (!c.known) return seen;
+    const from = c.known === LATE ? short(ms(c.meetAt) + 48 * HOUR) : '25T08:40';
+    const keep = (x) => x >= from;
+    return seen.map(([when, s]) => [when, { doses: s.doses.filter(keep), repeats: s.repeats.filter(keep), rings: s.rings.filter(keep) }]);
+  };
+  it.each(cases.map((c) => [`seed ${c.seed}${c.known ? ` (${c.known})` : ''}`, c]))('%s', async (_name, c) => {
+    const got = judged(await play(c, true), c);
+    expect(got, JSON.stringify(c)).toEqual(judged(await play(c, false), c));
+  }, 60000);
+
+  // The dose too many of a late zone change is an ordinary one: answered once, it
+  // is gone on every device, and the real dose of that day stays open.
+  it.each([['skip', 'skipped', 30], ['take', 'taken', 29]])('late zone change: %s closes a dose too many for good', async (action, state, stock) => {
+    const play2 = async (faulty) => {
+      const w = await account({ schedule: daily('08:00'), policy: 'flexible' });
+      at('25T08:55');
+      for (const d of [w.laptop, w.phone]) await d.sync1();
+      if (faulty) await lose(w, { schedule: daily('20:00') });
+      at('25T10:20');
+      const tablet = await w.open();
+      await tablet.sync1({ repair: false });
+      at('25T10:30');
+      w.server.down = true;
+      if ((await tablet.api('/api/settings', 'POST', { timezone: 'Asia/Tokyo' })).planCreated) await tablet.api('/api/tz-plan/current/approve', 'POST', {});
+      await tablet.sync.flushConfirmed(w.ctx);
+      w.server.down = false;
+      const { all } = await meet(w);
+      at('25T11:05');
+      await tablet.sync1();
+      return { w, all: [...all, tablet] };
+    };
+    const good = await play2(false);
+    const want = (await same(good.all, '26T10:00')).doses;
+    const { w, all } = await play2(true);
+    const got = (await same(all, '26T10:00')).doses;
+    const extra = got.filter((x) => !want.includes(x));
+    expect(extra).toEqual(['26T08:00 due']);
+    await w.laptop.act('26T08:00', action);
+    await w.laptop.sync1();
+    const closed = got.map((x) => (x === extra[0] ? `26T08:00 ${state}` : x));
+    const after = await same([...all, await w.open()], '26T10:05');
+    expect(after.doses).toEqual(closed);
+    expect(after.repeats).not.toContain('26T08:00');
+    for (const when of ['27T10:00', '28T10:00']) {
+      const { doses, repeats, rings } = await same(all, when);
+      const control = await same(good.all, when);
+      expect(doses.filter((x) => !x.startsWith('26T08:00'))).toEqual(control.doses);
+      expect({ repeats, rings }).toEqual({ repeats: control.repeats, rings: control.rings });
+    }
+    for (const d of all) expect((await d.med()).inventory_count).toBe(stock);
+  }, 60000);
+
+  // The first seed of each shape, whatever part of the list runs.
+  it.each([LATE, OLD])('%s: only what is known differs', async (known) => {
+    const c = Array.from({ length: 400 }, (_, i) => caseOf(i + 1)).find((x) => x.known === known);
+    expect(judged(await play(c, true), c)).toEqual(judged(await play(c, false), c));
   }, 60000);
 });

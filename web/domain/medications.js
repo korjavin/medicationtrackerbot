@@ -73,12 +73,15 @@ function medschedRecord(medId, { schedule, tz_shift_policy: policy }, fromIso, c
 //
 // `archived` is compared with the newest row that has it.
 //
-// Two devices can keep different copies of one medicine; each would answer the
-// other's repair at every sync. So a repair row names the stamp of the medicine
-// row it was made from (`card_ts`), and only a higher copy answers it: by stamp,
-// then by what is compared, which is all of the medicine the row carries. The
-// device with the lower copy writes nothing. A row without the field (an
-// ordinary one, or a repair from a backup) is no repair to answer.
+// Two devices can keep different copies of one medicine; the one with the older
+// copy must not repair the history to it. So every row names the stamp of the
+// medicine row it was made with (`card_ts`; a Merge's and a repair's too), and
+// only a higher copy writes a repair: by stamp, then by what is compared, which
+// is all of the medicine the row carries. The row's own stamp does not tell: a
+// row is new and gets the clock's time, the medicine at least 1 ms more than the
+// copy it replaces, which a fast clock may have stamped far ahead. So a newest
+// row without the field (older than this change, an old page, a backup) is not
+// answered at all: a repair to an outdated copy takes a right dose away for good.
 const saysOf = (r) => JSON.stringify([r.schedule || '', r.tz_shift_policy || 'flexible']);
 const flipOf = (r) => String(!!r.archived);
 
@@ -86,7 +89,7 @@ const flipOf = (r) => String(!!r.archived);
 // `says` what is compared of a row.
 function differs(med, rows, says) {
   const last = rows.at(-1);
-  if (!last || says(last) === says(med)) return false;
+  if (!last || last.card_ts === undefined || says(last) === says(med)) return false;
   const above = (h) => med.clientTs > h.card_ts || (med.clientTs === h.card_ts && says(med) > says(h));
   const same = (h) => med.clientTs === h.card_ts && says(med) === says(h);
   return rows.every((h) => h.card_ts === undefined || above(h) || (same(h) && h !== last));
@@ -512,10 +515,10 @@ export function createMedicationsDomain({
       created_at: new Date(nowMs).toISOString(),
     };
     if (ema) record.ema = ema;
-    await records.put(MEDICATION_RECORD_TYPE, record);
+    const card_ts = (await records.put(MEDICATION_RECORD_TYPE, record))?.clientTs ?? nowMs;
     // Starting stock is the med's first count.
     if (record.inventory_count !== null) await stock.audit(record.recordId, record.inventory_count);
-    await records.put(MEDSCHED_RECORD_TYPE, medschedRecord(record.recordId, record, record.created_at, nowMs, 'base'));
+    await records.put(MEDSCHED_RECORD_TYPE, { ...medschedRecord(record.recordId, record, record.created_at, nowMs, 'base'), card_ts });
 
     return { id: record.recordId, status: 'created' };
   }
@@ -601,7 +604,9 @@ export function createMedicationsDomain({
     if (input.pack_size !== undefined) updated.pack_size = normalizePackSize(input.pack_size);
     const src = await stock.sources();
     const [was, is] = [existing, updated].map((m) => toResponse(m, src.intakes, src));
-    await records.put(MEDICATION_RECORD_TYPE, updated);
+    // The stamp the card is stored with: not nowMs, nor that of its history row
+    // (sync.js nextClientTs). The row names it (`card_ts`, historyRepairs above).
+    const card_ts = (await records.put(MEDICATION_RECORD_TYPE, updated))?.clientTs ?? nowMs;
     if (startTracking) is.inventory_count = (await stock.audit(existing.recordId, wantCount)).inventory_count;
     const said = (v) => (v === '' ? null : v ?? null); // an empty text and a missing one are the same
     const changed = UPDATE_FIELDS.map((field) => ({ field, old: said(was[field]), new: said(is[field]) }))
@@ -609,7 +614,7 @@ export function createMedicationsDomain({
     if ((existing.schedule || '') !== schedule || (existing.tz_shift_policy || 'flexible') !== tzShiftPolicy) {
       // Floored backfill of the pre-history generation (no-op when the base
       // row already exists), then the edit itself at a real stamp.
-      await records.putIfAbsent(MEDSCHED_RECORD_TYPE, medschedRecord(existing.recordId, existing, existing.created_at, 0, 'base'));
+      await records.putIfAbsent(MEDSCHED_RECORD_TYPE, { ...medschedRecord(existing.recordId, existing, existing.created_at, 0, 'base'), card_ts: existing.clientTs });
       const evidence = records.listRaw ? await records.listRaw(INTAKE_RECORD_TYPE) : await records.list(INTAKE_RECORD_TYPE);
       const entries = boundary({
         oldGen: { timeZone, medications: [existing] },
@@ -618,7 +623,7 @@ export function createMedicationsDomain({
         evidence,
         ...(await loadHistory(records)),
       });
-      await records.put(MEDSCHED_RECORD_TYPE, medschedRecord(existing.recordId, updated, new Date(nowMs).toISOString(), nowMs, undefined, entries));
+      await records.put(MEDSCHED_RECORD_TYPE, { ...medschedRecord(existing.recordId, updated, new Date(nowMs).toISOString(), nowMs, undefined, entries), card_ts });
     }
     if (archived !== !!existing.archived) {
       // The archive flip is history too (bd med-wi09.12): doses are derived,
@@ -631,9 +636,9 @@ export function createMedicationsDomain({
       const own = (await records.list(MEDSCHED_RECORD_TYPE)).filter((h) => String(h.medication_id) === String(existing.recordId));
       if (!archived && !own.some((h) => h.archived === true)) {
         const atMs = Number.isFinite(existing.clientTs) && existing.clientTs > 0 ? Math.min(existing.clientTs, nowMs - 1) : 0;
-        await records.put(MEDSCHED_RECORD_TYPE, { ...medschedRecord(existing.recordId, existing, new Date(atMs).toISOString(), nowMs, undefined), archived: true });
+        await records.put(MEDSCHED_RECORD_TYPE, { ...medschedRecord(existing.recordId, existing, new Date(atMs).toISOString(), nowMs, undefined), archived: true, card_ts: existing.clientTs });
       }
-      await records.put(MEDSCHED_RECORD_TYPE, { ...medschedRecord(existing.recordId, updated, new Date(nowMs).toISOString(), nowMs, undefined), archived });
+      await records.put(MEDSCHED_RECORD_TYPE, { ...medschedRecord(existing.recordId, updated, new Date(nowMs).toISOString(), nowMs, undefined), archived, card_ts });
     }
 
     return { status: 'updated', changed, inventory_count: is.inventory_count ?? null };
