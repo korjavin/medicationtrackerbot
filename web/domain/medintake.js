@@ -1264,9 +1264,7 @@ export function createIntakeDomain({ records, now, timeZone, via = 'app', onBoun
   async function refuseNextIntake(saidMs) {
     const nowMs = now();
     const next = (await nextCluster(nowMs)).rows;
-    const archived = new Set((await loadMeds()).filter((m) => m.archived).map((m) => String(m.recordId)));
-    const open = (await openDue(saidMs, { toMs: Math.max(saidMs, nowMs), backMs: next.length ? DUE_SLOT_WINDOW_MS : NEXT_INTAKE_FORECAST_MS }))
-      .filter((r) => !archived.has(String(r.medId)));
+    const open = await openDue(saidMs, { toMs: Math.max(saidMs, nowMs), backMs: next.length ? DUE_SLOT_WINDOW_MS : NEXT_INTAKE_FORECAST_MS });
     const due = open.filter((r) => Date.parse(r.plannedAt) <= saidMs);
     const since = open.filter((r) => !due.includes(r));
     const ahead = since.length ? since : next;
