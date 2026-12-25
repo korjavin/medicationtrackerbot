@@ -63,7 +63,31 @@ def match(x, t=None, d=None, id=None, c=None, any=None):
             and (c is None or f(c, x['c'])) and (any is None or f(any, x['t']) or f(any, x['d'])))
 
 
-def find(ns=None, **s): return [x for x in (ns or nodes()) if vis(x) and match(x, **s)]
+# API 35's WebView gives no HTML ids: the same controls by their words. ('t', words) or ('f', label before the field, class).
+BYTEXT = {
+    'settings-local-lock-toggle': ('f', 'App lock', 'Switch|CheckBox|ToggleButton'), 'local-notify-enable': ('t', 'Allow notifications'),
+    'med-name': ('f', 'NAME', 'EditText'), 'med-dosage': ('f', 'DOSE', 'EditText'), 'add-time-btn': ('t', 'Add time'), 'med-end-date-btn': ('t', 'END .*'),
+    'med-track-inventory': ('f', 'Track stock', 'Switch|CheckBox|ToggleButton'), 'med-inventory-count': ('f', 'Decrease', 'EditText'), 'med-modal-save-btn': ('t', 'Save'),
+    'add-bp-btn': ('t', 'Log blood pressure'), 'bp-systolic': ('f', 'SYSTOLIC', 'EditText'), 'bp-diastolic': ('f', 'DIASTOLIC', 'EditText'), 'bp-modal-save-btn': ('t', 'Log'),
+    'add-weight-btn': ('t', 'Log weight'), 'weight-value': ('f', 'WEIGHT', 'EditText'), 'weight-modal-save-btn': ('t', 'Log'),
+    'add-food-inline-btn': ('t', 'Add food'), 'food-add-manual-btn': ('t', 'Enter manually'), 'food-name': ('f', 'NAME', 'EditText'), 'food-weight': ('f', 'AMOUNT', 'EditText'),
+    'food-carbs': ('f', 'CARBS', 'EditText'), 'food-calories': ('f', 'TOTAL CALORIES', 'EditText'), 'food-modal-save-btn': ('t', 'Save'),
+    'workout-session-addstep-search': ('f', '.*(What’s next|EXERCISE).*', 'EditText'), 'workout-session-finish-btn': ('t', 'Finish'),
+    'importexport-export-btn': ('t', 'Save a backup'), 'importexport-export-confirm': ('t', 'Export( without encryption)?'), 'importexport-ready-save': ('t', 'Save to device'),
+    'importexport-import-btn': ('t', 'Replace my data with this backup')}
+
+
+def find(ns=None, **s):
+    ns = ns or nodes()
+    r = [x for x in ns if vis(x) and match(x, **s)]
+    alt = BYTEXT.get(s.get('id'))
+    if r or not alt or any(x['id'] == 'app' for x in ns): return r
+    if alt[0] == 't': return [x for x in ns if vis(x) and match(x, any='(?i:' + alt[1] + ')')][-1:]
+    at = [i for i, x in enumerate(ns) if match(x, any='(?i:' + alt[1] + ')') and not re.fullmatch(alt[2], x['c'])]
+    for i in reversed(at):
+        for x in ns[i + 1:]:
+            if re.fullmatch(alt[2], x['c']): return [x] if vis(x) else []
+    return []
 
 
 def shot(name):
@@ -75,7 +99,7 @@ def texts(ns=None): return [(x['t'] or x['d']) + (f"#{x['id']}" if x['id'] else 
 
 
 def fail(what):
-    ns = nodes(); shot('FAIL'); log('SCREEN', json.dumps(texts(ns), ensure_ascii=False)); raise Red(what)
+    ns = nodes(); shot('FAIL'); log('SCREEN', json.dumps([f"{x['c']}:{x['t'] or x['d']}#{x['id']}~{x['h']}{x['b']}" for x in ns if vis(x)], ensure_ascii=False)); raise Red(what)
 
 
 def wait(timeout=20, **s):
@@ -101,7 +125,7 @@ def tapat(x): sh(f"input tap {(x['b'][0] + x['b'][2]) // 2} {(x['b'][1] + x['b']
 H = 2400
 
 
-def tap(which=-1, timeout=15, after=1.0, scroll=True, **s):
+def tap(which=-1, timeout=40, after=1.0, scroll=True, **s):
     """The last match = the one on top (sheets come last in the document)."""
     end = time.time() + timeout; k = 0
     while True:
@@ -110,7 +134,7 @@ def tap(which=-1, timeout=15, after=1.0, scroll=True, **s):
             tapat(r[which]); time.sleep(after); return r[which]
         if time.time() > end: fail(f'cannot tap {s}')
         k += 1
-        if scroll and k > 2: sh(f"input swipe 540 {1700 if k % 14 < 9 else 900} 540 {900 if k % 14 < 9 else 1700} 400"); time.sleep(.7)
+        if scroll and k > 2: sh(f"input swipe 540 {1700 if k % 16 < 8 else 900} 540 {900 if k % 16 < 8 else 1700} 400"); time.sleep(.7)
         else: time.sleep(.7)
 
 
@@ -228,6 +252,15 @@ def web(timeout=60):
         if find(ns, any='Today', c='Button|TabWidget|View|TextView') and find(ns, any='Meds'): return ns
         time.sleep(1)
     fail('app page did not come up')
+
+
+def take(name):
+    """The Take button of the dose's card on Today: the page reads the whole card as one button, so by place."""
+    nav('Today'); r = there(20, any=f'{name}.*(take sheet).*')
+    if not r: fail(f'{name} is not up on Today')
+    b = r[0]['b']; sh(f'input tap {b[2] - 120} {(b[1] + b[3]) // 2}'); time.sleep(3)
+    ns = nodes(); log('after Take', name, texts(ns)); shot(f'taken-{name}')
+    if find(ns, any=f'{name}.*(take sheet).*'): fail(f'{name} still asks for a Take')
 
 
 def nav(tab): tap(which=-1, t=None, any=tab, scroll=False); time.sleep(.7)
@@ -410,7 +443,7 @@ def seed(lock):
     clock('2026-12-20 09:00:00'); install(OLD); start(); firstrun(); shot('today')
     allow_reminders()
     addmed('Cipro', '500mg', '09:45', end='2026-12-22')
-    nav('Today'); tap(any='Take', after=2.5); shot('cipro-taken'); log('today', texts())
+    take('Cipro')
     bp('128', '82'); weight('81.2'); food('Oatmeal', '200', '54', '300'); workout()
     clock('2026-12-25 09:35:00'); sh(f'am force-stop {PKG}'); start(); web(); shot('day2')
     addmed('Aspirin', '100mg', '10:02', stock='30')
@@ -429,12 +462,7 @@ def seed(lock):
     return ring
 
 
-def takeaspirin():
-    nav('Today'); ns = nodes(); a = find(ns, any='.*Aspirin.*'); b = find(ns, any='Take')
-    log('aspirin', a, b)
-    if not a or not b: fail('Aspirin is not up on Today')
-    y = a[0]['b'][1]; tapat(min(b, key=lambda q: abs(q['b'][1] - y))); time.sleep(3)
-    log('today after take', texts()); shot('aspirin-taken')
+def takeaspirin(): take('Aspirin')
 
 
 def noloss():
