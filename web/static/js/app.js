@@ -861,8 +861,10 @@ const REMINDER_PULL_WAIT_MS = 3000;
 function pullForReminder() {
     const cloud = window.MedTrackerCloud;
     if (!cloud) return null;
+    // Tapped while the app still starts: pullFresh comes with the end of the boot.
+    const pull = cloud.pullFresh ? cloud.pullFresh() : Promise.resolve(window.MedTrackerCloudReady).then(() => cloud.pullFresh?.());
     return Promise.race([
-        Promise.resolve(cloud.pullFresh?.()).then((current) => current === true, () => false),
+        Promise.resolve(pull).then((current) => current === true, () => false),
         new Promise((resolve) => setTimeout(resolve, REMINDER_PULL_WAIT_MS, false)),
     ]);
 }

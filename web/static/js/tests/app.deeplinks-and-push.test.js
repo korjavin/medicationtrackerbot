@@ -659,6 +659,28 @@ describe('handleDeepLinks – push-action query params', () => {
       expect(region.textContent).toMatch(/^Candecor was already taken/);
     });
 
+    it('tapped while the app starts: the check waits for the boot, and its last call without a link leaves it alone', async () => {
+      doses = { 1: { state: 'due' } };
+      const { pullFresh } = env.window.MedTrackerCloud;
+      delete env.window.MedTrackerCloud.pullFresh;
+      let booted;
+      env.window.MedTrackerCloudReady = new Promise((r) => { booted = r; });
+      env.window.history.replaceState({}, '', `/?action=medication_confirm&ids=1&scheduled=${encodeURIComponent(SLOT)}`);
+      env.window.handleDeepLinks(); // the shell hands over the tap
+      await vi.advanceTimersByTimeAsync(300);
+      env.window.MedTrackerCloud.pullFresh = pullFresh;
+      booted();
+      env.window.handleDeepLinks(); // features/bootstrap.js, at the end of the boot
+      expect(shown('med-confirm-modal')).toBe(true);
+      await vi.advanceTimersByTimeAsync(300);
+      expect(pullFresh).toHaveBeenCalledTimes(1);
+      expect(note()).toEqual(['Checking if this is already logged…']);
+      land(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(note()).toEqual([]);
+      expect(offered()).toEqual(['Candecor']);
+    });
+
     it('another link during the check ends it: no take sheet over that page', async () => {
       doses = { 1: { state: 'due' } };
       tap('1');
