@@ -587,6 +587,22 @@ describe('inbox.js — one mailbox key per account', () => {
             await collected(d, peer);
         });
 
+        it('a pull asked earlier that ends after the own one does not hold the tap back', async () => {
+            const { peer, a } = await setUp();
+            await peer.move();
+            a.use();
+            const early = holdNextPull(); // the write meets the move, so its flush pulls
+            const written = a.records.put('note', { recordId: 'n', clientTs: 2, deleted: false, content: 'x' });
+            await early.answered;
+            const collecting = a.collect();
+            await vi.waitFor(async () => expect((await a.records.list('medication'))[0].schedule).toContain('02:00'));
+            await new Promise((r) => setTimeout(r, 100)); // the own pull has ended
+            early.release();
+            await written;
+            expect(await collecting).toEqual({ applied: 1, failed: 0 });
+            await collected(a, peer);
+        });
+
         it('pulls once for several taps, and not at all for an empty mailbox or messages it cannot open', async () => {
             vi.spyOn(console, 'error').mockImplementation(() => {});
             const { a } = await setUp();
