@@ -903,8 +903,9 @@ async function readPending() {
   return withStore('pending', 'readonly', (store) => reqToPromise(store.getAll()));
 }
 
-// A medicine's history rows and then its card are one unit (bd med-2cxg): no
-// other device may see the new card without its history row, or half of either.
+// A medicine's card and then its history rows are one unit (bd med-2cxg): they go
+// in one request. The card first: a pull that stops between the two then leaves
+// the new times and their reminders, and a rename there keeps them.
 // The rows' ids name the medicine (`medsched-<medId>-…`).
 const unitOf = ({ recordType, recordId }) => {
   if (recordType === 'medication') return `medicine ${recordId}`;
@@ -912,8 +913,8 @@ const unitOf = ({ recordType, recordId }) => {
   return medId ? `medicine ${medId}` : `${typeof recordId} ${recordId}`;
 };
 
-// The whole queue, and the bodies of the next request, whole units and at least as
-// much as it can hold, read in one transaction: a save landing meanwhile is in
+// The whole queue, and the bodies of the next request, a little more than it can
+// hold so that the sender sees where to cut, read in one transaction: a save landing meanwhile is in
 // both or in neither.
 async function readBatch() {
   return withDb((db) => new Promise((resolve, reject) => {
@@ -929,14 +930,13 @@ async function readBatch() {
         units.get(unit).push({ ...row, unit });
       }
       const order = [...units.values()].flatMap((rows) => [
-        ...rows.filter((r) => r.recordType !== 'medication'), ...rows.filter((r) => r.recordType === 'medication'),
+        ...rows.filter((r) => r.recordType === 'medication'), ...rows.filter((r) => r.recordType !== 'medication'),
       ]);
       const batch = [];
       let at = 0;
       let size = 0;
       const next = () => {
-        const full = batch.length >= MAX_OPS_PER_BATCH || size > FLUSH_MAX_BODY_BYTES;
-        if (at >= order.length || (full && order[at].unit !== order[at - 1].unit)) {
+        if (at >= order.length || batch.length > MAX_OPS_PER_BATCH || size > FLUSH_MAX_BODY_BYTES) {
           resolve({ pending, batch });
           return;
         }
@@ -2277,7 +2277,7 @@ async function flushPendingUnlocked(ctx, { pastWedge = false } = {}) {
     let unit; // the medicine whose rows and card go together, or this one row
     let unitStart = 0; // ops before it
     // A unit that no longer fits waits whole for the next request. One bigger
-    // than a request goes in parts, its card last.
+    // than a request goes in parts, its card first.
     const cutUnit = () => {
       if (!unitStart) return;
       for (const [id] of [...sent].slice(unitStart)) sent.delete(id);

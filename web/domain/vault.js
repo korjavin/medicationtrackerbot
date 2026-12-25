@@ -409,8 +409,8 @@ function mergeAcrossZones(existing, incoming, { now, deviceTimeZone, guessed }) 
       from: new Date(now).toISOString(),
       merged: true,
       card_ts: med.clientTs,
-      // Of the vault as it was: a medicine from the file names no row.
-      ...prevLink(med, existing.filter((r) => r.recordType === 'medsched')),
+      // Of the vault as it was; a medicine from the file had no row in it.
+      ...(mine ? prevLink(mine, existing.filter((r) => r.recordType === 'medsched')) : {}),
     };
     row.of = row.recordId;
     if (!mine) {

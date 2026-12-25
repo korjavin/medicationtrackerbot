@@ -28,9 +28,15 @@ export function historyRecordId(prefix, fromMs, suffix) {
 // not read yet: med-bg91 finds the row of a lost change by it. On the record,
 // `sched_row`: the id of the last row its own save wrote. On a row, `card_ts`: the
 // clientTs its record was saved with; `of`: the row that save names, the same on
-// each row of the save; `prev`: the row named before it, if that one said the
-// record. They name rows of this vault, so no backup carries them.
-export const SAVE_LINK_FIELDS = ['card_ts', 'sched_row', 'of', 'prev'];
+// each row of the save; `prev`: the row the record named before it, if that one said
+// the record; `named`: that row's id when it did not, or is not here. A row has
+// `prev` or `named`, never both. They name rows of this vault, so no backup carries
+// them.
+export const SAVE_LINK_FIELDS = ['card_ts', 'sched_row', 'of', 'prev', 'named'];
+
+// The id of the row a medicine without history gets with its first new times
+// (medications.js). Every device computes the same one.
+const baseRowId = (med) => historyRecordId(`medsched-${med.recordId}`, Date.parse(med.created_at) || 0, 'base');
 
 // Whether history row `row` says what the medicine's record says. The archive
 // state is the one its history had at that row; a history that names none
@@ -46,18 +52,25 @@ function rowSaysMedicine(row, med, rows) {
 const rowsOfMedicine = (med, scheds) => scheds
   .filter((r) => !r.deleted && String(r.medication_id) === String(med.recordId));
 
-// `prev` for the rows of a save over `med` as the saver saw it: {} when its named
-// row is not here or says something else (an older page saved over it and
-// carried the name on).
+// `prev` for the rows of a save over `med` as the saver saw it, or `named` when the
+// row it names is not here or says something else (an older page saved over it
+// and carried the name on). A record that names none counts as naming its newest row.
 export function prevLink(med, scheds) {
+  if (!med.sched_row) {
+    const { sched_row: newest } = newestRowLink(med, scheds);
+    return newest ? { prev: newest } : {};
+  }
   const rows = rowsOfMedicine(med, scheds);
-  const named = rows.find((r) => r.recordId === med.sched_row);
-  return named && rowSaysMedicine(named, med, rows) ? { prev: named.recordId } : {};
+  if (!rows.length && med.sched_row === baseRowId(med)) return { prev: med.sched_row };
+  const row = rows.find((r) => r.recordId === med.sched_row);
+  return row && rowSaysMedicine(row, med, rows) ? { prev: row.recordId } : { named: med.sched_row };
 }
 
-// `sched_row` for a save that writes no row, of a record that names none.
+// `sched_row` for a save that writes no row, of a record that names none: the
+// newest row if it says the record. Without any history the backfilled row to come.
 export function newestRowLink(med, scheds) {
   const rows = rowsOfMedicine(med, scheds);
+  if (!rows.length) return { sched_row: baseRowId(med) };
   const newest = sortByEffective(rows, 'from').pop();
   return newest && rowSaysMedicine(newest, med, rows) ? { sched_row: newest.recordId } : {};
 }

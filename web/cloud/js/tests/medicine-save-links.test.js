@@ -1,16 +1,17 @@
 // What a save of a medicine leaves in the store (bd med-2cxg): the record and its
-// history rows in one piece, linked by card_ts, sched_row, of and prev
+// history rows in one piece, linked by card_ts, sched_row, of, prev and named
 // (medschedule.js SAVE_LINK_FIELDS). Nothing reads the links yet, so each writer
 // is pinned here. Real sync.js, router and crypto on simulated devices.
 import {
   afterEach, beforeEach, describe, expect, it, vi,
 } from 'vitest';
+import { IDBObjectStore } from 'fake-indexeddb';
 import { device, failRecordPutOnce, fixtureAccount, syncServer } from './helpers/two-devices.js';
 
 const T = (s) => Date.parse(`2026-12-${s}:00Z`);
 const at = (s) => vi.setSystemTime(T(s));
 const daily = (...times) => JSON.stringify({ type: 'daily', times });
-const LINKS = ['card_ts', 'sched_row', 'of', 'prev'];
+const LINKS = ['card_ts', 'sched_row', 'of', 'prev', 'named'];
 const links = (r) => Object.fromEntries(LINKS.filter((k) => k in r).map((k) => [k, r[k]]));
 const isBase = (r) => r.recordId.endsWith('-base');
 
@@ -89,7 +90,7 @@ describe.each([['with an account', {}], ['on this device only', { local: true }]
     expect(links(row)).toEqual({ card_ts: card.clientTs, of: row.recordId, prev: base.recordId });
   });
 
-  it('new times of a medicine without history: the backfilled first row has no link, nor the new one a prev', async () => {
+  it('new times of a medicine without history: the backfilled first row has no link, the new one names it', async () => {
     const { d } = await phone(opts);
     await d.port.put('medication', OLD_MED);
     await d.save({ schedule: daily('20:00') });
@@ -100,7 +101,34 @@ describe.each([['with an account', {}], ['on this device only', { local: true }]
       schedule: daily('08:00'), tz_shift_policy: 'flexible', from: OLD_MED.created_at,
     });
     expect(links(await d.card())).toEqual({ sched_row: row.recordId });
-    expect(links(row)).toEqual({ card_ts: (await d.card()).clientTs, of: row.recordId });
+    expect(links(row)).toEqual({ card_ts: (await d.card()).clientTs, of: row.recordId, prev: base.recordId });
+  });
+
+  it('a rename of a medicine without history names the row to come, and the next new times too', async () => {
+    const { d } = await phone(opts);
+    await d.port.put('medication', OLD_MED);
+    await d.save({ name: 'Testol forte' });
+    expect(await d.rows()).toEqual([]);
+    const { sched_row: named } = await d.card();
+    at('21T09:00');
+    await d.save({ schedule: daily('20:00') });
+    const [base, row] = await d.rows();
+    expect([base.recordId, links(base)]).toEqual([named, {}]);
+    expect(links(row)).toEqual({ card_ts: T('21T09:00'), of: row.recordId, prev: named });
+  });
+
+  it('the first new times on this version of a medicine with history: prev is the newest row', async () => {
+    const { d } = await phone(opts);
+    await d.create();
+    at('21T09:00');
+    await d.save({ schedule: daily('12:00') });
+    const newest = (await d.rows()).at(-1);
+    const { sched_row: _gone, ...without } = await d.card();
+    await d.port.put('medication', without);
+    at('22T09:00');
+    await d.save({ schedule: daily('20:00') });
+    const row = (await d.rows()).at(-1);
+    expect(links(row)).toEqual({ card_ts: T('22T09:00'), of: row.recordId, prev: newest.recordId });
   });
 
   it('archive, and new times with the restore: one save, one name', async () => {
@@ -126,7 +154,8 @@ describe.each([['with an account', {}], ['on this device only', { local: true }]
     await d.save({ archived: false });
     const [was, back] = await d.rows();
     expect([was.archived, back.archived]).toEqual([true, false]);
-    for (const r of [was, back]) expect(links(r)).toEqual({ card_ts: (await d.card()).clientTs, of: back.recordId });
+    const base = `medsched-7-${T('01T09:00') / 1000}-base`;
+    for (const r of [was, back]) expect(links(r)).toEqual({ card_ts: (await d.card()).clientTs, of: back.recordId, prev: base });
   });
 
   it('a rename and a restock carry the name on; a record without one gets the newest row from a rename only', async () => {
@@ -152,7 +181,7 @@ describe.each([['with an account', {}], ['on this device only', { local: true }]
     ['other times', { schedule: daily('12:00') }],
     ['another policy', { tz_shift_policy: 'strict' }],
     ['the archive', { archived: true }],
-  ])('an older page saved %s and carried the name on: no prev, and a rename names no row', async (_what, over) => {
+  ])('an older page saved %s and carried the name on: named, no prev, and a rename names no row', async (_what, over) => {
     const { d } = await phone(opts);
     await d.create();
     const [row] = await d.rows();
@@ -163,11 +192,60 @@ describe.each([['with an account', {}], ['on this device only', { local: true }]
     at('22T09:00');
     await d.save({ schedule: daily('20:00') });
     const next = (await d.rows()).at(-1);
-    expect(links(next)).toEqual({ card_ts: T('22T09:00'), of: next.recordId });
+    expect(links(next)).toEqual({ card_ts: T('22T09:00'), of: next.recordId, named: row.recordId });
     await d.port.del('medsched', next.recordId);
     await d.port.put('medication', { ...without, clientTs: T('23T09:00') });
     await d.save({ name: 'Testol forte' });
     expect(links(await d.card())).toEqual({});
+  });
+
+  it('archive, and the restore with new times, after an older page\'s new times: each row of the save has named', async () => {
+    const { d } = await phone(opts);
+    await d.create();
+    const [row] = await d.rows();
+    at('21T09:00');
+    await d.oldPageSaves({ schedule: daily('12:00') });
+    at('22T09:00');
+    await d.save({ archived: true });
+    const archive = (await d.rows()).at(-1);
+    expect(links(archive)).toEqual({ card_ts: T('22T09:00'), of: archive.recordId, named: row.recordId });
+    at('23T09:00');
+    await d.oldPageSaves({ schedule: daily('13:00') });
+    at('24T09:00');
+    await d.save({ archived: false, schedule: daily('20:00') });
+    const [times, back] = (await d.rows()).slice(-2);
+    for (const r of [times, back]) expect(links(r)).toEqual({ card_ts: T('24T09:00'), of: back.recordId, named: archive.recordId });
+  });
+
+  it('back from an older page\'s archive: the "was archived" row has named too', async () => {
+    const { d } = await phone(opts);
+    await d.create();
+    const [row] = await d.rows();
+    at('21T09:00');
+    await d.oldPageSaves({ archived: true });
+    at('22T09:00');
+    await d.save({ archived: false });
+    const [, was, back] = await d.rows();
+    expect([was.archived, back.archived]).toEqual([true, false]);
+    for (const r of [was, back]) expect(links(r)).toEqual({ card_ts: T('22T09:00'), of: back.recordId, named: row.recordId });
+  });
+
+  it('new times before the row the record names has arrived: named, and the row changes nothing later', async () => {
+    const { d } = await phone(opts);
+    await d.create();
+    const card = await d.card();
+    const [base] = await d.rows();
+    // The pull stopped after the record: the row of its new times is not here yet.
+    const late = { ...base, recordId: `medsched-${card.recordId}-${T('21T09:00') / 1000}-late`, clientTs: T('21T09:00'), schedule: daily('12:00'), from: '2026-12-21T09:00:00.000Z' };
+    await d.port.put('medication', { ...card, clientTs: T('21T09:00'), schedule: daily('12:00'), sched_row: late.recordId });
+    at('21T10:00');
+    await d.save({ schedule: daily('20:00') });
+    const row = (await d.rows()).at(-1);
+    const own = { card_ts: T('21T10:00'), of: row.recordId, named: late.recordId };
+    expect(links(row)).toEqual(own);
+    await d.port.put('medsched', late);
+    expect(links((await d.rows()).at(-1))).toEqual(own);
+    expect((await d.card()).sched_row).toBe(row.recordId);
   });
 
   it('a save the store refuses half-way stores nothing of it', async () => {
@@ -205,7 +283,7 @@ describe('sending a save', () => {
     expect(mine).toEqual(theirs);
   });
 
-  it('the history rows go before the record, in one request', async () => {
+  it('the record and then its history rows, in one request', async () => {
     const { server, d } = await phone();
     const sent = posts(server);
     await d.create();
@@ -214,8 +292,8 @@ describe('sending a save', () => {
     await d.save({ schedule: daily('20:00'), archived: true });
     await d.flush();
     const { recordId } = await d.card();
-    expect(sent.map((tags) => tags.map((t) => t.split(':')[0]))).toEqual([['medsched', 'medication'], ['medsched', 'medsched', 'medication']]);
-    expect(sent[0]).toEqual([`medsched:medsched-${recordId}-${T('20T07:00') / 1000}-base`, `medication:${recordId}`]);
+    expect(sent.map((tags) => tags.map((t) => t.split(':')[0]))).toEqual([['medication', 'medsched'], ['medication', 'medsched', 'medsched']]);
+    expect(sent[0]).toEqual([`medication:${recordId}`, `medsched:medsched-${recordId}-${T('20T07:00') / 1000}-base`]);
   });
 
   // 0 and 1 are ids below any medicine's, so they are sent first.
@@ -237,6 +315,22 @@ describe('sending a save', () => {
     await d.create({ dosage: 'y'.repeat(12000) });
     expect(await d.flush()).toBe(true);
     expect(sent.flat()).toHaveLength(16);
-    expect(sent.at(-1).map((t) => t.split(':')[0]).slice(-2)).toEqual(['medsched', 'medication']);
+    expect(sent.at(-1).map((t) => t.split(':')[0]).slice(-2)).toEqual(['medication', 'medsched']);
   });
+
+  it('a history bigger than a request goes in parts, the record in the first, and no part reads it all', async () => {
+    const { server, d } = await phone();
+    const sent = posts(server);
+    const NEW = { recordId: 7, clientTs: 5, deleted: false, name: 'Testol' };
+    await d.port.put('medication', NEW);
+    for (let i = 0; i < 1100; i += 1) await d.port.put('medsched', { recordId: `medsched-7-${1000 + i}-x`, clientTs: 5, deleted: false, medication_id: 7 });
+    const read = vi.spyOn(IDBObjectStore.prototype, 'get');
+    expect(await d.flush()).toBe(true);
+    expect(sent.map((tags) => tags.length)).toEqual([500, 500, 101]);
+    expect(sent[0][0]).toBe('medication:7');
+    // The queue's bodies are read in a transaction over both stores.
+    const reads = read.mock.contexts.filter((store) => store.name === 'records' && store.transaction.mode === 'readonly'
+      && [...store.transaction.objectStoreNames].includes('pending'));
+    expect(reads).toHaveLength(501 + 501 + 101);
+  }, 60000);
 });
