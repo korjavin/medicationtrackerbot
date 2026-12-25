@@ -1,0 +1,589 @@
+"""THROWAWAY: update test of two finished release APKs, driven through the UI only (uiautomator dump + input).
+Root is used for the clock and for reading. Usage: up.py <old.apk> <new.apk> <out> <row,row,...>"""
+import gzip, json, os, re, subprocess, sys, threading, time, traceback
+import xml.etree.ElementTree as ET
+from datetime import datetime, timezone
+
+OLD, NEW, OUT, ROWS = sys.argv[1:5]
+PKG = os.environ['PKG']
+os.makedirs(OUT, exist_ok=True)
+LOG = open(f'{OUT}/run.log', 'a')
+CATLOG = f'{OUT}/logcat-all.txt'
+results, n = [], [0]
+ROW = ['-']
+
+
+def log(*a):
+    s = f"[{datetime.now().strftime('%H:%M:%S')} {ROW[0]}] " + ' '.join(str(x) for x in a)
+    print(s, flush=True); LOG.write(s + '\n'); LOG.flush()
+
+
+def adb(*a, timeout=120, check=False, raw=False):
+    p = subprocess.run(['adb', *a], capture_output=True, timeout=timeout)
+    if check and p.returncode: raise RuntimeError(f'adb {a}: {p.stdout.decode()} {p.stderr.decode()}')
+    return p.stdout if raw else p.stdout.decode(errors='replace').strip()
+
+
+def sh(c, **k): return adb('shell', c, **k)
+
+
+class Red(Exception): pass
+
+
+def check(ok, what, detail=''):
+    results.append({'row': ROW[0], 'ok': bool(ok), 'what': what, 'detail': str(detail)[:1500]})
+    log('PASS' if ok else 'RED ', what, detail)
+    return ok
+
+
+# ---------- screen
+def nodes():
+    for i in range(12):
+        try:
+            sh('rm -f /sdcard/ui.xml'); sh('uiautomator dump /sdcard/ui.xml', timeout=40)
+            x = adb('exec-out', 'cat', '/sdcard/ui.xml', raw=True).decode(errors='replace')
+            r = []
+            for e in ET.fromstring(x).iter('node'):
+                b = [int(v) for v in re.findall(r'-?\d+', e.get('bounds'))]
+                r.append({'t': e.get('text', ''), 'd': e.get('content-desc', ''), 'id': e.get('resource-id', ''),
+                          'c': e.get('class', '').split('.')[-1], 'b': b, 'on': e.get('checked') == 'true',
+                          'click': e.get('clickable') == 'true', 'pkg': e.get('package'), 'en': e.get('enabled') == 'true', 'h': e.get('hint', '')})
+            return r
+        except Exception as ex:
+            if i == 11: raise
+            time.sleep(1)
+
+
+def vis(x): return x['b'][2] - x['b'][0] > 4 and x['b'][3] - x['b'][1] > 4
+
+
+def match(x, t=None, d=None, id=None, c=None, any=None):
+    f = lambda p, v: bool(re.fullmatch(p, v.strip(), re.S))
+    return ((t is None or f(t, x['t'])) and (d is None or f(d, x['d'])) and (id is None or x['id'] == id or x['id'].endswith('/' + id))
+            and (c is None or f(c, x['c'])) and (any is None or f(any, x['t']) or f(any, x['d'])))
+
+
+def find(ns=None, **s): return [x for x in (ns or nodes()) if vis(x) and match(x, **s)]
+
+
+def shot(name):
+    n[0] += 1
+    with open(f'{OUT}/{ROW[0]}-{n[0]:03d}-{name}.png', 'wb') as f: f.write(adb('exec-out', 'screencap', '-p', raw=True))
+
+
+def texts(ns=None): return [(x['t'] or x['d']) + (f"#{x['id']}" if x['id'] else '') for x in (ns or nodes()) if vis(x) and (x['t'] or x['d'] or x['id'])]
+
+
+def fail(what):
+    ns = nodes(); shot('FAIL'); log('SCREEN', json.dumps(texts(ns), ensure_ascii=False)); raise Red(what)
+
+
+def wait(timeout=20, **s):
+    end = time.time() + timeout
+    while True:
+        r = find(**s)
+        if r: return r
+        if time.time() > end: fail(f'not on screen after {timeout}s: {s}')
+        time.sleep(.5)
+
+
+def there(timeout=3, **s):
+    end = time.time() + timeout
+    while True:
+        r = find(**s)
+        if r: return r
+        if time.time() > end: return []
+
+
+def tapat(x): sh(f"input tap {(x['b'][0] + x['b'][2]) // 2} {(x['b'][1] + x['b'][3]) // 2}")
+
+
+H = 2400
+
+
+def tap(which=-1, timeout=15, after=1.0, scroll=True, **s):
+    """The last match = the one on top (sheets come last in the document)."""
+    end = time.time() + timeout; k = 0
+    while True:
+        r = [x for x in find(**s) if x['b'][1] >= 60 and x['b'][3] <= H - 60 and x['b'][3] - x['b'][1] > 20]
+        if r:
+            tapat(r[which]); time.sleep(after); return r[which]
+        if time.time() > end: fail(f'cannot tap {s}')
+        k += 1
+        if scroll and k > 2: sh(f"input swipe 540 {1700 if k % 14 < 9 else 900} 540 {900 if k % 14 < 9 else 1700} 400"); time.sleep(.7)
+        else: time.sleep(.7)
+
+
+def ime(): return 'mInputShown=true' in sh('dumpsys input_method')
+
+
+def noime():
+    if ime(): sh('input keyevent KEYCODE_BACK'); time.sleep(1)
+
+
+def fill(value, **s):
+    tap(**s)
+    for _ in range(3):
+        sh('input keyevent KEYCODE_MOVE_END; input keyevent ' + ' '.join(['KEYCODE_DEL'] * 12))
+        sh(f"input text '{value.replace(' ', '%s')}'"); time.sleep(.8)
+        r = find(**s)
+        if r and r[-1]['t'].replace(',', '') == value: break
+        log('field shows', [x['t'] for x in r], 'wanted', value)
+    else: fail(f'could not type {value} in {s}')
+    noime()
+
+
+# ---------- phone
+def now(): return int(sh('date +%s'))
+
+
+def clock(s):
+    t = int(datetime.strptime(s, '%Y-%m-%d %H:%M:%S').replace(tzinfo=timezone.utc).timestamp())
+    sh('settings put global auto_time 0'); sh(f'date @{t}'); time.sleep(2)
+    log('clock', sh('date'))
+
+
+def until(s, extra=0):
+    t = int(datetime.strptime(s, '%Y-%m-%d %H:%M:%S').replace(tzinfo=timezone.utc).timestamp()) + extra
+    while now() < t: time.sleep(3)
+
+
+def pid(): return sh(f'pidof {PKG}')
+
+
+def start():
+    sh(f'am start -W -n {PKG}/com.example.medtracker.MainActivity', timeout=90)
+
+
+def version(): return re.search(r'versionCode=(\d+).*?versionName=(\S+)', sh(f'dumpsys package {PKG}'), re.S).groups()
+
+
+def install(apk, *f):
+    r = adb('install', *f, apk, timeout=400); log('install', f, r, 'version', version(), 'at', sh('date'))
+    if 'Success' not in r: raise Red(f'install failed: {r}')
+
+
+def posted():
+    """[(tag, text)] of our notifications in the shade."""
+    out = []
+    for rec in sh('dumpsys notification --noredact').split('NotificationRecord(')[1:]:
+        if f'pkg={PKG}' not in rec.split('\n')[0]: continue
+        tag = re.search(r'tag=(\S+)', rec); tx = re.search(r'android\.text=\w+ \((.*?)\)\n', rec, re.S)
+        if tag and tag[1] == 'ranker_group': continue
+        if (tag and tag[1], tx and tx[1]) not in out: out.append((tag and tag[1], tx and tx[1]))
+    return out
+
+
+def catlines(): return open(CATLOG, errors='replace').read().split('\n')
+
+
+def enq(since_line=0):
+    """Every post of ours, from the events log: [(epoch, tag)]."""
+    r = []
+    for l in catlines()[since_line:]:
+        m = re.search(r'^\s*(\d+\.\d+).*notification_enqueue: \[(\d+),(\d+),([^,]+),([^,]+),([^,]*),', l)
+        if m and m[4] == PKG and m[6] != 'ranker_group': r.append((float(m[1]), m[6]))
+    return r
+
+
+def alarms(): return [datetime.fromtimestamp(int(x) / 1000, timezone.utc).strftime('%d %H:%M:%S') for x in re.findall(r'Alarm\{[^\n]*origWhen (\d+)[^\n]*' + re.escape(PKG) + r'\}', sh('dumpsys alarm'))]
+
+
+def waitring(name, by, timeout=150):
+    end = time.time() + timeout
+    while time.time() < end:
+        for tag, tx in posted():
+            if tx and name in tx: log('RINGS', name, tag, tx, sh('date')); return tag
+        time.sleep(2)
+    check(False, f'reminder {name} due {by} rings', f'NOT RUNG. shade={posted()} alarms={alarms()} now={sh("date")}')
+    raise Red(f'{name} did not ring')
+
+
+def shadebtn(name, label, locked=False):
+    """Press a button on the reminder that names `name`, in the shade."""
+    if not locked: sh('cmd statusbar expand-notifications'); time.sleep(2)
+    for i in range(8):
+        ns = nodes()
+        card = find(ns, t=f'.*{name}.*')
+        btn = [b for b in find(ns, any=label) if card and b['b'][1] >= card[0]['b'][1]]
+        btn.sort(key=lambda b: b['b'][1])
+        if btn:
+            shot(f'shade-{name}'); tapat(btn[0]); time.sleep(1.5); return
+        exp = [e for e in find(ns, d='Expand.*') if not card or abs(e['b'][1] - card[0]['b'][1]) < 260]
+        if exp: tapat(exp[0])
+        elif card: sh(f"input swipe 400 {card[0]['b'][1]} 400 {card[0]['b'][3] + 500} 300")
+        time.sleep(1.5)
+    fail(f'no {label} button on {name}')
+
+
+def collapse(): sh('cmd statusbar collapse'); time.sleep(1)
+
+
+# ---------- app
+def web(timeout=60):
+    """The app's own page is up: bottom nav shown, no start/loss screen."""
+    end = time.time() + timeout
+    while time.time() < end:
+        ns = nodes()
+        if find(ns, any='Today', c='Button|TabWidget|View|TextView') and find(ns, any='Meds'): return ns
+        time.sleep(1)
+    fail('app page did not come up')
+
+
+def nav(tab): tap(which=-1, t=None, any=tab, scroll=False); time.sleep(.7)
+
+
+def firstrun():
+    wait(90, any='What do you want to track\\?'); shot('first-run'); log('first run', texts())
+    tap(any='Continue')
+    for _ in range(20):
+        ns = nodes()
+        nn = find(ns, any='Not now')
+        if nn: log('sheet', texts(ns)); shot('not-now'); tapat(nn[-1]); time.sleep(1.5); continue
+        if not find(ns, any='Continue') and find(ns, any='Meds'): return
+        time.sleep(1)
+    fail('first run did not end')
+
+
+def settings():
+    if not there(1, any='App lock|Reminders & notifications.*|Units & body.*'): nav('Today'); tap(any='Settings', scroll=False)
+    wait(15, any='Reminders & notifications.*')
+
+
+def home_settings():
+    nav('Today')
+
+
+def allow_reminders():
+    settings(); tap(any='Reminders & notifications.*'); time.sleep(1); log('reminders page', texts())
+    if find(id='local-notify-enable'): tap(id='local-notify-enable', after=2)
+    for _ in range(10):
+        ns = nodes()
+        a = find(ns, id='permission_allow_button')
+        sw = [x for x in find(ns, c='Switch') if x['pkg'] and 'settings' in x['pkg']]
+        if a: tapat(a[0]); time.sleep(2); continue
+        if sw or (find(ns, t='Alarms & reminders|Allow setting alarms and reminders') and ns[0]['pkg'] == 'com.android.settings'):
+            log('alarm grant page', texts(ns)); shot('alarm-grant')
+            if not (sw and sw[0]['on']): tapat((sw or find(ns, t='Allow setting alarms.*'))[0]); time.sleep(1.5)
+            sh('input keyevent KEYCODE_BACK'); time.sleep(2); continue
+        break
+    log('after allow', texts()); shot('reminders-on')
+    tap(any='Detailed.*'); time.sleep(1); shot('detailed')
+    sh('input keyevent KEYCODE_BACK'); time.sleep(1.5)
+    r = sh(f'dumpsys package {PKG} | grep "POST_NOTIFICATIONS: granted"') + ' ' + sh(f'cmd appops get {PKG} SCHEDULE_EXACT_ALARM')
+    check('granted=true' in r and 'allow' in r, 'reminders allowed through the app and Android screens', r)
+
+
+def picktime(hm):
+    h, m = hm.split(':')
+    wait(15, id='button1')
+    t = there(2, any='.*text input mode.*')
+    if t: tapat(t[0]); time.sleep(1)
+    log('time picker', texts())
+    fill(str(int(h)), id='input_hour'); fill(m, id='input_minute')
+    shot('time'); tap(id='button1', scroll=False)
+
+
+def pickdate(day):
+    wait(15, id='button1'); d = datetime.strptime(day, '%Y-%m-%d'); log('date picker', texts()); shot('date')
+    tap(any=f"{d.day:02d} {d:%B %Y}|{d.day} {d:%B %Y}|{d:%B} {d.day}, {d.year}", scroll=False); tap(id='button1', scroll=False)
+
+
+def addmed(name, dose, hm, end=None, stock=None):
+    nav('Meds'); tap(any='My meds', scroll=False); tap(any='Add medication', which=0)
+    fill(name, id='med-name'); fill(dose, id='med-dosage')
+    tap(any='Daily'); wait(5, id='add-time-btn')
+    r = find(any="Dose time.*")
+    if not r:  # the picker field: left of "Remove time"
+        rm = wait(5, any='Remove time')[0]; sh(f"input tap 300 {(rm['b'][1] + rm['b'][3]) // 2}"); time.sleep(1)
+    else: tapat(r[-1]); time.sleep(1)
+    picktime(hm)
+    if end: tap(id='med-end-date-btn'); pickdate(end)
+    if stock:
+        tap(id='med-track-inventory') if find(id='med-track-inventory') else tap(any='Track stock.*')
+        fill(stock, id='med-inventory-count')
+    shot(f'med-{name}'); log('form', texts())
+    tap(id='med-modal-save-btn', scroll=False, after=2.5)
+    ns = nodes(); log('my meds', texts(ns)); shot('my-meds')
+    if not find(ns, any=f'.*{name}.*') or find(ns, id='med-name'): tap(any='OK', timeout=2); fail(f'{name} not saved')
+
+
+def bp(s, d):
+    nav('Health'); tap(any='BP', scroll=False); tap(id='add-bp-btn'); fill(s, id='bp-systolic'); fill(d, id='bp-diastolic')
+    tap(id='bp-modal-save-btn', after=2); wait(10, any=f'.*{s}.*'); shot('bp')
+
+
+def weight(v):
+    nav('Health'); tap(any='Weight', scroll=False); tap(id='add-weight-btn'); fill(v, id='weight-value')
+    tap(id='weight-modal-save-btn', after=2); shot('weight')
+
+
+def food(name, g, carbs, kcal):
+    nav('Food'); tap(id='add-food-inline-btn'); tap(id='food-add-manual-btn')
+    fill(name, id='food-name'); fill(g, id='food-weight'); fill(carbs, id='food-carbs'); fill(kcal, id='food-calories')
+    tap(id='food-modal-save-btn', after=2); wait(10, any=f'.*{name}.*'); shot('food')
+
+
+def workout():
+    nav('Train'); tap(any='Start empty workout'); fill('archer push', id='workout-session-addstep-search')
+    tap(any='archer push up.*'); 
+    for _ in range(5): tap(any='\\+1', scroll=False, after=.4)
+    tap(any='Complete set'); shot('workout'); tap(id='workout-session-finish-btn'); tap(any='Finish', scroll=False, after=2.5)
+    log('after workout', texts()); shot('workout-done')
+    if there(1, any='Done|Close'): tap(any='Done|Close', scroll=False)
+
+
+def pin():
+    r = wait(25, c='EditText'); log('credential', r[0]['pkg'])
+    if r[0]['pkg'] == PKG: fail('credential field is not the system one')
+    sh('input text 1234'); sh('input keyevent KEYCODE_ENTER'); time.sleep(2.5)
+
+
+def lock_on():
+    log('pin', sh('locksettings set-pin 1234')); time.sleep(1)
+    sh(f'am force-stop {PKG}'); start(); web(); settings()
+    log('settings', texts()); tap(any='App lock.*', c='Switch|CheckBox|ToggleButton|View') if find(any='App lock', c='Switch|CheckBox|ToggleButton') else tap(id='settings-local-lock-toggle')
+    pin(); r = wait(10, id='settings-local-lock-toggle'); shot('lock-on')
+    check(r[-1]['on'], 'app lock is on', r[-1])
+
+
+def opened(locked, must=False):
+    """Start the app as a person; with the lock, answer it."""
+    start()
+    if locked:
+        asked = there(8, c='EditText')
+        if must: check(asked, 'the app lock still asks after the update')
+        if asked: pin()
+    return web()
+
+
+def backup(tag, locked=False):
+    """Settings → Backup → Save to device → read the saved file. (counts, vault)"""
+    before = set(sh('ls /sdcard/Download').split('\n'))
+    settings(); s = [x['t'] or x['d'] for x in find(any='.*\\d+ records.*')]; log('settings says', s)
+    tap(any='Sync & backup.*'); tap(id='importexport-export-btn'); tap(id='importexport-export-confirm'); tap(any='Confirm', scroll=False)
+    tap(id='importexport-ready-save', timeout=90, scroll=False, after=3)
+    tap(t='SAVE|Save', timeout=30, scroll=False, after=4)
+    if locked and there(3, c='EditText'): pin()
+    new = [f for f in set(sh('ls /sdcard/Download').split('\n')) - before if f]
+    if len(new) != 1: fail(f'backup file not saved: {new}')
+    raw = adb('exec-out', 'cat', f"'/sdcard/Download/{new[0]}'", raw=True)
+    open(f'{OUT}/{ROW[0]}-{tag}.json.gz', 'wb').write(raw)
+    v = json.loads(gzip.decompress(raw)); shot('backup-' + tag)
+    for _ in range(4):
+        if there(1, any='Meds') and there(1, any='Today'): break
+        sh('input keyevent KEYCODE_BACK'); time.sleep(1.2)
+    log(tag, new[0], len(raw), 'counts', json.dumps(counts(v)))
+    return v, s, new[0]
+
+
+def counts(v):
+    o = {}
+    def w(p, x):
+        if isinstance(x, list): o[p] = len(x)
+        elif isinstance(x, dict):
+            for k, y in x.items(): w(f'{p}.{k}' if p else k, y)
+    w('', v['data']); return o
+
+
+def flat(x, p=''):
+    if isinstance(x, dict): return {k2: v2 for k, v in x.items() for k2, v2 in flat(v, f'{p}.{k}').items()}
+    if isinstance(x, list): return {k2: v2 for i, v in enumerate(x) for k2, v2 in flat(v, f'{p}[{i}]').items()}
+    return {p: x}
+
+
+def diff(a, b):
+    a, b = flat(a['data']), flat(b['data'])
+    return [f'{k}: {a.get(k, "<none>")!r} -> {b.get(k, "<none>")!r}' for k in sorted(set(a) | set(b)) if a.get(k, '<none>') != b.get(k, '<none>')]
+
+
+def compare(a, b, what, grown=()):
+    ca, cb = counts(a), counts(b)
+    d = {k: (ca.get(k, 0), cb.get(k, 0)) for k in sorted(set(ca) | set(cb)) if ca.get(k, 0) != cb.get(k, 0)}
+    check(all(k in grown for k in d), f'{what}: number of entries of every kind', f'differs: {d}; total {sum(ca.values())} -> {sum(cb.values())}; before {ca}')
+    log('ALL DIFFERENCES', what, json.dumps(diff(a, b), ensure_ascii=False, indent=0))
+
+
+def seed(lock):
+    """The old build, used by hand over two days."""
+    adb('uninstall', PKG); sh('locksettings clear --old 1234'); sh('rm -rf /sdcard/Download/*')
+    clock('2026-12-20 09:00:00'); install(OLD); start(); firstrun(); shot('today')
+    allow_reminders()
+    addmed('Cipro', '500mg', '09:45', end='2026-12-22')
+    nav('Today'); tap(any='Take', after=2.5); shot('cipro-taken'); log('today', texts())
+    bp('128', '82'); weight('81.2'); food('Oatmeal', '200', '54', '300'); workout()
+    clock('2026-12-25 09:35:00'); sh(f'am force-stop {PKG}'); start(); web(); shot('day2')
+    addmed('Aspirin', '100mg', '10:02', stock='30')
+    addmed('Zinc', '5mg', '10:03'); addmed('Magnesium', '200mg', '10:30', stock='20'); addmed('Doxy', '100mg', '21:00', end='2026-12-25')
+    bp('131', '85')
+    if lock: lock_on()
+    nav('Today'); log('today', texts()); shot('today-before')
+    clock('2026-12-25 10:01:30'); opened(lock)
+    ring = waitring('Zinc', '10:03')
+    shadebtn('Zinc', 'Snooze 30 min'); collapse(); t = sh('date')
+    time.sleep(2); check(not [x for x in posted() if x[1] and 'Zinc' in x[1]], 'snoozed dose left the shade', t)
+    if [x for x in posted() if x[1] and 'Aspirin' in x[1]]: log('Aspirin rang too')
+    ns = web() if not lock else nodes()
+    nav('Today'); log('today', texts()); shot('today-2')
+    nav('Meds'); tap(any='Timeline', scroll=False); log('timeline', texts()); shot('timeline')
+    return ring
+
+
+def takeaspirin():
+    nav('Today'); ns = nodes(); a = find(ns, any='.*Aspirin.*'); b = find(ns, any='Take')
+    log('aspirin', a, b)
+    if not a or not b: fail('Aspirin is not up on Today')
+    y = a[0]['b'][1]; tapat(min(b, key=lambda q: abs(q['b'][1] - y))); time.sleep(3)
+    log('today after take', texts()); shot('aspirin-taken')
+
+
+def noloss():
+    ns = nodes(); tx = ' | '.join(texts(ns)); shot('opened')
+    bad = re.search(r'(?i)(records? (are|is) (gone|lost|missing)|could not (open|read)|lost|start over|restore your|damaged|What do you want to track)', tx)
+    check(not bad, 'no loss / first-run screen after the update', bad and bad[0]); log('screen', tx)
+
+
+def appinfo():
+    sh(f'am start -a android.settings.APPLICATION_DETAILS_SETTINGS -d package:{PKG}'); time.sleep(3); r = []
+    for _ in range(6):
+        r = find(any='[Vv]ersion.*')
+        if r: break
+        sh('input swipe 540 1800 540 600 300'); time.sleep(1)
+    shot('app-info'); check(r and re.search(r'\b1\.0\b', r[0]['t']), 'app info shows 1.0', [x['t'] for x in r]); sh('input keyevent KEYCODE_HOME')
+
+
+def intakes(v, name):
+    m = [x for x in v['data']['medications']['items'] if x.get('name') == name]
+    ids = {str(y) for x in m for k, y in x.items() if k in ('id', 'record_id', 'rid')}
+    return m, [i for i in v['data']['medications'].get('intakes', []) if ids & {str(y) for y in i.values() if isinstance(y, (str, int))}]
+
+
+def update_unopened(lock, idle=False, screenoff=False):
+    seed(lock); takeaspirin()
+    v1, s1, f1 = backup('before', lock)
+    log('alarms old', alarms()); sh('input keyevent KEYCODE_HOME'); time.sleep(2)
+    clock('2026-12-25 10:28:00')
+    if screenoff or idle: sh('input keyevent KEYCODE_SLEEP'); time.sleep(2)
+    mark = len(catlines()); install(NEW, '-r'); log('alarms right after the update', alarms())
+    if idle:
+        sh('dumpsys battery unplug'); log('idle', sh('dumpsys deviceidle force-idle'), sh('dumpsys deviceidle get deep'))
+    log('wakefulness', sh('dumpsys power | grep mWakefulness='))
+    waitring('Magnesium', '10:30 (updated, not opened)')
+    check(True, 'reminder rings after the update without opening the app', sh('date') + (' idle=' + sh('dumpsys deviceidle get deep') if idle else ''))
+    acts = [l for l in catlines()[mark:] if 'wm_create_activity' in l and PKG in l]
+    check(not acts, 'the app was not opened between update and ring', acts[:2])
+    if idle: sh('dumpsys deviceidle unforce'); sh('dumpsys battery reset')
+    if idle or screenoff: sh('input keyevent KEYCODE_WAKEUP'); time.sleep(2); shot('lockscreen')
+    if lock:
+        shadebtn('Magnesium', 'Take', locked=True); shot('take-asks'); pin()
+    else:
+        if idle: sh('wm dismiss-keyguard'); time.sleep(1)
+        shadebtn('Magnesium', 'Take')
+    collapse(); time.sleep(2)
+    check(not [x for x in posted() if x[1] and 'Magnesium' in x[1]], 'Take on the reminder clears it', posted())
+    if idle or screenoff: sh('input keyevent KEYCODE_SLEEP')
+    waitring('Zinc', 'snoozed, about 10:33', 420); check(True, 'the snoozed dose came back after the update, app not opened', sh('date'))
+    shot('snooze-back'); es = enq(mark); per = {t: sum(1 for x in es if x[1] == t) for t in {x[1] for x in es}}
+    check(all(c == 1 for c in per.values()) and len(per) == 2, 'each reminder rang exactly once', per)
+    if idle or screenoff: sh('input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard'); time.sleep(2)
+    if lock and there(3, c='EditText'): pin()
+    return v1, s1, f1, mark
+
+
+def after_open(v1, lock, mark):
+    opened(lock, must=lock); noloss(); time.sleep(3)
+    nav('Today'); log('today', texts()); shot('today-after'); nav('Meds'); tap(any='Timeline', scroll=False); log('timeline', texts()); shot('timeline-after')
+    tap(any='My meds', scroll=False); log('my meds', texts()); shot('mymeds-after')
+    v2, s2, _ = backup('after', lock)
+    compare(v1, v2, 'old build before vs new build after')
+    m, i = intakes(v2, 'Magnesium'); log('Magnesium', json.dumps(m), json.dumps(i))
+    tk = [x for x in i if str(x.get('status', '')).upper() == 'TAKEN' or x.get('taken_at')]
+    check(len(tk) == 1, 'Take on the reminder counts exactly once', json.dumps(i)); check('19' in json.dumps([m]) , 'stock 20 -> 19 once', json.dumps(m))
+    m, i = intakes(v2, 'Aspirin'); log('Aspirin', json.dumps(m), json.dumps(i))
+    return v2
+
+
+def row_plain():
+    v1, s1, f1, mark = update_unopened(False); after_open(v1, False, mark); appinfo()
+    sh(f'am force-stop {PKG}'); opened(False); noloss()
+    v3, _, _ = backup('again'); compare(v1, v3, 'after a force-stop and second start')
+    sh('input keyevent KEYCODE_HOME'); clock('2026-12-25 20:59:00'); waitring('Doxy', '21:00 on its last day'); check(True, 'the course ending today still rings today')
+    log('alarms evening', alarms())
+    adb('pull', f'/sdcard/Download/{f1}', '/tmp/old-backup.json.gz')
+    # the old file in a fresh install of the new build
+    ROW[0] = 'fresh'; fresh(); ROW[0] = 'oldfile'; oldfile(f1, v1)
+
+
+def fresh():
+    adb('uninstall', PKG); clock('2026-12-25 09:00:00'); mark = len(catlines()); install(NEW); start(); firstrun(); shot('today'); allow_reminders()
+    addmed('Iron', '14mg', '09:20'); bp('121', '79'); sh('input keyevent KEYCODE_HOME'); clock('2026-12-25 09:19:00')
+    waitring('Iron', '09:20'); check(True, 'fresh install: reminder rings'); shadebtn('Iron', 'Take'); collapse()
+    es = enq(mark); check(len(es) == 1, 'fresh install: rang once', es)
+    sh(f'am force-stop {PKG}'); opened(False); noloss(); v, _, _ = backup('fresh')
+    m, i = intakes(v, 'Iron'); check(len([x for x in i if x.get('taken_at')]) == 1, 'fresh install: Take counted once', json.dumps(i))
+    check(counts(v).get('bp.readings') == 1, 'fresh install: entry kept after a restart', counts(v))
+
+
+def oldfile(f1, v1):
+    adb('push', '/tmp/old-backup.json.gz', f'/sdcard/Download/{f1}'); clock('2026-12-25 11:00:00'); start(); web()
+    settings(); tap(any='Sync & backup.*'); tap(any='Choose', after=3); log('picker', texts()); shot('picker')
+    if not there(3, any=re.escape(f1)): log('open Downloads'); tap(any='Show roots', scroll=False); tap(any='Downloads', scroll=False)
+    tap(any=re.escape(f1), after=3); shot('chosen'); tap(id='importexport-import-btn', after=2); log('confirm', texts()); shot('replace')
+    tap(c='EditText', scroll=False); sh('input text REPLACE'); noime(); tap(any='Replace', scroll=False, after=6); web(); shot('restored'); time.sleep(3)
+    if there(1, any='OK'): tap(any='OK', scroll=False)
+    v, _, _ = backup('restored'); compare(v1, v, 'backup file of the old build opened in the new build')
+
+
+def row_lock(): v1, _, _, mark = update_unopened(True, screenoff=True); after_open(v1, True, mark)
+
+
+def row_idle(): v1, _, _, mark = update_unopened(False, idle=True); after_open(v1, False, mark)
+
+
+def ringtake(v1, extra):
+    clock('2026-12-25 10:29:00'); mark = len(catlines()); waitring('Magnesium', '10:30'); shadebtn('Magnesium', 'Take'); collapse()
+    waitring('Zinc', 'snoozed, about 10:33', 420); es = enq(mark); per = {t: sum(1 for x in es if x[1] == t) for t in {x[1] for x in es}}
+    check(all(c == 1 for c in per.values()), 'each reminder rang exactly once', per); return mark
+
+
+def row_forcestop():
+    seed(False); takeaspirin(); v1, _, _ = backup('before'); sh('input keyevent KEYCODE_HOME'); clock('2026-12-25 10:20:00')
+    install(NEW, '-r'); sh(f'am force-stop {PKG}'); log('stopped', pid()); opened(False); noloss()
+    v0, _, _ = backup('first-start'); compare(v1, v0, 'after update + force-stop + start'); sh('input keyevent KEYCODE_HOME')
+    mark = ringtake(v1, None); after_open(v1, False, mark)
+
+
+def row_running():
+    seed(False); takeaspirin(); v1, _, _ = backup('before'); clock('2026-12-25 10:20:00')
+    nav('Health'); tap(any='BP', scroll=False); tap(id='add-bp-btn'); fill('117', id='bp-systolic'); fill('77', id='bp-diastolic'); tap(id='bp-modal-save-btn', after=.2)
+    p = pid(); install(NEW, '-r'); log('pid before', p, 'after', pid()); shot('after-update'); opened(False); noloss()
+    v0, _, _ = backup('first-start'); compare(v1, v0, 'update while running (one BP added in between)', grown=('bp.readings',))
+    check(counts(v0)['bp.readings'] == counts(v1)['bp.readings'] + 1, 'the entry saved right before the update is there once')
+    sh('input keyevent KEYCODE_HOME'); ringtake(v1, None); opened(False); noloss()
+
+
+def main():
+    global H
+    adb('root'); time.sleep(3); adb('wait-for-device'); sh('logcat -G 16M'); adb('logcat', '-c')
+    cat = subprocess.Popen(['adb', 'logcat', '-b', 'all', '-v', 'epoch'], stdout=open(CATLOG, 'w'), stderr=subprocess.DEVNULL)
+    for c in ('settings put global hide_error_dialogs 1', 'settings put system time_12_24 24', 'settings put system screen_off_timeout 1800000', 'svc power stayon false',
+              'settings put global package_verifier_enable 0', 'setprop persist.sys.timezone UTC'): sh(c)
+    time.sleep(45); H = int(re.findall(r'x(\d+)', sh('wm size'))[-1]); log('screen', H, 'sdk', sh('getprop ro.build.version.sdk'), re.findall(r'Current WebView.*', sh('dumpsys webviewupdate')))
+    sh('input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard')
+    for r in ROWS.split(','):
+        ROW[0] = r
+        try: globals()['row_' + r]()
+        except Exception as e:
+            results.append({'row': ROW[0], 'ok': False, 'what': f'STOPPED: {e}', 'detail': traceback.format_exc()[-900:]}); log('STOPPED', traceback.format_exc())
+            try: shot('stopped')
+            except Exception: pass
+    ROW[0] = 'end'; time.sleep(3); cat.terminate()
+    bad = [l for l in catlines() if re.search(r'ANR in ' + re.escape(PKG) + r'|Process: ' + re.escape(PKG) + r'|am_(crash|anr): .*' + re.escape(PKG) + r'|(Fatal signal|\*\*\* \*\*\*).*' + re.escape(PKG) + r'|Renderer process.*crash', l)]
+    check(not bad, 'no crash or hang of our app in the log', bad[:5]); 
+    json.dump(results, open(f'{OUT}/results.json', 'w'), indent=1, ensure_ascii=False)
+    md = '\n'.join(f"| {r['row']} | {'pass' if r['ok'] else '**RED**'} | {r['what']} | {r['detail'][:200].replace('|', '/').replace(chr(10), ' ')} |" for r in results)
+    open(os.environ.get('GITHUB_STEP_SUMMARY', '/dev/null'), 'a').write('| row | | what | detail |\n|---|---|---|---|\n' + md + '\n')
+    sys.exit(any(not r['ok'] for r in results))
+
+
+main()
