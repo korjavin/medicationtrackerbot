@@ -1540,6 +1540,7 @@ describe('ledger v2 — doses regenerated from the cut (bd med-wi09.12)', () => 
             listRaw: async (type) => rows(type),
             put: async (type, r) => put(type, r),
             putIfAbsent: async (type, r) => store.get(`${type}|${r.recordId}`) || put(type, r),
+            putIfUnchanged: async (type, r, expected) => (store.get(`${type}|${r.recordId}`)?.clientTs === expected.clientTs ? put(type, r) : store.get(`${type}|${r.recordId}`)),
             del: async (type, id) => put(type, { recordId: id, clientTs: Date.now(), deleted: true }),
             changesSince: (type, token) => (typeof token !== 'string'
                 ? { token: String(journal.length), ids: null }
@@ -2135,6 +2136,23 @@ describe('stock ledger (bd med-wi09.13)', () => {
             a.cleanup();
             b.cleanup();
         }
+    });
+
+    // bd med-vd9k: a pulled edit can land while the restock is being saved.
+    it('an edit that lands inside the restock is kept as it is, and the refill shows', async () => {
+        clock = T(12);
+        open({ medication: [med()] });
+        const edited = med({ dosage: '850mg', clientTs: T(11) });
+        const cas = env.records.putIfUnchanged.bind(env.records);
+        const spy = vi.spyOn(env.records, 'putIfUnchanged').mockImplementationOnce(async (...args) => {
+            await env.records.put('medication', edited);
+            return cas(...args);
+        });
+        const res = await env.window.apiCall('/api/medications/1/restock', 'POST', { quantity: 20 });
+        expect(spy).toHaveBeenCalledTimes(1);
+        expect(res.inventory_count).toBe(30);
+        expect((await env.records.list('medication'))[0]).toMatchObject({ dosage: '850mg', inventory_count: 10, clientTs: T(11) });
+        expect(await derived()).toBe(30);
     });
 
     it('moving taken_at across a count changes the stock: a dose before the count is already in it', async () => {

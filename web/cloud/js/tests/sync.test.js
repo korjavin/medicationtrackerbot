@@ -5,7 +5,7 @@ import { listRecords, listRecordsInRange, readAllLiveRecords, readAllRawRecords,
 import { recomputeAndPush, scheduleReminderRecompute } from '../reminders.js';
 import { openDb, cachedDb, dropCachedDb, onCachedDbDropped } from '../localdb.js';
 import { mergeSleep } from '../../../domain/healthsource.js';
-import { device, failRecordPut, failRecordPutOnce, fixtureAccount, syncServer, uploadStore } from './helpers/two-devices.js';
+import { device, failRecordPut, failRecordPutOnce, fixtureAccount, medicineOnTwoDevices, STOCK_SLOT, syncServer, uploadStore } from './helpers/two-devices.js';
 
 // reauthenticate() dynamic-imports unlock.js for the passkey ceremony; the real
 // module drives navigator.credentials, which doesn't exist in jsdom.
@@ -6102,5 +6102,140 @@ describe('ordinary compaction claims only what this device holds', () => {
     await a.sync.resetLocalSync(ctx);
     expect(await a.ids(/^bp-/)).toEqual(['bp-1', 'bp-2']);
     expect((await a.sync.getSyncStatus(ctx)).integrityErrors).toBe(0);
+  });
+});
+
+// Every stock move also writes the medicine record. Before med-vd9k it wrote the
+// whole local copy as the newest edit, and a dosage changed elsewhere was undone
+// on every device.
+describe('a stock move keeps a medicine edit made on another device (med-vd9k)', () => {
+  let ctx;
+  let server;
+  let offline;
+  let hold;
+  beforeEach(async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    ctx = await fixtureAccount();
+    server = syncServer();
+    offline = false;
+    hold = null;
+    const base = server.fetch;
+    server.fetch = async (url, init) => {
+      if (offline) throw new TypeError('offline');
+      if (!String(url).startsWith('/api/sync/')) return new Response('{}');
+      if (hold && !init?.method && String(url).startsWith('/api/sync/ops')) { const h = hold; hold = null; await h; }
+      return base(url, init);
+    };
+  });
+  afterEach(() => { vi.unstubAllGlobals(); vi.resetModules(); vi.restoreAllMocks(); });
+
+  const EDITED = { dosage: '200mg', times: 2 };
+  const MOVES = [
+    ['Take', (d) => d.take(), { stock: 29, dose: 'TAKEN' }],
+    ['Confirm of the whole time', (d) => d.api('/api/medications/confirm-schedule', 'POST', { scheduled_at: new Date(STOCK_SLOT * 1000).toISOString(), medication_ids: [1] }), { stock: 29, dose: 'TAKEN' }],
+    ['a logged extra dose', (d) => d.api('/api/medications/log-past', 'POST', { medication_id: 1, taken_at: new Date(Date.now() - 6e4).toISOString() }), { stock: 29, dose: 'PENDING' }],
+    ['a restock', (d) => d.api('/api/medications/1/restock', 'POST', { quantity: 20 }), { stock: 50, dose: 'PENDING' }],
+    ['a count', (d) => d.api('/api/medications/1/stock-audit', 'POST', { count: 12 }), { stock: 12, dose: 'PENDING' }],
+  ];
+
+  it.each(MOVES)('%s on a phone that is offline', async (_what, move, after) => {
+    const { phone, laptop, settle } = await medicineOnTwoDevices(server, ctx);
+    await laptop.edit();
+    offline = true;
+    await move(phone);
+    expect(await phone.shows()).toEqual({ dosage: '100mg', times: 1, ...after });
+    offline = false;
+    expect(await settle()).toEqual([{ ...EDITED, ...after }, { ...EDITED, ...after }]);
+  }, 30000);
+
+  it.each(MOVES)('%s while the edit is still being pulled', async (_what, move, after) => {
+    const { phone, laptop, settle } = await medicineOnTwoDevices(server, ctx);
+    await laptop.edit();
+    phone.use();
+    let go;
+    let asked;
+    const waiting = new Promise((r) => { asked = r; });
+    hold = { then: (done) => { go = done; asked(); } };
+    const pull = phone.pull();
+    await waiting;
+    await move(phone);
+    go();
+    await pull;
+    expect(await settle()).toEqual([{ ...EDITED, ...after }, { ...EDITED, ...after }]);
+  }, 30000);
+
+  it.each(MOVES)('%s first, then an edit that has not seen it', async (_what, move, after) => {
+    const { phone, laptop, settle } = await medicineOnTwoDevices(server, ctx);
+    offline = true;
+    await move(phone);
+    offline = false;
+    await laptop.edit();
+    expect(await settle()).toEqual([{ ...EDITED, ...after }, { ...EDITED, ...after }]);
+  }, 30000);
+
+  // What the other device did stays done; the phone only took a dose or refilled.
+  it.each([
+    ['archived, then Take', 0, { archived: true }, (m) => m.archived === true],
+    ['no longer tracked, then Take', 0, { inventory_count: null }, (m) => m.inventory_count === null],
+    ['deleted, then a restock', 3, { archived: true }, (m) => m === undefined],
+  ])('a medicine %s on a phone that is offline', async (_what, move, over, holds) => {
+    const { phone, laptop, settle } = await medicineOnTwoDevices(server, ctx);
+    const gone = move === 3;
+    if (gone) { laptop.use(); await laptop.sync.recordsPort(ctx).del('intake', `intake-1-${STOCK_SLOT}`); }
+    await laptop.edit(over);
+    if (gone) { await laptop.api('/api/medications/1', 'DELETE'); await laptop.flush(); }
+    offline = true;
+    await MOVES[move][1](phone);
+    offline = false;
+    await settle(false);
+    for (const d of [phone, laptop]) expect(holds(await d.stored())).toBe(true);
+  }, 30000);
+
+  // Accepted limits (Archie's ruling on med-vd9k). A change here is a decision,
+  // not a repair of the test.
+  describe('known limits', () => {
+    const counts = async (...devices) => Promise.all(devices.map(async (d) => (await d.stored()).inventory_count));
+
+    it('two offline phones move the stock: each stores its own number until the next stock write, both show the right one', async () => {
+      const { phone, laptop, settle } = await medicineOnTwoDevices(server, ctx);
+      offline = true;
+      await phone.take();
+      await laptop.api('/api/medications/1/restock', 'POST', { quantity: 20 });
+      offline = false;
+      const all = { dosage: '100mg', times: 1, stock: 49, dose: 'TAKEN' };
+      expect(await settle()).toEqual([all, all]);
+      expect(await counts(phone, laptop)).toEqual([29, 50]);
+      await phone.api('/api/medications/1/restock', 'POST', { quantity: 1 });
+      expect((await settle()).map((s) => s.stock)).toEqual([50, 50]);
+    }, 30000);
+
+    it('a restock that starts tracking loses that to an edit made elsewhere without it', async () => {
+      const { phone, laptop, settle } = await medicineOnTwoDevices(server, ctx, { count: null });
+      await laptop.edit();
+      offline = true;
+      await phone.api('/api/medications/1/restock', 'POST', { quantity: 20 });
+      expect((await phone.shows()).stock).toBe(20);
+      offline = false;
+      const all = { ...EDITED, stock: undefined, dose: 'PENDING' };
+      expect(await settle()).toEqual([all, all]);
+      expect(await phone.sync.recordsPort(ctx).list('stock')).not.toEqual([]); // the refill itself is kept
+    }, 30000);
+
+    it('an edit on a device whose clock is set back ties with a stock write: each keeps its own until the next edit', async () => {
+      const { phone, laptop, settle } = await medicineOnTwoDevices(server, ctx);
+      const read = (await laptop.stored()).clientTs;
+      const clock = vi.spyOn(Date, 'now').mockImplementation(() => read - 1e6);
+      await laptop.edit();
+      clock.mockRestore();
+      offline = true;
+      await phone.take();
+      offline = false;
+      const [onPhone, onLaptop] = await settle();
+      expect([(await phone.stored()).clientTs, (await laptop.stored()).clientTs]).toEqual([read + 1, read + 1]);
+      expect(onPhone).toEqual({ dosage: '100mg', times: 1, stock: 29, dose: 'TAKEN' });
+      expect(onLaptop).toEqual({ ...EDITED, stock: 29, dose: 'TAKEN' });
+      await laptop.edit();
+      expect((await settle()).map((s) => s.dosage)).toEqual(['200mg', '200mg']);
+    }, 30000);
   });
 });

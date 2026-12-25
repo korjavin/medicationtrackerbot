@@ -12,7 +12,7 @@ import { openDb } from '../localdb.js';
 import { flushConfirmed, pullOnOpen, recordsPort, resetLocalSync, watchReset } from '../sync.js';
 import { TRIALCONSENT_VERSIONS } from '../../../domain/settings.js';
 import { inboxPublicFromPrivate, fromBase64, toBase64 } from '../crypto.js';
-import { device, fixtureAccount, syncServer } from './helpers/two-devices.js';
+import { device, fixtureAccount, medicineOnTwoDevices, STOCK_SLOT, syncServer } from './helpers/two-devices.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..');
 const VECTOR = JSON.parse(fs.readFileSync(
@@ -169,6 +169,35 @@ describe('inbox.js — one mailbox key per account', () => {
         if (inSnapshot) await uploadStore(a.sync, ctx);
         return key;
     };
+
+    // med-vd9k: the tap also moves the stock, on the medicine's own record.
+    it('a Confirm tap applied while a medicine edit is still being pulled keeps the edit, the dose and the stock', async () => {
+        const { phone, laptop, settle } = await medicineOnTwoDevices(server, ctx);
+        const { rawX25519PrivateToPkcs8 } = await import('../crypto.js');
+        const key = toBase64(await rawX25519PrivateToPkcs8(fromBase64(VECTOR.recipient_private_b64)));
+        await laptop.edit();
+        phone.use();
+        await phone.sync.writeRecord(ctx, 'inboxkey', { recordId: 'inboxkey', clientTs: 1, deleted: false, privateKey: key }, undefined, { flush: false });
+        const applier = createInboxApplier(ctx, {
+            records: phone.sync.recordsPort(ctx), now: () => (STOCK_SLOT + 3600) * 1000, rearmRefire: () => {}, cancelRefire: () => {},
+        });
+        // The pull has asked for the changes and waits for the answer.
+        const real = server.fetch;
+        let go;
+        const waiting = new Promise((asked) => {
+            vi.stubGlobal('fetch', async (url, init) => {
+                if (!go && !init?.method && String(url).startsWith('/api/sync/ops')) await new Promise((r) => { go = r; asked(); });
+                return real(url, init);
+            });
+        });
+        const pull = phone.pull();
+        await waiting;
+        await applier({ kind: 'intake_slot_action', action: 'confirm', slot_unix: STOCK_SLOT, at_unix: STOCK_SLOT + 600, medication_ids: ['1'] }, 41);
+        go();
+        await pull;
+        const all = { dosage: '200mg', times: 2, stock: 29, dose: 'TAKEN' };
+        expect(await settle()).toEqual([all, all]);
+    }, 30000);
 
     it('a device whose changes did not load makes no key; the drain pulls again and applies the waiting tap once', async () => {
         const key = await accountWithKey();
