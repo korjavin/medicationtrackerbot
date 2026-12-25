@@ -6,9 +6,11 @@
 //    turned empty before, no entry is shown as saved after. The same without damage is the control: it shows no
 //    empty section either, so one in a damaged try is a fault. A try whose moment of the damage is not known
 //    counts for nothing: it is reported and tried again, and fewer than TRIES counted ones fail the part.
-// 2. App lock on, the app behind it: the page reloads, or its own read meets the damage. The state, the
-//    reminders and the store stay as they are until the unlock; then the loss screen. Where the app restarts
-//    itself there, the old page's writes are read from logcat, and the new process opens no database.
+// 2. App lock on, the app behind it: the page reloads, or its own read meets the damage. Each of the two twice:
+//    - ended by the test without an unlock: until then the state, the reminders and the records stay as they are, and
+//      where the app restarted itself, its new process opened no database. All of it is read after the process is
+//      gone, so nothing can come after the look. What this does not show: the moment of an unlock itself.
+//    - unlocked: the loss screen.
 // 3. The same lock over a store that is already gone, and "locked" reaches the page at once (nothing at all
 //    is written), or LATE_MS after it was sent, past the 3 s the start check waits (only OWN_ROWS, recorded
 //    in results.localLostLive.lock); the loss screen after the unlock.
@@ -119,24 +121,30 @@ export const shownSaved = (seen, metAt) => {
   return { shownSaved: saved, savedAfterMet: saved && metAt >= 0 && seen[closed].line > metAt };
 };
 
-/**
- * How long after process `pid` began the first of `paths` that exists was last changed, ms (below 0: before). Both
- * by the kernel: the start from /proc, whatever the process did first. It counts in 10 ms, hence BEGAN.
- */
-export const sinceStart = async (shell, pid, paths) => {
-  const [stat, now, up, sec, full] = (await shell(`sed "s/.*) //" /proc/${pid}/stat; date +%s%N; cat /proc/uptime; `
-    + `for f in ${paths.join(' ')}; do [ -e $f ] && break; done; stat -c %Y $f; stat -c %y $f`)).split('\n').map((l) => l.trim());
-  const began = Number(now.slice(0, -6)) - parseFloat(up) * 1000 + Number(stat.split(' ')[19]) * 10;
-  const ms = Math.round(Number(sec) * 1000 + Number(/:\d\d\.(\d{3})/.exec(full)?.[1]) - began);
-  expect(Number.isFinite(ms), `no time for ${paths}: ${JSON.stringify([stat, now, up, sec, full])}`);
+/** When process `pid` began, ms since 1970: the kernel's own time, whatever the process did first. It counts in 10 ms. */
+export const beganAt = async (shell, pid) => {
+  const [stat, now, up] = (await shell(`sed "s/.*) //" /proc/${pid}/stat; date +%s%N; cat /proc/uptime`)).split('\n').map((l) => l.trim());
+  const ms = Number(now?.slice(0, -6)) - parseFloat(up) * 1000 + Number(stat.split(' ')[19]) * 10;
+  expect(ms > 0, `no start time for ${pid}: ${JSON.stringify([stat, now, up])}`);
+  return ms;
+};
+/** When the first of `paths` that exists was last changed, ms since 1970. */
+export const changedAt = async (shell, paths) => {
+  const [sec, full] = (await shell(`for f in ${paths.join(' ')}; do [ -e $f ] && break; done; stat -c %Y $f; stat -c %y $f`)).split('\n');
+  const ms = Number(sec) * 1000 + Number(/:\d\d\.(\d{3})/.exec(full)?.[1]);
+  expect(ms > 0, `no time for ${paths}: ${JSON.stringify([sec, full])}`);
   return ms;
 };
 
-/** From here on, ms after a process began, a change counts as its own (/proc counts in 10 ms). */
+/** From here on, ms after a process began, a change counts as its own: rather one too many than one too few. */
 const BEGAN = -50;
-/** What one try behind the lock is worth: `unseen` when a part of the time could not be watched, `changed` when something changed. */
+/**
+ * One try behind the lock, ended without an unlock and read afterwards. `unseen`: a part of the time was not watched.
+ * `openedBehindLock`, `openedAfter`: ms from the start of the process behind the lock, or of the one unlocked later,
+ * to the last opening of the database.
+ */
 export const judgeLocked = (row, hooks) => ({
-  unseen: !(row.hooked >= hooks) || (row.restarted && !(row.starts === 1 && Number.isFinite(row.openedBehindLock) && row.openedAfter >= BEGAN)),
+  unseen: !(row.hooked >= hooks) || !(row.openedAfter >= BEGAN) || (row.restarted && !(row.starts === 1 && Number.isFinite(row.openedBehindLock))),
   changed: row.stillLocked !== 'locked' || row.state !== 'has-data' || !row.rowsUnchanged || row.changed.length > 0 || row.written.length > 0
     || (row.restarted && row.openedBehindLock >= BEGAN),
 });
@@ -182,14 +190,12 @@ export default async function localLostLive(ctx) {
     }
   };
   /** The PIN, again when a system dialog covered the field, or when Android had cancelled the prompt under
-   * it (run 51437957692: the right PIN, and the app keeps its Unlock button). `last` runs right before it is sent. */
-  const credential = async (last) => {
+   * it (run 51437957692: the right PIN, and the app keeps its Unlock button). */
+  const credential = async () => {
     for (let i = 1; ; i++) {
       await prompt();
       const typed = await device.fill(CREDENTIAL_FIELD, PIN).then(() => true, (e) => { if (i === 3) throw e; return false; });
       if (!typed) continue;
-      await last?.();
-      last = null;
       await shell('input keyevent KEYCODE_ENTER');
       await sleep(1500);
       if (!(await device.wait({ text: 'Unlock' }, { timeout: 1500 }).then(() => true, () => false))) return;
@@ -201,10 +207,10 @@ export default async function localLostLive(ctx) {
   let page;
   // Where the open app meets the damage it ends its process and starts a new one (app.restart, bd med-4kmt.20),
   // behind the lock too, and is locked again then. Not started again if it was not in front: opened here.
-  const newPage = async (last) => {
+  const newPage = async () => {
     await sleep(3000); // the dead process's devtools socket must go before attaching
     if (!(await pidof())) await phone.start();
-    if (locked) await credential(last).catch((e) => ctx.log('no PIN asked after the restart', e.message)); // the caller judges the page
+    if (locked) await credential().catch((e) => ctx.log('no PIN asked after the restart', e.message)); // the caller judges the page
     page = await ctx.attachPage();
     expect(page, 'no page after the app\'s own restart');
   };
@@ -388,7 +394,7 @@ export default async function localLostLive(ctx) {
     r.lock = [];
     // The engine begins its own text file LOG at every opening, and the shell's log cut, at each process start, never
     // touches it. Without one (the engine deleted a damaged database) the directory's own time tells the same.
-    const opened = async () => sinceStart(shell, await pidof(), [`${phone.leveldb}/LOG`, phone.leveldb, phone.leveldb.replace(/\/[^/]*$/, '')]);
+    const openedAt = () => changedAt(shell, [`${phone.leveldb}/LOG`, phone.leveldb, phone.leveldb.replace(/\/[^/]*$/, '')]);
     /** How many processes of the app began since. */
     const starts = async (since) => (await shell('logcat -d -v epoch -s ActivityManager:I')).split('\n')
       .filter((l) => l.includes(`:${pkg}/`) && /Start proc \d+:/.test(l) && parseFloat(l) * 1000 >= since).length;
@@ -396,7 +402,8 @@ export default async function localLostLive(ctx) {
       const dir = '/data/local/tmp';
       // `exec` keeps the pid: the process that wrote `early` is the one asked about.
       const pid = await shell(`echo > ${dir}/qa-before; sleep 0.2; sh -c "echo > ${dir}/qa-early; echo \\$\\$; exec sleep 60 > /dev/null 2>&1 < /dev/null" & sleep 0.5`);
-      r.clock = { before: await sinceStart(shell, pid, [`${dir}/qa-before`]), early: await sinceStart(shell, pid, [`${dir}/qa-early`]) };
+      const began = await beganAt(shell, pid);
+      r.clock = { before: (await changedAt(shell, [`${dir}/qa-before`])) - began, early: (await changedAt(shell, [`${dir}/qa-early`])) - began };
       expect(r.clock.before < BEGAN && r.clock.early >= BEGAN && r.clock.early < 1000, `the clock of the check is off: ${JSON.stringify(r.clock)}`);
     });
     /** The app on the kept store, left and opened again: behind the lock. Returns the stored reminder rows. */
@@ -411,8 +418,8 @@ export default async function localLostLive(ctx) {
       expect(op.error === 'locked', `the lock does not hold: ${JSON.stringify(op)}`);
       return rows;
     };
-    for (const [name, act] of Object.entries(behind)) {
-      await part(`damaged behind the app lock, ${name}: nothing changes until the unlock, then the loss screen`, async () => {
+    for (const [name, act] of Object.entries(behind)) for (const unlock of [false, true]) {
+      await part(`damaged behind the app lock, ${name}: ${unlock ? 'unlocked, the loss screen' : 'nothing changes until the test ends the app'}`, async () => {
         const rows = await lockUp();
         const before = new Set(await phone.stored(page));
         const since = await page.evaluate(() => Date.now());
@@ -422,29 +429,37 @@ export default async function localLostLive(ctx) {
         await damage();
         await act();
         await sleep(12_000); // over two of the page's own 5 s questions
-        const row = { act: name };
+        const row = { act: name, unlock };
         r.lock.push(row);
         // The first read may meet the damage; the second one then sees the new store, unless the app restarts at that.
         row.changed = (await phone.stored(page).catch(() => phone.stored(page))
           .catch((e) => { if (!page.isClosed()) throw e; return []; })).filter((s) => !before.has(s));
         await sleep(2000);
-        if (!(await pidof())) { await phone.start(); await sleep(1000); }
-        row.restarted = (await pidof()) !== pid;
+        if (!(await pidof())) await phone.start();
+        await sleep(3000); // a new process gets time to do what it must not
+        const now = await pidof();
+        row.restarted = now !== pid;
         expect(row.restarted === page.isClosed(), `restarted: ${row.restarted}, page closed: ${page.isClosed()}`);
         // Restarted behind the lock: no page before the unlock, so the PIN prompt is what shows the lock.
         row.stillLocked = row.restarted ? await prompt().then(() => 'locked') : (await call(page, 'local.state')).error;
         row.screenBehindLock = row.restarted ? null : await page.locator('.wg-held').count();
         await ctx.shot(`locked-${r.lock.length}`); // black: FLAG_SECURE
-        const lookBehind = async () => {
+        if (!unlock) {
+          const began = await beganAt(shell, now);
+          expect((await pidof()) === now, 'the app restarted once more behind the lock');
+          await phone.stop();
+          for (let i = 0; await pidof(); i++) { expect(i < 20, 'the app does not end'); await sleep(250); }
+          // The process is gone: from here on nothing below can change any more.
           const lines = await events(since);
           row.hooked = lines.filter((e) => e.kind === 'hooked').length;
           row.written = lines.filter((e) => e.kind === 'write').map((e) => e.text);
-          if (row.restarted) Object.assign(row, { starts: await starts(since), openedBehindLock: await opened() });
+          row.starts = await starts(since);
+          if (row.restarted) row.openedBehindLock = (await openedAt()) - began;
           row.state = await phone.onDisk();
           row.rowsUnchanged = (await phone.rows()) === rows;
-        };
-        if (row.restarted) await newPage(lookBehind);
-        else await credential(lookBehind);
+          await newPage();
+        } else if (row.restarted) await newPage();
+        else await credential();
         row.outcome = await held(20_000);
         if (!phone.isLost(row.outcome)) { // the app may be up on what it had in memory: make a read meet the damage
           row.metBy = 'the test\'s read';
@@ -453,14 +468,17 @@ export default async function localLostLive(ctx) {
           row.outcome = await held(45_000);
         }
         row.stored = (await onPage(phone.stored)).length;
-        if (row.restarted) row.openedAfter = await opened();
+        row.openedAfter = (await openedAt()) - (await beganAt(shell, await pidof())); // that an opening is seen at all
         row.stateAfter = await phone.onDisk();
         row.rowsAfter = (await phone.rows()) === rows;
         await ctx.stableShot(`unlocked-${r.lock.length}`);
         ctx.log('LOCK', JSON.stringify(row));
-        const verdict = judgeLocked(row, name === 'the page reloads' ? 2 : 1);
-        expect(!verdict.changed, `behind the lock: ${JSON.stringify(row)}`);
-        expect(!verdict.unseen, `not all of the time behind the lock was watched (the test proves nothing): ${JSON.stringify(row)}`);
+        expect(row.stillLocked === 'locked', `the lock did not hold: ${JSON.stringify(row)}`);
+        if (!unlock) {
+          const verdict = judgeLocked(row, name === 'the page reloads' ? 2 : 1);
+          expect(!verdict.changed, `behind the lock: ${JSON.stringify(row)}`);
+          expect(!verdict.unseen, `not all of the time behind the lock was watched (the test proves nothing): ${JSON.stringify(row)}`);
+        }
         expect(phone.isLost(row.outcome) && row.stateAfter === 'lost' && row.stored === 0 && row.rowsAfter, `after the unlock: ${JSON.stringify(row)}`);
       });
     }

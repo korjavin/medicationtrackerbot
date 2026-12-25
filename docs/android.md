@@ -1342,7 +1342,9 @@ med-4kmt.5; dispatch each alone, on API 34 = WebView 113 and API 35 = WebView
   loss screen is the new process's); also with the lock's refusal reaching the page only
   after 3.5 s (an init script of the test holds it back). An open-app try in
   which the page did not tell when it met the damage counts for nothing: a
-  warning, another try, and red below three counted ones. Where the PIN prompt
+  warning, another try, and red below three counted ones. What happens
+  behind the lock is read after the test has ended the app there, so it covers
+  the whole time up to that end, but not the moment of an unlock. Where the PIN prompt
   is missing after a return from Home (med-5yht) it presses Unlock; each press
   is a warning on the run's page and in `results.localLostLive.unlockPressed`.
 
