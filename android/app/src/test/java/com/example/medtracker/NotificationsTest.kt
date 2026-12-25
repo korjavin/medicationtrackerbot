@@ -604,6 +604,27 @@ class NotificationsTest {
             assertEquals("$by s: the dose at its real time", by + 2, alarm())
         }
 
+        // Rang 4 s early; back by 1799 s, another dose's alarm looks at it 4 s early again: 1799 s after its ring, 1803 at its time.
+        now = System.currentTimeMillis() / 1000
+        Notifications.clear(c)
+        nm.cancelAll()
+        page(med(now + 4))
+        Notifications.Fire().onReceive(c, Intent())
+        assertEquals(listOf("s:100"), nm.activeNotifications.map { it.tag })
+        nm.cancelAll()
+        back(1799)
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(1799))
+        back(-1799)
+        page(med(now + 4), med(now + 4, tag = "s:200"))
+        Notifications.Fire().onReceive(c, Intent())
+        assertEquals("not within the half hour", listOf("s:200"), nm.activeNotifications.map { it.tag })
+        assertEquals("but at its own time", 4L, alarm())
+        nm.cancelAll()
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(1))
+        Notifications.Fire().onReceive(c, Intent())
+        assertEquals("half an hour is over; the other one does not come again", listOf("s:100"), nm.activeNotifications.map { it.tag })
+        assertNull(alarm())
+
         /** A mark this far ahead of the clock and nothing known of what rang. */
         fun ahead(by: Long, at: Long) {
             now = System.currentTimeMillis() / 1000

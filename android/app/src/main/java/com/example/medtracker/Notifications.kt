@@ -188,9 +188,14 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             val now = System.currentTimeMillis() / 1000
             val posted = mark(context, now)
             val rows = rows(context)
+            val up = SystemClock.elapsedRealtime() / 1000
+            val known = heard(context)
             // Due (the alarm may wake a little early), not posted yet, not stale after a long power-off.
-            val due = toRing(context, objects(rows), now).filter { it.optLong("fireAtUnix") in now - STALE..now + SLACK }
-            val last = maxOf(posted, due.maxOfOrNull { it.optLong("fireAtUnix") } ?: 0L)
+            // Early: at its time [QUIET] is over, these seconds before it is not. It waits for its time, so the mark stays
+            // before it; a row of the same time that rings now is in [HEARD].
+            val (early, due) = toRing(context, objects(rows), now).filter { it.optLong("fireAtUnix") in now - STALE..now + SLACK }
+                .partition { quiet(known, it, up) }
+            val last = minOf(maxOf(posted, due.maxOfOrNull { it.optLong("fireAtUnix") } ?: 0L), (early.minOfOrNull { it.optLong("fireAtUnix") } ?: Long.MAX_VALUE) - 1)
             // A row without a tag gets its own id, so none replaces another still in the shade; a tagged
             // row posts under its tag, so a repeat replaces its predecessor (and alerts again).
             var id = s.getInt(NEXT_ID, 1)
@@ -204,10 +209,9 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             Log.i("Notifications", "fire posted ${shown.size} of ${due.size} due through=$last of ${rows.length()} rows")
             val fresh = shown.filter { it.has("tag") }
             val still = inShade(s).filter { old -> fresh.none { it.getString("tag") == old.optString("tag") } }
-            val up = SystemClock.elapsedRealtime() / 1000
             // Not what the widget silenced: it made no sound. Its Undo did, for the dose's own row.
             val rang = due.filter { d -> silenced.none { it.optString("tag") == d.optString("tag") } }
-            val heard = heard(context).filter { up - it.optLong(UP) <= QUIET + STALE } + rang.map {
+            val heard = known.filter { up - it.optLong(UP) <= QUIET + STALE } + rang.map {
                 JSONObject().put("fireAtUnix", ownTime(it)).put("tag", it.optString("tag")).put("medIds", it.optJSONArray("medIds"))
                     .put(UP, up).put(BOOT_NO, boot(context))
             }
@@ -382,11 +386,14 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             val heard = heard(c)
             return rows.filter { row ->
                 val at = row.optLong("fireAtUnix")
-                at > posted && heard.none {
-                    it.optLong("fireAtUnix") == at && it.optString("tag") == row.optString("tag") && up + at - now - it.optLong(UP) < QUIET &&
-                        strings(it.optJSONArray("medIds")).containsAll(strings(row.optJSONArray("medIds")))
-                }
+                at > posted && !quiet(heard, row, up + at - now)
             }
+        }
+
+        /** Ringing [row] at the uptime [up] would be less than [QUIET] after all its medicines rang at the same tag and time. */
+        private fun quiet(heard: List<JSONObject>, row: JSONObject, up: Long) = heard.any {
+            it.optLong("fireAtUnix") == row.optLong("fireAtUnix") && it.optString("tag") == row.optString("tag") && up - it.optLong(UP) < QUIET &&
+                strings(it.optJSONArray("medIds")).containsAll(strings(row.optJSONArray("medIds")))
         }
 
         private fun boot(c: Context) = Settings.Global.getInt(c.contentResolver, Settings.Global.BOOT_COUNT, 0)
