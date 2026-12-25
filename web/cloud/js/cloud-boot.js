@@ -487,6 +487,7 @@ window.MedTrackerCloudReady = (async function boot() {
     // apishim modules) so an apishim/sync load error can't masquerade as a
     // locked device.
     let ctx;
+    let drainInboxNow = () => {}; // set once the inbox block below has run
     try {
         const { warmUnlock } = await import('/js/unlock.js');
         ctx = await warmUnlock();
@@ -757,12 +758,17 @@ window.MedTrackerCloudReady = (async function boot() {
         // 'refused', for the restore 'restore-full' or 'restore-refused'), else null;
         // whether syncing works again is syncStopped(), restoreRefused().
         async retrySync() {
-            const { retryStoppedSync } = await import('/js/sync.js');
+            const { retryStoppedSync, requestFreshDrain } = await import('/js/sync.js');
             const st = await retryStoppedSync(ctx);
             const restore = restoreRefusedBy(st);
             const cause = stoppedBy(st) || restore;
             // The doses just sent: the reminders another device uploaded without them.
-            if (!st.wedged) import('/js/reminders.js').then((m) => m.scheduleReminderRecompute(ctx)).catch((e) => console.error('[cloud-boot] reminder recompute failed', e));
+            if (!st.wedged) {
+                import('/js/reminders.js').then((m) => m.scheduleReminderRecompute(ctx)).catch((e) => console.error('[cloud-boot] reminder recompute failed', e));
+                // Doses confirmed in Telegram meanwhile: the poll waits up to a minute after a stop.
+                // On the current schedule only; without a pull they wait for that poll.
+                requestFreshDrain(ctx).then((fresh) => fresh && drainInboxNow()).catch((e) => console.error('[cloud-boot] inbox wake drain failed', e));
+            }
             if (!cause) return null;
             if (st.offline) return 'offline';
             if (st.storeFailed) return 'device-full';
@@ -1366,6 +1372,7 @@ window.MedTrackerCloudReady = (async function boot() {
                 const wakeDrain = () => drainInbox(ctx, { apply })
                     .then((r) => (r.applied > 0 ? afterApply() : undefined))
                     .catch((e) => console.error('[cloud-boot] inbox wake drain failed', e));
+                drainInboxNow = wakeDrain;
                 if (typeof navigator !== 'undefined' && navigator.serviceWorker) {
                     navigator.serviceWorker.addEventListener('message', (event) => {
                         if (!event.data || event.data.type !== 'inbox-wake') return;
