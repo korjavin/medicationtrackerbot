@@ -4879,6 +4879,13 @@ describe('a course\'s first and last day are planned in full', () => {
             expect(got.after.slice(-2)).toEqual(['12-31 08:00 upcoming', '12-31 21:00 upcoming']);
         });
 
+        it.each(ZONES)('the timeline has both doses of both days, none the day before or after (%s)', async (timeZone) => {
+            await resave(timeZone, Date.parse('2027-01-01T17:00:00Z'), { start: '2026-12-30', end: '2026-12-31' });
+            await env.window.loadTimeline({ anchor: true });
+            const rows = [...env.document.querySelectorAll('#med-timeline-list .wg-timeline__row')];
+            expect(rows.map((r) => local(Number(r.dataset.occIds.split('-').pop()) * 1000, timeZone)).sort()).toEqual(LAST_DAYS);
+        });
+
         it.each(ZONES)('on its last day an old course gets the rest of that day too (%s)', async (timeZone, offset) => {
             const got = await resave(timeZone, Date.parse('2026-12-31T17:00:00Z'), { start: '2026-12-29T00:00:00.000Z', end: '2026-12-31T00:00:00.000Z' });
             expect((await stored())[1]).toBe(`2026-12-31T23:59${offset}`);

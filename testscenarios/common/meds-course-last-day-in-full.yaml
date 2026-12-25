@@ -15,7 +15,7 @@ invariants:
   - A running course saved by an older version gets its whole last day once it is saved again
   - An ended one saved again gets no new pending dose
 covered_by:
-  web: web/static/js/tests/cloud.shim-contract.meds.test.js  # doses, reminders and both days; Scheduled through the last day: features.medication-utils.test.js; the timeline's first day: meds.timeline.test.js
+  web: web/static/js/tests/cloud.shim-contract.meds.test.js  # doses, reminders, timeline, the form; Scheduled through the last day: features.medication-utils.test.js
   android: web/static/js/tests/cloud.shim-contract.meds.test.js  # shared web code, no native part
   ios: web/static/js/tests/cloud.shim-contract.meds.test.js  # shared web code, no native part
 source: [med-69lj]
