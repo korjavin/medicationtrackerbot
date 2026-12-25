@@ -553,6 +553,39 @@ describe('mcp-responder dispatch', () => {
           .toMatchObject([{ taken_at: '2026-12-24T18:30:00.000Z', scheduled_at: '2026-12-24T19:00:00.000Z' }]);
       });
 
+      it.each([
+        ['Berlin 00:30', BERLIN, '2026-12-25', '2026-12-26'],
+        ['Tokyo 08:30', { account: 'Asia/Tokyo', device: 'UTC', at: '2026-12-24T23:30:00Z' }, '2026-12-25', '2026-12-26'],
+        ['New York 22:00', NEW_YORK, '2026-12-24', '2026-12-25'],
+      ])('a bare date for today is the present, one for tomorrow is refused: %s', async (_label, where, today, tomorrow) => {
+        const { records, call } = await setup(where);
+        const at = new Date(where.at).toISOString();
+        const id = await prn(call);
+        await expect(call('health.weight.create', { measured_at: tomorrow, weight: 80 })).rejects.toThrow(/measured_at is still ahead/);
+        await call('health.weight.create', { measured_at: today, weight: 80 });
+        await call('medications.log_past', { medication_id: id, taken_at: today });
+        expect((await records.list('weight')).map((r) => r.measured_at)).toEqual([at]);
+        expect((await records.list('intake')).map((r) => r.taken_at)).toEqual([at]);
+      });
+
+      it.each([
+        ['skip', { action: 'skip' }, 'SKIPPED'],
+        ['snooze', { action: 'snooze' }, 'PENDING'],
+        ['a SKIPPED row of a list', null, 'SKIPPED'],
+        ['a PENDING row of a list', null, 'PENDING', false],
+      ])('a time that is not stored does not refuse the call: %s', async (_label, act, status, snoozed = status === 'PENDING') => {
+        allowConsoleNoise(); // no relay here to cancel the reminder at
+        const { records, call } = await setup({ account: 'Europe/Berlin', device: 'UTC', at: '2026-12-24T18:30:00Z' });
+        const { id } = (await call('medications.create', { name: 'A', dosage: '1', schedule: '{"type":"daily","times":["19:00"]}' })).result;
+        const occ = `intake-${id}-${Date.parse('2026-12-24T18:00:00Z') / 1000}`;
+        await records.put('intake', { recordId: occ, clientTs: 1, deleted: false, medication_id: id, scheduled_at: '2026-12-24T18:00:00.000Z', taken_at: null, status: 'PENDING', snoozed_until: null, source: 'schedule' });
+        if (act) await call('medications.doses.act', { ...act, occ_ids: [occ], taken_at: 'today 20:00' });
+        else await call('medications.intake.update', { updates: [{ id: occ, status, taken_at: 'today 20:00' }] });
+        const row = (await records.list('intake')).find((r) => r.recordId === occ);
+        expect(row).toMatchObject({ status, taken_at: null });
+        expect(Boolean(row.snoozed_until)).toBe(snoozed);
+      });
+
       it('a meal may be logged ahead', async () => {
         const { records, call } = await setup(NEW_YORK);
         await call('food.log.create', { eaten_at: 'tomorrow 19:00', name: 'Soup', weight: 300, calories: 200 });
@@ -662,9 +695,9 @@ describe('mcp-responder dispatch', () => {
       }
       await expect(send('medications.intake.update', { updates: [{ id: 'a', status: 'TAKEN', taken_at: 'noon' }] })).rejects.toThrow('cannot read taken_at="noon"');
       expect(router).not.toHaveBeenCalled();
-      for (const time of ['2026-12-24', '1970-01-01T00:00Z', '2024-02-29T12:00Z', '2026-12-24T12:00Z', '2026-12-24 12:00+01:00', '2026-12-24T12:00:00.5-0500']) await bp(time);
+      for (const time of ['2026-12-23', '1970-01-01T00:00Z', '2024-02-29T12:00Z', '2026-12-24T12:00Z', '2026-12-24 12:00+01:00', '2026-12-24T12:00:00.5-0500']) await bp(time);
       expect(router.mock.calls.slice(0, 6).map(([, , body]) => body.measured_at))
-        .toEqual(['2026-12-24', '1970-01-01T00:00Z', '2024-02-29T12:00Z', '2026-12-24T12:00Z', '2026-12-24 12:00+01:00', '2026-12-24T12:00:00.5-0500']);
+        .toEqual(['2026-12-23', '1970-01-01T00:00Z', '2024-02-29T12:00Z', '2026-12-24T12:00Z', '2026-12-24 12:00+01:00', '2026-12-24T12:00:00.5-0500']);
     });
 
     it('an empty time clears the field, it is not refused', async () => {

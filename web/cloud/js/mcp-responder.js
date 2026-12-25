@@ -545,9 +545,17 @@ function resolveZoneless(value, nowMs, timeZone, keepDay) {
 const PAST_FIELDS = ['taken_at', 'measured_at'];
 const AHEAD_MARGIN_MS = 5 * 60 * 1000;
 
-function fieldsAhead(input, limitMs) {
-  const rows = [input, ...(Array.isArray(input.updates) ? input.updates : [])].filter(isPlainObject);
-  return PAST_FIELDS.filter((name) => rows.some((row) => new Date(row[name]).getTime() > limitMs));
+// Which of them are still ahead: { row, name }, row 0 is the input itself, 1 the
+// first of updates[]. A bare date counts as the person's day. A row that stores
+// no such time (a skipped dose, a snooze) is left out.
+function timesAhead(input, nowMs, timeZone) {
+  if (['skip', 'snooze', 'undo'].includes(input.action)) return [];
+  const today = resolveToken(0, true, nowMs, timeZone);
+  const isAhead = (time) => (/^\d{4}-\d{2}-\d{2}$/.test(time) ? time > today
+    : new Date(time).getTime() > nowMs + AHEAD_MARGIN_MS);
+  return [input, ...(Array.isArray(input.updates) ? input.updates : [])]
+    .flatMap((r, row) => (isPlainObject(r) && (!r.status || r.status === 'TAKEN')
+      ? PAST_FIELDS.filter((name) => isAhead(r[name])).map((name) => ({ row, name })) : []));
 }
 
 // normalizeRelativeDates returns a repaired copy of the merged input plus one
@@ -582,7 +590,10 @@ export function normalizeRelativeDates(op, input, nowMs, timeZone) {
     if (typeof raw !== 'string') continue;
     const value = raw.trim();
     const course = Boolean(COURSE_HINTS[name]);
-    const days = RELATIVE_DATE_DAYS[value.toLowerCase()];
+    // Today's date for a dose or reading means "today": as 00:00 UTC it would
+    // still be ahead in the morning east of UTC.
+    const isToday = PAST_FIELDS.includes(name) && value === resolveToken(0, true, nowMs, timeZone);
+    const days = isToday ? 0 : RELATIVE_DATE_DAYS[value.toLowerCase()];
     if (days !== undefined) {
       out[name] = resolveToken(days, course || isDateOnly(prop), nowMs, timeZone);
       notes.push(`resolved relative date ${name}="${raw}" to "${out[name]}" using the device clock`);
@@ -706,11 +717,10 @@ export function createDispatcher({ router, now = Date.now }) {
         }
         // Shortly after midnight a model that takes the UTC date for the person's
         // sends last evening's dose as "today 23:00".
-        const aheadOf = now() + AHEAD_MARGIN_MS;
-        const ahead = fieldsAhead(input, aheadOf);
+        const ahead = timesAhead(input, now(), timeZone);
         if (ahead.length) {
-          throw Object.assign(new MCPError(-32602, `write op "${op.id}" rejected, nothing was stored: ${ahead.join(', ')} is still ahead for the user. `
-            + 'If they mean the evening that has just passed, send "yesterday HH:MM"; if it happened just now, send "now".'), { aheadOf });
+          throw Object.assign(new MCPError(-32602, `write op "${op.id}" rejected, nothing was stored: ${[...new Set(ahead.map((a) => a.name))].join(', ')} is still ahead for the user. `
+            + 'If they mean the evening that has just passed, send "yesterday HH:MM"; if it happened just now, send "now".'), { ahead });
         }
         const missing = requiredMissing(op, input);
         if (missing.length) {

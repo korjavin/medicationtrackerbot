@@ -621,22 +621,23 @@ const canonicalArgs = (args) => JSON.stringify(args, (key, v) => {
 });
 
 // Call `o`'s arguments, but each time that call `c` was refused for (it was still
-// ahead) is only a clock time in the person's zone, without its day.
+// ahead) is only a clock time in the person's zone, without its day. "now" and no
+// time count as that same time: the refusal tells the model to send "now".
 function argsButDay(o, c) {
-  const refused = [c.input, ...(Array.isArray(c.input.updates) ? c.input.updates : [])];
-  const strip = (row, i) => {
+  const rows = ({ input }) => [input, ...(Array.isArray(input.updates) ? input.updates : [])];
+  const refused = rows(c);
+  const [input, ...updates] = rows(o).map((row, i) => {
     const out = { ...row };
-    for (const name of ['taken_at', 'measured_at']) {
-      const ms = Date.parse(out[name]);
-      if (Number.isNaN(ms) || !(Date.parse(refused[i]?.[name]) > c.aheadOf)) continue;
+    for (const { name } of c.ahead.filter((a) => a.row === i)) {
+      const isNow = !out[name] || String(out[name]).trim().toLowerCase() === 'now';
+      const ms = Date.parse(isNow ? refused[i][name] : out[name]);
+      if (Number.isNaN(ms)) continue;
       const { hour, minute } = localDateTimeParts(ms, c.timeZone);
       out[name] = `${hour}:${minute}:${ms % 60000}`;
     }
     return out;
-  };
-  const input = strip(o.input, 0);
-  if (Array.isArray(input.updates)) input.updates = input.updates.map((row, i) => strip(row, i + 1));
-  return canonicalArgs([o.pathParams, input]);
+  });
+  return canonicalArgs([o.pathParams, updates.length ? { ...input, updates } : input]);
 }
 
 // noteTGEvent files one agent event on the running message. Reads are ignored;
@@ -690,7 +691,7 @@ function noteTGEvent(event) {
     round, op, outcome, conflict, idle, doses, args: canonicalArgs([request.path_params, input]), inApp,
     takes: op === LOG_PAST || (takeOrSkip && input.action !== 'skip'), medId: String(input.medication_id), takenAt: input.taken_at,
     refused: !!error && error.code === PLANNED_MEDICINE,
-    aheadOf: error ? error.aheadOf : undefined, pathParams: request.path_params, input, timeZone: request.timeZone,
+    ahead: error ? error.ahead : undefined, pathParams: request.path_params, input, timeZone: request.timeZone,
   });
 }
 
@@ -800,7 +801,7 @@ function unsavedCalls(calls) {
   return calls.filter((c) => {
     if (inPlace(c)) return false;
     if (c.refused) return !takenInstead(calls, c);
-    if (c.aheadOf) return !savedOnAnotherDay(calls, c);
+    if (c.ahead) return !savedOnAnotherDay(calls, c);
     const same = calls.filter((o) => o.op === c.op && o.args === c.args);
     if (c.idle && same.some((o) => o.outcome === 'saved' && o.round < c.round)) return false;
     return same.filter((o) => o.outcome === 'saved' && o.round > c.round).length
