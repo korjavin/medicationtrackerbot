@@ -125,7 +125,8 @@ function bad(message, code) {
 }
 
 // createStockDomain over the injected ports:
-//   records — { list(type), put(type, record), putIfAbsent(type, record) }
+//   records — { list(type), put(type, record), putIfAbsent(type, record),
+//             putIfUnchanged(type, record, expected) }
 //   now()   — current time in ms epoch
 export function createStockDomain({ records, now }) {
   async function sources() {
@@ -175,10 +176,16 @@ export function createStockDomain({ records, now }) {
     return mirrorOne(med, await sources(), track);
   }
 
+  // A derived number inside the person's own record: written only over the
+  // version read, one above it, so a dosage or schedule edit from another device
+  // wins, whether it is here already or still to come (bd med-vd9k). A refused
+  // write is fine: the stock shown comes from the ledger.
+  // ponytail: "tracked" is only this number being set, so a first restock that
+  // meets such an edit leaves tracking off; med-4rma is the cure.
   async function mirrorOne(med, src, track) {
     const s = deriveStock(isTracked(med) ? med : { ...med, inventory_count: 0 }, src);
     if (med.inventory_count !== s.count) {
-      await records.put(MEDICATION_RECORD_TYPE, { ...med, clientTs: now(), inventory_count: s.count });
+      await records.putIfUnchanged(MEDICATION_RECORD_TYPE, { ...med, inventory_count: s.count }, med);
     }
     return s.count;
   }

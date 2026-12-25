@@ -81,6 +81,13 @@ function fakeRecords(seed = {}) {
             store[type].push({ ...record });
             return record;
         },
+        // Mirrors sync.js recordsPort.putIfUnchanged: only over the version read.
+        putIfUnchanged: async (type, record, expected) => {
+            const i = (store[type] || []).findIndex((r) => r.recordId === record.recordId);
+            if (i < 0 || store[type][i].clientTs !== expected.clientTs) return i < 0 ? null : { ...store[type][i] };
+            store[type][i] = { ...record, clientTs: (expected.clientTs || 0) + 1 };
+            return { ...store[type][i] };
+        },
         del: async (type, id) => {
             store[type] = (store[type] || []).filter((r) => r.recordId !== id);
         },
@@ -3536,6 +3543,32 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
         expect(await loser.count(type)).toBe(0);
         await expectUntouched(loser);
         expect(await loser.drain()).toEqual({ applied: 0, failed: 0 }); // acked: nothing left
+    });
+
+    // bd med-vd9k: the stock number is saved last. A reset that crosses it took
+    // the run's mark, so the mark is put back, as for every other write.
+    it('a reset while the stock is being saved: no "Done", and the message is not run a second time', async () => {
+        const box = mailbox(free('took another ibuprofen'));
+        const records = vault();
+        const p = await page(box, slowModel(1, ibuprofen(), done()), { records });
+        const save = records.putIfUnchanged;
+        records.putIfUnchanged = async (...args) => {
+            for (const r of await records.list('tgagentrun')) await records.del('tgagentrun', r.recordId);
+            p.wiped = true;
+            return save(...args);
+        };
+        const first = p.drain();
+        await wait(10);
+        expect(await first).toEqual(HELD);
+        expect(p.replies()).toEqual([]);
+
+        p.wiped = false;
+        await wait(TTL); // until then another tab may still run it
+        const next = p.drain();
+        await wait(10);
+        await next;
+        expect(p.replies()).toEqual([UNSURE_TEXT]);
+        expect(await p.count('intake')).toBe(1);
     });
 
     it('two tabs of one device: one row, one reply', async () => {
