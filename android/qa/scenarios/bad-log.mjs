@@ -104,6 +104,7 @@ export default async function badLog(ctx) {
     await phone.stop();
     await sleep(500);
     await as('rm -rf app_webview/Default/IndexedDB shared_prefs no_backup/wg-aside-* && tar xf files/qa.tar');
+    await phone.noLog(); // else the page brings the records back from it instead of the loss screen
     const all = Buffer.concat([base[file], valid(readFileSync(new URL(`${name}.bin`, CASES)), file)]);
     const local = join(ctx.out, 'case.bin');
     writeFileSync(local, all);

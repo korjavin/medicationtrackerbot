@@ -605,7 +605,7 @@ class MainActivity : Activity() {
             deferredUrl = url // loaded after the unlock
             return
         }
-        // bd med-r1j2.12: the local origin waits for an in-flight local.erase wipe (max 10 s), so a
+        // bd med-r1j2.12: the local origin waits for an in-flight local.erase wipe (the page's part max 10 s), so a
         // switch to local mode, or its import/restore, can't write data the wipe then deletes.
         if (LocalWipe.gate.busy && Uri.parse(url).host == LocalOrigin.HOST) {
             LocalWipe.gate.after { if (!isDestroyed && lastUrl == url) load(url) }
@@ -965,11 +965,15 @@ class MainActivity : Activity() {
     }
 
     private fun onBridge(data: String?, origin: Uri, isMainFrame: Boolean, reply: (String) -> Unit) {
-        val msg = runCatching { JSONObject(data ?: "") }.getOrNull() ?: return
-        val id = msg.opt("id")
+        // log.append can carry megabytes: only its id is read here, the rest is parsed on LocalLog's worker.
+        val appendId = LocalLog.appendId(data)
+        val msg = if (appendId != null) JSONObject().put("op", LocalLog.APPEND) else runCatching { JSONObject(data ?: "") }.getOrNull() ?: return
+        val id = appendId ?: msg.opt("id")
+        fun text(result: Any?, error: String?) =
+            JSONObject().put("id", id).apply { if (error != null) put("error", error) else put("result", result) }.toString()
         fun answer(result: Any?, error: String? = null) {
             if (id == null) return
-            reply(JSONObject().put("id", id).apply { if (error != null) put("error", error) else put("result", result) }.toString())
+            reply(text(result, error))
         }
         if (!LocalOrigin.bridgeCaller(isMainFrame, origin.scheme, origin.host, vaultHost)) {
             answer(null, "forbidden")
@@ -996,9 +1000,10 @@ class MainActivity : Activity() {
                 web.destroy()
             }
         }
-        // A page still running behind the lock gets no native capability.
-        if (concealed) return answer(null, "locked")
         val op = msg.optString("op")
+        // A page still running behind the lock gets no native capability. One exception (bd med-4kmt.14.1):
+        // what it saves there must reach the log too; that answer is {done} or an error, nothing stored.
+        if (concealed && !(op == LocalLog.APPEND && LocalOrigin.opAllowed(op, local))) return answer(null, "locked")
         if (!LocalOrigin.opAllowed(op, local)) return answer(null, "unsupported: $op")
         // {url} (bd med-ta2n.12.1, contract med-ta2n.7 §7): open that account's claim link from either
         // mode — validated by today's parse (fragment verbatim, &kit=1 kept), else "invalid url" and
@@ -1057,20 +1062,38 @@ class MainActivity : Activity() {
             }
             // The page erased its own storage (local-policy.js); the shell's share is the host mirror and reminders.
             "local.reset" -> {
-                // First (bd med-4kmt.5). A failed write still clears the rest, but never answers success.
-                val reset = LocalState.set(this, LocalState.NONE)
-                if (!LocalState.shown(this)) diag("shell restart message not cleared")
-                prefs.edit().remove(LocalOrigin.HOSTS_KEY).remove(LEAVE_HOST_KEY).apply()
-                move.clear()
-                leave.clear()
-                setInvite(null) // A4: no claim token left behind after Erase
-                Notifications.clear(this)
-                // Only after our server deleted the install record (bd med-egb3): key material goes (pass stays) before the answer.
-                if (LocalOrigin.dropsAttest(msg.optJSONObject("args")?.opt("dropAttest"))) attest.drop()
-                // Damaged databases set aside (bd med-4kmt.22) and a restored one this WebView can't open (bd med-78aw): deleted, unless Start new after a loss says to keep them.
-                val aside = msg.optJSONObject("args")?.opt("keep") == true || LogCut.eraseAside(this)
-                if (!aside) diag("shell set aside not deleted")
-                if (reset && aside) answer(true) else answer(null, "write failed")
+                // Start new on the loss screen keeps the log (bd med-4kmt.14.2). Never a page that wrongly believes so.
+                val keep = LocalLog.keepLog(msg.optJSONObject("args")) ?: return answer(null, "unsupported: keepLog")
+                // There "none" goes first: when it can't be stored nothing has changed, and a stop before the log is set
+                // aside leaves an active log over a store without one, which the page finds and reports as a loss again.
+                val was = LocalState.get(this)
+                if (keep && !LocalState.set(this, LocalState.NONE)) return answer(null, "write failed")
+                // An erase: the log before anything else (bd med-4kmt.14.1, S9): left over an emptied store it would
+                // count as a loss and bring the erased records back. Not deleted: nothing is reset.
+                LocalLog.erase(this, LocalOrigin.HOST, keep) { gone ->
+                    if (!gone) {
+                        diag("shell local reset log erase failed")
+                        if (keep) LocalState.set(this, was) // when that fails "none" stays, as after the stop above
+                        runCatching { answer(null, "erase failed") }
+                        return@erase
+                    }
+                    // Before the rest (bd med-4kmt.5). A failed write still clears it, but never answers success.
+                    val reset = LocalState.set(this, LocalState.NONE)
+                    if (!LocalState.shown(this)) diag("shell restart message not cleared")
+                    // Damaged databases set aside (bd med-4kmt.22) and a restored one this WebView can't open (bd med-78aw): deleted, unless Start new after a loss says to keep them.
+                    val aside = msg.optJSONObject("args")?.opt("keep") == true || LogCut.eraseAside(this)
+                    if (!aside) diag("shell set aside not deleted")
+                    // An account opened meanwhile (enterAccount) has cleared its share; what is there now is the account's.
+                    if (!local) return@erase
+                    prefs.edit().remove(LocalOrigin.HOSTS_KEY).remove(LEAVE_HOST_KEY).apply()
+                    move.clear()
+                    leave.clear()
+                    setInvite(null) // A4: no claim token left behind after Erase
+                    Notifications.clear(this)
+                    // Only after our server deleted the install record (bd med-egb3): key material goes (pass stays) before the answer.
+                    if (LocalOrigin.dropsAttest(msg.optJSONObject("args")?.opt("dropAttest"))) attest.drop()
+                    runCatching { if (reset && aside) answer(true) else answer(null, "write failed") }
+                }
             }
             // none | has-data | lost for the local origin (bd med-4kmt.5): the page decides, the shell stores.
             "local.state" -> LocalState.handle(this, msg.optJSONObject("args"), ::diag) { r, e -> answer(r, e) }
@@ -1184,6 +1207,20 @@ class MainActivity : Activity() {
                 health.handle(op, msg.optJSONObject("args")) { r, e -> answer(r, e) }
             "attest.status", "attest.enroll", "attest.setPass", "attest.assert" ->
                 attest.handle(op, msg.optJSONObject("args")) { r, e -> answer(r, e) }
+            // The app's own log of the records (bd med-4kmt.14.1): the address is the calling page's host.
+            "log.info", "log.begin", LocalLog.APPEND, "log.complete", "log.read", "log.erase" ->
+                LocalLog.handle(
+                    this, origin.host!!.lowercase(), op,
+                    { (if (appendId != null) JSONObject(data!!) else msg).optJSONObject("args") },
+                    { runOnUiThread { diag(it) } },
+                ) { r, e ->
+                    // Here, not on the main thread: a whole log is megabytes, and may not fit the heap.
+                    val out = runCatching { text(r, e) }.getOrElse { text(null, "read failed") }
+                    runOnUiThread {
+                        if (id == null || !LocalOrigin.opAllowed(op, local)) return@runOnUiThread
+                        runCatching { if (concealed && op in LocalLog.SHOWS) answer(null, "locked") else reply(out) }
+                    }
+                }
             // The Today widget's list (bd med-3p2h.2, TodayWidget.kt). A refusal carries nothing of the list.
             "widget.set" -> when (val stored = vaultHost?.let { TodayWidget.set(this, it, msg.optJSONObject("args")) }) {
                 null -> answer(null, "refused")

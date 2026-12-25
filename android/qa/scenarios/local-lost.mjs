@@ -3,6 +3,8 @@
 // 35 (WebView 124):
 // 1. Controls: a new install, one with only settings changed, one whose every entry was deleted by hand,
 //    and a start over records (also filmed) never show the screen.
+//    Then the database deleted with the app's own log still there: every record comes back by itself.
+//    From here on the log is deleted too, else there is no loss screen.
 // 2. A reminder set, am force-stop (alarm asserted gone), the database directory deleted, opened: the
 //    screen, the alarm is back and rings at its time, the stored rows unchanged, nothing written.
 // 3. How long the empty app is visible before the screen, over STARTS starts (results.localLost.emptyMs).
@@ -141,6 +143,25 @@ export default async function localLost(ctx) {
       await film('qa-normal-start');
       await phone.stop();
       page = await phone.openTo('app', 'after the filmed start');
+    });
+
+    await ctx.step('database deleted, the app\'s own log still there: every record comes back without a tap', async () => {
+      await phone.stop();
+      await phone.lose({ keepLog: true });
+      page = await phone.open(false);
+      // The screen may be over before Playwright is there. The database was deleted: what is compared below came from the log.
+      const first = (r.rebuildSeen = await phone.outcome(page));
+      expect(['Bringing your records back', 'app'].includes(first), `after the loss: "${first}"`);
+      await page.waitForFunction(() => !document.querySelector('.wg-held') && window.MedTrackerCloudReady, null, { timeout: 60_000 }); // it reloads itself
+      for (const where of ['after the rebuild', 'the start after the rebuild']) {
+        expect((await phone.outcome(page)) === 'app', `${where}: no app`);
+        const d = await phone.expectAllBack(page, file.vault, where);
+        r.rebuilt = { records: d.records, missing: d.missing.length, extra: d.extra };
+        await phone.waitDisk('has-data');
+        await phone.stop();
+        page = await phone.open(false);
+      }
+      expect((await phone.outcome(page)) === 'app', 'the second start after the rebuild: no app');
     });
 
     await ctx.step('reminder set, force-stopped, database deleted, opened: the loss screen; it rings, the rows are unchanged', async () => {
