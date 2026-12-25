@@ -1590,7 +1590,8 @@ Cloud mode runs the ElevenLabs conversational agent **browser-direct**, provisio
 - **A tool answer over 14 KB is shortened by rows** (`capResult` in `web/static/js/features/elevenlabs-call.js`, bd med-m3j5): in every
   list the rows furthest from now go first, at whichever end they are, by the rows' own time or day (also one level down, or
   in the first row of an inner list, as in `food.log.list`). For a list of the past that is the oldest rows; the dose list reaches 7 days ahead
-  and loses the far days, not today's doses. A list that isn't in time order keeps its start, and so does a list
+  and loses the far days, not today's doses; if some of today's had to go too, the note says that the list is not complete and that
+  Meds, Timeline shows them all. A list that isn't in time order keeps its start, and so does a list
   of named things with the day they were added (trackers, food products, medicines). A 30-day list that holds its 7-day list again
   and has several rows a day gives way first, then the longest list, and the rows of the two days nearest to now last. If one row
   of each list is still too much, the list with the longest one is emptied. Then the lists grow again until the room is used; one whose

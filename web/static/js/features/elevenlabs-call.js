@@ -205,6 +205,9 @@
             + 'or that nothing is planned after its latest_kept, and at that very time there may be more rows. If a list has only one of the two, no row of another time is missing at its other end. For the rest ask for a '
             + 'shorter time (from/to, days, limit) where the operation takes one';
         const NO_TIME_HINT = '. A list here with neither oldest_kept nor latest_kept has more rows too, but not necessarily older ones';
+        // The Today page shows only the missed doses and the next one; Meds → Timeline has them all.
+        const TODAY_HINT = 'Some of today\'s doses are not in this list: never say that it is all or that everything is taken. Say that the list is not complete '
+            + 'and that the app shows all of today\'s doses under Meds, Timeline. ';
         // The rows' own time or day: the first field by which the whole list is in order; the row's own fields before those one
         // level down or in the first row of an inner list (a day's food). `near` has the rows' places, the one nearest to now first; the nearest n are
         // always one piece of the list, which begins at `from[n]`.
@@ -264,11 +267,13 @@
             const build = (keeps) => {
                 const cut = new Map();
                 const marks = [];
+                let lostToday = false; // a dose of the person's own day
                 lists.forEach(({ path, rows, time }, i) => {
                     const keep = keeps[i];
                     if (keep === rows.length) return;
                     const from = time && keep ? time.from[keep] : 0;
                     cut.set(rows, rows.slice(from, from + keep));
+                    lostToday ||= rows.some((r, n) => (n < from || n >= from + keep) && r && r.occId && r.localDate === countedAt.slice(0, 10));
                     const mark = { list: path[path.length - 1], omitted: rows.length - keep };
                     if (time && keep) {
                         // Only if a row of another time is gone at that end: rows of the same time are neither older nor later.
@@ -282,8 +287,8 @@
                 });
                 const timed = marks.filter((m) => m.oldest_kept || m.latest_kept);
                 const marker = { truncated: true, omitted: marks.reduce((sum, m) => sum + m.omitted, 0), lists: marks,
-                    hint: !timed.length ? HINT : (timed.some((m) => m.latest_kept) ? LATEST_HINT : OLDEST_HINT)
-                        + (timed.length < marks.length ? NO_TIME_HINT : '') };
+                    hint: (lostToday ? TODAY_HINT : '') + (!timed.length ? HINT : (timed.some((m) => m.latest_kept) ? LATEST_HINT : OLDEST_HINT)
+                        + (timed.length < marks.length ? NO_TIME_HINT : '')) };
                 const copy = (v, depth) => {
                     if (cut.has(v)) return cut.get(v);
                     if (!v || typeof v !== 'object' || Array.isArray(v) || depth === 3) return v;

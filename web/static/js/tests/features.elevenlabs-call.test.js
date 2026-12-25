@@ -1468,7 +1468,7 @@ describe('features/elevenlabs-call.js — cloud dynamic MCP client-tools', () =>
         const ask = () => dispatcher.handle('mcp_call', { operation_id, params });
         return { full: await ask(), said: await voiceAnswer(ask) };
     };
-    const medicines = (n) => Array.from({ length: n }, (_, i) => ['medication', { recordId: String(i + 1), name: `Medicine ${i + 1}`, dosage: '100 mg', schedule: '{"type":"daily","times":["08:00","20:00"]}', archived: false, start_date: '2026-12-01T00:00:00Z', created_at: '2026-12-01T00:00:00Z' }]);
+    const medicines = (n, times = ['08:00', '20:00']) => Array.from({ length: n }, (_, i) => ['medication', { recordId: String(i + 1), name: `Medicine ${i + 1}`, dosage: '100 mg', schedule: JSON.stringify({ type: 'daily', times }), archived: false, start_date: '2026-12-01T00:00:00Z', created_at: '2026-12-01T00:00:00Z' }]);
     // The ten days before today, all taken.
     const taken = (n) => medicines(n).flatMap(([, m]) => Array.from({ length: 20 }, (_, i) => {
         const at = Date.parse('2026-12-24T19:00:00Z') - i * 12 * 36e5;
@@ -1493,6 +1493,20 @@ describe('features/elevenlabs-call.js — cloud dynamic MCP client-tools', () =>
         expect(said.lists).toEqual([{ list: 'result', omitted: all.length - kept.length,
             ...(older ? { oldest_kept: kept[0].plannedAt } : {}), ...(later ? { latest_kept: kept.at(-1).plannedAt } : {}) }]);
         expect(said.hint).toMatch(later ? /or that nothing is planned after its latest_kept.*only one of the two, no row of another time is missing at its other end/ : /never say there were none before oldest_kept/);
+    });
+
+    const four = ['08:00', '12:00', '16:00', '20:00'];
+    it.each([[15, four, '12:00', 60], [20, four, '12:00', 0], [15, four, '23:30', 0], [12, undefined, '12:00', 24], [12, undefined, '23:30', 24]])('%i medicines at %s, asked at %s: only an answer that lost doses of today says so', async (n, times, time, whole) => {
+        const { full, said } = await vaultAnswer(`2026-12-25T${time}:00+01:00`, medicines(n, times), 'medications.doses.list');
+        const today = (list) => list.filter((d) => d.localDate === '2026-12-25').length;
+        expect(said.truncated).toBe(true);
+        if (whole) {
+            expect(today(said.result)).toBe(whole);
+            expect(said.hint).not.toMatch(/today/);
+        } else {
+            expect(today(said.result)).toBeLessThan(today(full.result));
+            expect(said.hint).toMatch(/^Some of today's doses are not in this list: never say .*everything is taken.*not complete.*under Meds, Timeline\. /);
+        }
     });
 
     it('a list that starts with the newest row and reaches ahead is cut at both ends', async () => {

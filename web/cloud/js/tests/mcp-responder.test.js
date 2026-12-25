@@ -1365,6 +1365,15 @@ describe('mcp_help wire contract (generated catalog)', () => {
     }
   });
 
+  // Asked for the last blood oxygen reading, an assistant found only the analysis, which
+  // has averages without times, and said it couldn't see when the reading was (med-pl36).
+  it.each(['blood oxygen', 'blood oxygen reading', 'SpO2 reading', 'last heart rate', 'pulse'])('finds the readings with their times for "%s"', async (query) => {
+    const { compact_operations: found } = await makeDispatcher().handle('mcp_help', { query });
+    expect(found.map((op) => op.id)).toContain('health.overview');
+    const analysis = found.find((op) => op.id === 'health.analyze_cardiovascular');
+    if (analysis) expect(analysis.description).toMatch(/averages only here, without times.*health\.overview/);
+  });
+
   // Parity with registry.Search's tokenized fallback: a natural multi-word
   // query that matches no whole-phrase must still land on the workout ops
   // rather than dead-ending at count: 0.
