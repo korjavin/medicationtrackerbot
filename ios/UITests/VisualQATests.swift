@@ -46,8 +46,16 @@ final class VisualQATests: XCTestCase {
 
     func testScenes() throws {
         continueAfterFailure = true
-        try executeScenes(requested: ProcessInfo.processInfo.environment["WG_QA_SCENES"]) { run($0) }
+        try executeScenes(requested: ProcessInfo.processInfo.environment["WG_QA_SCENES"]) { scene in
+            // PROBE med-3kp4, never merged: many launches of the scenes in question.
+            for i in 1...(scene.name.hasPrefix("today-take-not-logged") ? 34 : 1) {
+                round = i == 1 ? "" : "-r\(i)"
+                run(scene)
+            }
+            round = ""
+        }
     }
+    private var round = ""
 
     struct SceneFilterError: Error, CustomStringConvertible {
         let entries: [String]
@@ -234,13 +242,13 @@ final class VisualQATests: XCTestCase {
             failure = "the status-bar band is white (shell sampled the wrong page colour)"
         }
         let shot = XCTAttachment(screenshot: screenshot)
-        shot.name = "\(scene.name).png"
+        shot.name = "\(scene.name)\(round).png"
         shot.lifetime = .keepAlways
         add(shot)
         if !scene.nativeOnly {
             if let json = readyReport(app) {
                 let report = XCTAttachment(data: Data(json.utf8), uniformTypeIdentifier: "public.json")
-                report.name = "\(scene.name).json"
+                report.name = "\(scene.name)\(round).json"
                 report.lifetime = .keepAlways
                 add(report)
                 // The driver re-checks the scene's ready selectors on every

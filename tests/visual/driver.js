@@ -48,6 +48,44 @@
     const bridge = window.webkit?.messageHandlers?.wgNative;
     const leftInvite = bridge && !new URLSearchParams(window.location.search).has('invite')
         ? bridge.postMessage({ op: 'invite.pending', args: {} }).catch(() => null) : null;
+    // PROBE med-3kp4, never merged: what happened around the not-logged dialog.
+    const trace = [];
+    const mark = (e) => { if (trace.length < 80) trace.push(`${Math.round(window.performance.now())} ${e}`); };
+    const spy = () => {
+        const ln = window.LocalNotifications;
+        if (ln && typeof ln.actions === 'function' && !ln.actions.wgQA) {
+            const real = ln.actions;
+            ln.actions = async (...a) => {
+                mark('app actions() asked');
+                try { const r = await real(...a); mark(`app actions() answered ${JSON.stringify(r)}`); return r; } catch (e) { mark(`app actions() failed ${e}`); throw e; }
+            };
+            ln.actions.wgQA = true;
+            mark('spy on app actions()');
+        }
+        if (typeof window.safeConfirm === 'function' && !window.safeConfirm.wgQA) {
+            const real = window.safeConfirm;
+            window.safeConfirm = (msg, cb, opts) => {
+                mark(`safeConfirm "${opts && opts.title}"`);
+                return real(msg, cb && ((ok) => { mark(`dialog answered ${ok}`); return cb(ok); }), opts);
+            };
+            window.safeConfirm.wgQA = true;
+        }
+    };
+    document.addEventListener('DOMContentLoaded', () => {
+        spy();
+        new window.MutationObserver((records) => {
+            for (const r of records) {
+                for (const n of r.addedNodes) if (n.matches && n.matches('.mt-confirm-modal')) mark('dialog added');
+                for (const n of r.removedNodes) if (n.matches && n.matches('.mt-confirm-modal')) mark('dialog removed');
+            }
+        }).observe(document.body, { childList: true, subtree: true });
+    });
+    document.addEventListener('visibilitychange', () => mark(`page ${document.visibilityState}`));
+    document.addEventListener('wg:local-reminders-scheduled', () => mark('app scheduled'));
+    for (const k of ['warn', 'error']) {
+        const real = console[k];
+        console[k] = (...a) => { mark(`${k}: ${a.map(String).join(' ').slice(0, 120)}`); real.apply(console, a); };
+    }
     qa.done = run(scene).catch((e) => publish({ scene, ok: false, error: String((e && e.message) || e) }));
 
     // Time-dependent text ("Now 05:28", "in 3h 25m", past/future readings)
@@ -116,10 +154,15 @@
         // A view's own load can still undo a step after the ready check passed
         // (run 39214150540: workouts-stats shot Plans with ok:true), so check
         // again once the store is quiet and redo the steps once.
+        spy();
         for (let attempt = 0; ; attempt++) {
-            for (const step of def.steps || []) await runStep(step);
+            mark(`try ${attempt + 1}, page ${document.visibilityState}`);
+            for (const step of def.steps || []) { mark(`step ${JSON.stringify(step)}`); await runStep(step); }
+            mark('steps done');
             for (const sel of def.ready || []) await until(() => firstVisible(sel), STEP_MS, `ready ${sel}`);
+            mark('ready');
             await settle();
+            mark(`settled, lost ${JSON.stringify(lostReady(def))}, tab ${window.AppStore.get('currentTab')}`);
             if (!lostReady(def).length || attempt >= 1) break;
         }
         // A sheet's enter animation (opacity 0 → 1) still running when the
@@ -475,13 +518,15 @@
     async function drainPresses(presses) {
         let queue = presses;
         const stub = {
-            actions: async () => queue,
-            ackActions: async (ids) => { queue = queue.filter((a) => !ids.includes(a.id)); },
+            actions: async () => { mark(`STUB read: ${queue.map((a) => a.id)}`); return queue; },
+            ackActions: async (ids) => { mark(`STUB acked: ${ids}`); queue = queue.filter((a) => !ids.includes(a.id)); },
         };
         const [{ drainNotificationActions }, sync] = await Promise.all([import('/js/notification-actions.js'), import('/js/sync.js')]);
         const local = document.documentElement.classList.contains('wg-local-vault');
         const ctx = window.MedTrackerCloud && window.MedTrackerCloud.ctx;
+        mark(`drain called: ${presses.map((a) => a.id)}, page ${document.visibilityState}, first run ${window.WGFirstRun?.isActive?.()}`);
         await drainNotificationActions(ctx, { local: stub, relay: false, records: local ? sync.localRecordsPort() : sync.recordsPort(ctx) });
+        mark('drain returned');
     }
 
     async function runStep(step) {
@@ -2482,6 +2527,7 @@
     }
 
     function publish(r) {
+        r = { ...r, trace };
         let node = document.getElementById('wg-qa-ready');
         if (!node) {
             node = document.createElement('div');
