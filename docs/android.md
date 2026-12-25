@@ -2769,7 +2769,7 @@ WORKOUTS AND FOOD
 - AI needs the limited free trial or your own key. Without an account, food search and barcode lookup do too.
 
 PRIVATE BY DESIGN
-- No ads, and no advertising or analytics code.
+- No ads, no tracking and no analytics services.
 - With an account, records are encrypted on your device before they sync. Our server stores the encrypted copy and cannot read it. It can see which kinds of record you keep and when they sync.
 - An account opens with a passkey, not a password. If you lose all your devices and your Emergency Kit, nobody can recover the account.
 - Some features send data off your phone in a form others can read, such as AI, voice calls, Telegram, food search and medication name checks. The privacy policy lists each one.
