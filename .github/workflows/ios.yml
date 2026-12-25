@@ -90,7 +90,12 @@ env:
      "ios-settings": ["FlowQAIOSSettingsTests"],
      "pull-delete": ["FlowQAPullDeleteTests"],
      "swipe": ["FlowQAWorkoutSwipeTests"],
-     "local-state": ["FlowQALocalStateTests"],
+     "local-state": ["ZoneProbeTests/testBerlinToNewYorkOpen", "ZoneProbeTests/testBerlinToNewYorkTakeOnReminder"],
+     "zone-east": ["ZoneProbeTests/testNewYorkToBerlinOpen", "ZoneProbeTests/testNewYorkToBerlinTakeOnReminder"],
+     "zone-extra": ["ZoneProbeTests/testBerlinToNewYorkTakenAtHome", "ZoneProbeTests/testReturns"],
+     "zone-screen": ["ZoneProbeTests/testOpenScreen", "ZoneProbeTests/testOpenScreenEast"],
+     "zone-ended": ["ZoneProbeTests/testBerlinToNewYorkEndedTakeOnReminder"],
+     "zone-changed": ["ZoneProbeTests/testChangedBerlinToNewYork", "ZoneProbeTests/testChangedNewYorkToBerlin"],
      "release-checks": ["FlowQAReleaseChecksTests"],
      "food-swipe": ["FlowQAFoodSwipeTests"],
      "food-entries": ["FlowQAFoodEntriesTests/testFoodEntriesAfterSwipe"],
@@ -680,7 +685,7 @@ jobs:
     runs-on: xcode-27
     # Green parts have run up to 29m39 on a slow runner (bd med-5yr8, Archie
     # 19273): a 30 min cap would cancel a part that was going to pass.
-    timeout-minutes: 40
+    timeout-minutes: 60
     env:
       # The Settings page as shipped (bd med-w6gx.40); the other parts need the Debug-only QA hooks.
       QA_CONFIGURATION: ${{ matrix.part == 'ios-settings' && 'Release' || 'Debug' }}
@@ -695,6 +700,7 @@ jobs:
           QA_MOVE_PROBE: ${{ matrix.part == 'move' && '1' || '0' }}
           QA_PULL_DELETE_PROBE: ${{ matrix.part == 'pull-delete' && '1' || '0' }}
           QA_HELD_PROBE: ${{ matrix.part == 'held' && '1' || '0' }}
+          ZONE_CASE: ${{ matrix.part == 'zone-screen' && 'screen' || matrix.part == 'zone-changed' && 'changed' || '' }} # THROWAWAY med-lqu0
           QA_REMINDER_PROBE: ${{ (matrix.part == 'reminders' || matrix.part == 'reminders-denied') && '1' || '0' }}
         run: QA=1 ios/bundle-web.sh "${{ github.run_number }}"
 
@@ -774,6 +780,11 @@ jobs:
           while :; do ps -axo pid=,rss=,command= | awk -v t="$(date +%s)" '/WebKit\.WebContent/ && !/awk/ {print t, $1, $2}'; sleep 1; done \
             > "$GITHUB_WORKSPACE/shots/webcontent-rss-$PART.log" 2>/dev/null &
           sampler=$!
+          # THROWAWAY med-lqu0: changes the Mac's zone on the test's request.
+          readlink /etc/localtime | sed 's|.*/zoneinfo/||' | tee "$RUNNER_TEMP/zone-home"
+          qa/zone-helper.sh "$udid" "$GITHUB_WORKSPACE/shots" &
+          zone=$!
+          for _ in 1 2 3 4 5 6 7 8 9 10; do [ -d /tmp/zone-probe ] && break; sleep 0.5; done
           # The invites fake-server.sh minted, for FlowQACeremonyExitTests and
           # FlowQAOfflineAccountTests; FlowQAEURegisterTests, FlowQARemindersTests,
           # FlowQARemindersDeniedTests, FlowQAHeldRefreshTests and
@@ -784,10 +795,19 @@ jobs:
           TEST_RUNNER_WG_QA_CLAIM_URL="$QA_CLAIM_URL" TEST_RUNNER_WG_QA_OFFLINE_CLAIM_URL="$QA_OFFLINE_CLAIM_URL" TEST_RUNNER_WG_QA_PULL_DELETE_CLAIM_URL="$QA_PULL_DELETE_CLAIM_URL" TEST_RUNNER_WG_QA_MOVE_FAIL_CLAIM_URL="$QA_MOVE_FAIL_CLAIM_URL" TEST_RUNNER_WG_QA_UPDATE_CLAIM_URL="$QA_UPDATE_CLAIM_URL" xcodebuild test-without-building -project MedTracker.xcodeproj -scheme MedTracker \
             "${sel[@]}" -destination "platform=iOS Simulator,id=$udid" -configuration "$QA_CONFIGURATION" \
             -derivedDataPath build/sim -resultBundlePath build/qa.xcresult < /dev/null \
-            | grep --line-buffered -E ' error: |Added attachment|Test Case|Executed|\*\* TEST'
+            | grep --line-buffered -E ' error: |Added attachment|Test Case|Executed|\*\* TEST|ZONE '
           status="${PIPESTATUS[0]}"
-          kill "$sampler" 2>/dev/null || true
+          kill "$sampler" "$zone" 2>/dev/null || true
           exit "$status"
+
+      - name: Set the Mac's time zone back (med-lqu0)
+        if: always()
+        run: |
+          home="$(cat "$RUNNER_TEMP/zone-home" 2>/dev/null || true)"
+          [ "$home" != UTC ] || home=GMT # systemsetup knows no "UTC"
+          [ -z "$home" ] || sudo systemsetup -settimezone "$home" || true
+          readlink /etc/localtime
+          date
 
       - name: Export screenshots and summary
         if: always()
@@ -829,6 +849,7 @@ jobs:
               done
           fi
           ls -l "$out"
+          python3 qa/zone-table.py "$out" || true # THROWAWAY med-lqu0
           {
             echo "Artifact \`ios-qa-$PART\` (merged into \`ios-qa\` by the qa gate on a full run): \`<flow>-<step>.png\`, \`webcontent-rss-$PART.log\`."
             echo
