@@ -108,7 +108,7 @@ describe.each(['voice', 'MCP'])('an assistant logs a dose of a planned medicine 
         expect(result).toBeUndefined();
         expect(error).toMatchObject({ code: -32602, data: { domain_code: 'planned_medicine' } });
         expect(error.message).toMatch(/^Nothing was saved by this call/);
-        expect(error.message).toContain('find it with medications.doses.list and call medications.doses.act with action "take", its occId in occ_ids and the same taken_at');
+        expect(error.message).toContain('find it with medications.doses.list, with from/to around that time, and call medications.doses.act with action "take", its occId in occ_ids and the same taken_at');
         expect(error.message).toContain('medications.log_past again with "extra": true');
     }
 

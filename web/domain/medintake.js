@@ -1093,7 +1093,7 @@ export function createIntakeDomain({ records, now, timeZone, via = 'app', onBoun
     if (op !== 'medications.log_past' || String(input.extra) === 'true') return;
     if (!isScheduledMed((await loadMeds()).find((m) => sameMed(m.recordId, input.medication_id)))) return;
     throw Object.assign(new Error('Nothing was saved by this call: this medicine has planned doses. Do not tell the user that it was. '
-      + 'For a planned dose, find it with medications.doses.list and call medications.doses.act with action "take", its occId in occ_ids and the same taken_at, also when it is listed as taken. '
+      + 'For a planned dose, find it with medications.doses.list, with from/to around that time, and call medications.doses.act with action "take", its occId in occ_ids and the same taken_at, also when it is listed as taken. '
       + 'Only if the user clearly says it was an extra dose, or no planned dose fits, call medications.log_past again with "extra": true. '
       + 'Do not repeat this call unchanged.'), { code: PLANNED_MEDICINE });
   }
