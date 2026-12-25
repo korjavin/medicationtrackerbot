@@ -6241,7 +6241,7 @@ describe('Try again on a stopped sync', () => {
 
   it.each([413, 400])('refused again (%i): one request, every entry kept, still stopped', async (status) => {
     const { server, ctx, a } = await stopped(status);
-    expect(await a.sync.retryStoppedSync(ctx)).toMatchObject({ wedged: true, pendingCount: 3, offline: false, writeError: { status } });
+    expect(await a.sync.retryStoppedSync(ctx)).toMatchObject({ wedged: true, refused: true, pendingCount: 3, offline: false, writeError: { status } });
     await a.sync.requestFreshDrain(ctx);
     expect(posts(server)).toBe(1);
     expect(await a.ids(/^bp-/)).toEqual(['bp-1', 'bp-2', 'bp-3']);
@@ -6297,6 +6297,47 @@ describe('Try again on a stopped sync', () => {
     await b.sync.pullOnOpen(ctx);
     expect(await b.ids(/^(bp|w)-/)).toHaveLength(523);
   }, 30000);
+
+  it.each([
+    ['the connection breaks', () => { throw new TypeError('offline'); }],
+    ['the server answers 503', () => new Response('', { status: 503 })],
+  ])('a first part lands, then %s: still stopped for the same reason, no other drain sends the rest', async (_what, broken) => {
+    const { server, ctx, a } = await stopped();
+    for (let i = 0; i < 520; i += 1) await queue(a, ctx, 'weight', { recordId: `w-${i}`, clientTs: 5000 + i, deleted: false, weight: 70 });
+    server.appendStatus = null;
+    let n = 0;
+    vi.stubGlobal('fetch', async (url, init) => {
+      if (init?.method !== 'POST') return server.fetch(url, init);
+      n += 1;
+      return n > 1 ? broken() : server.fetch(url, init);
+    });
+    const trying = a.sync.retryStoppedSync(ctx);
+    const drained = a.sync.requestFreshDrain(ctx);
+    expect(await trying).toMatchObject({ wedged: true, refused: false, offline: true, pendingCount: 23, writeError: { status: 413 } });
+    await drained;
+    vi.stubGlobal('fetch', server.fetch);
+    server.requests.length = 0;
+    await a.sync.pullOnOpen(ctx);
+    expect(server.requests.filter((r) => r.startsWith('POST'))).toEqual([]); // nor a saved state with the unsent rest
+    expect(await a.sync.retryStoppedSync(ctx)).toMatchObject({ wedged: false, writeError: null, pendingCount: 0 });
+    const b = await device(server, ctx);
+    await b.sync.pullOnOpen(ctx);
+    expect(await b.ids(/^(bp|w)-/)).toHaveLength(523);
+  }, 30000);
+
+  it('another device keeps writing in between: still stopped, but not said to be refused', async () => {
+    const { server, ctx, a } = await stopped();
+    server.appendStatus = null;
+    let seq = 0;
+    server.beforeAppend = async (post) => {
+      if (post.peer) return;
+      seq += 1;
+      await server.fetch('/api/sync/ops', { method: 'POST', body: JSON.stringify({ peer: true, ops: [{ record_type_tag: `bp:p-${seq}`, nonce: '', ct: '' }] }) });
+    };
+    expect(await a.sync.retryStoppedSync(ctx)).toMatchObject({ wedged: true, refused: false, offline: false, pendingCount: 3 });
+    server.beforeAppend = null;
+    expect(await a.sync.retryStoppedSync(ctx)).toMatchObject({ wedged: false, pendingCount: 0 });
+  });
 
   it('offline while trying: nothing changes, the next try works', async () => {
     const { server, ctx, a } = await stopped();

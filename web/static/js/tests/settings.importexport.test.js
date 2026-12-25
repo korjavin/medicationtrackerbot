@@ -815,6 +815,8 @@ describe('Settings → Import/Export section', () => {
         it('the reset dialog then offers a backup first and says what goes', async () => {
             await stopped('full');
             env.window.safeConfirm = vi.fn(async () => false);
+            // Also while an expired sign-in or a needed update hides the note.
+            env.window.CloudVault.syncStopped = async (o) => (o?.behindStrip ? 'full' : null);
             await env.window.SettingsImportExport.resetSync();
             const [text, , opts] = env.window.safeConfirm.mock.calls[0];
             expect(`${opts.link.label} ${text}`).toBe('Save a backup first to keep what’s only on this device.');

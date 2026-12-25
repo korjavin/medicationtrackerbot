@@ -803,10 +803,14 @@ describe('cloud-boot warm-unlock redirect gate (med-eas.16)', () => {
         status = now;
         expect(await window.CloudVault.syncStopped()).toBe(cause);
       }
+      status = { ...full, authExpired: true, updateRequired: true };
+      expect(await window.CloudVault.syncStopped({ behindStrip: true })).toBe('full');
+      status = ok;
+      expect(await window.CloudVault.syncStopped({ behindStrip: true })).toBeNull();
       await new Promise((r) => setTimeout(r, 0));
       recompute.mockClear();
       for (const [now, answer] of [
-        [full, 'full'], [{ ...full, writeError: { status: 400 } }, 'refused'],
+        [{ ...full, refused: true }, 'full'], [{ ...full, refused: true, writeError: { status: 400 } }, 'refused'], [full, null],
         [{ ...full, offline: true }, 'offline'], [{ ...full, storeFailed: 'QuotaExceededError' }, 'device-full'],
         [{ ...full, authExpired: true }, null],
       ]) {

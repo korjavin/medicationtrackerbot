@@ -592,8 +592,8 @@
     let syncRetrying = false;
     let syncRetryFailed = null; // what the last Try again ran into; goes with the note
 
-    async function syncStoppedCause() {
-        try { return (await window.CloudVault?.syncStopped?.()) || null; } catch (_) { return null; }
+    async function syncStoppedCause(opts) {
+        try { return (await window.CloudVault?.syncStopped?.(opts)) || null; } catch (_) { return null; }
     }
 
     function syncRetryError() {
@@ -660,7 +660,7 @@
         // vault. Release on the not-confirmed path; the confirmed path hands off to
         // setImportBusy(true) which keeps it set.
         importInFlight = true;
-        const stopped = await syncStoppedCause(); // SP5: a reset is not the way out of that
+        const stopped = await syncStoppedCause({ behindStrip: true }); // SP5: a reset is not the way out of that
         const confirmed = await safeConfirm(
             stopped ? 'to keep what’s only on this device.' : 'This device is rebuilt from the server.',
             null,

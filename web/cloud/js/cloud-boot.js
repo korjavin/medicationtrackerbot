@@ -520,8 +520,8 @@ window.MedTrackerCloudReady = (async function boot() {
     // vault never carries — nk, voice provisioning) and forces one snapshot upload
     // so other devices re-bootstrap. Lazy dynamic imports keep this off the
     // boot critical path.
-    const stoppedBy = (st) => {
-        if (!st.wedged || st.authExpired || st.updateRequired) return null;
+    const stoppedBy = (st, { behindStrip = false } = {}) => {
+        if (!st.wedged || (!behindStrip && (st.authExpired || st.updateRequired))) return null;
         return st.writeError?.status === 413 ? 'full' : 'refused';
     };
     window.CloudVault = {
@@ -734,13 +734,14 @@ window.MedTrackerCloudReady = (async function boot() {
         // Why this device has stopped sending (bd med-ggsf), or null: 'full' =
         // the account is full, 'refused' = the server refused the entries. Only
         // the durable pause counts, not offline or one refusal; an expired
-        // sign-in and a needed update have their own strip.
-        async syncStopped() {
+        // sign-in and a needed update have their own strip. { behindStrip: true }
+        // tells of the stop then too: a reset deletes the entries all the same.
+        async syncStopped(opts) {
             const { getSyncStatus } = await import('/js/sync.js');
-            return stoppedBy(await getSyncStatus(ctx));
+            return stoppedBy(await getSyncStatus(ctx), opts);
         },
-        // Try again: null once syncing works, else what stopped it this time:
-        // 'offline', 'device-full', 'full' or 'refused'.
+        // Try again: what stopped it this time ('offline', 'device-full', 'full' or
+        // 'refused'), else null; whether syncing works again is syncStopped().
         async retrySync() {
             const { retryStoppedSync } = await import('/js/sync.js');
             const st = await retryStoppedSync(ctx);
@@ -749,7 +750,8 @@ window.MedTrackerCloudReady = (async function boot() {
             if (!st.wedged) import('/js/reminders.js').then((m) => m.scheduleReminderRecompute(ctx)).catch((e) => console.error('[cloud-boot] reminder recompute failed', e));
             if (!cause) return null;
             if (st.offline) return 'offline';
-            return st.storeFailed ? 'device-full' : cause;
+            if (st.storeFailed) return 'device-full';
+            return st.refused ? cause : null; // null: others kept writing in between, the rest still waits
         },
         async resetLocalSync() {
             // Local only: the messages waiting on the server stay (bd med-rxhu).

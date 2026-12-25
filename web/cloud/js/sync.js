@@ -2056,8 +2056,8 @@ async function flushPendingUnlocked(ctx, { pastWedge = false } = {}) {
       // Compact once the whole backlog has landed, not per chunk — a per-chunk
       // snapshot would re-gzip+re-upload the entire (growing) store on every
       // 500-op boundary of a bulk import, the very amplification med-0ol.2 is about.
+      if (wasWedged) await writeMetaIfEpoch(epoch, WRITES_OK); // all sent: only now the pause ends
       if (flushedAny) await maybeSnapshot(ctx);
-      else if (wasWedged) await writeMetaIfEpoch(epoch, WRITES_OK); // what was refused is gone
       return true; // nothing left to flush — confirmed
     }
     const meta = await readMeta();
@@ -2101,8 +2101,8 @@ async function flushPendingUnlocked(ctx, { pastWedge = false } = {}) {
     if (ops.length === 0) {
       // Every remaining 'pending' row referenced a deleted record — nothing to
       // send (matches the pre-chunk behaviour: vacuously confirmed).
+      if (wasWedged) await writeMetaIfEpoch(epoch, WRITES_OK);
       if (flushedAny) await maybeSnapshot(ctx);
-      else if (wasWedged) await writeMetaIfEpoch(epoch, WRITES_OK);
       return true;
     }
     let res;
@@ -2172,14 +2172,15 @@ async function flushPendingUnlocked(ctx, { pastWedge = false } = {}) {
     // the user freed space. Reset the permanent-error streak too — the server is
     // accepting writes again, so the budget starts fresh.
     // syncWedged too: a flush only gets here past a wedge when that wedge was an
-    // old tab's 426 (readMeta ignores it) or on Try again, and the server now
-    // takes the queue.
+    // old tab's 426 (readMeta ignores it), and the server now takes the queue.
+    // On Try again it ends once the queue is empty: what was refused may be in a
+    // later part, and until that is sent the device is still stopped.
     // A reset or wiping drop landed mid-POST (bd med-w4nq): it already wiped
     // these pending rows, and the ops sit in the server tail the re-bootstrap
     // pulls, so drop the ack and the cursor (nothing lost, nothing re-sent).
     // lastSyncedAt only if peers can read the batch; else the re-pull below sets it.
     const contiguous = assigned[0] === meta.localLastSeq + 1;
-    if (!(await writeMetaIfEpoch(epoch, { ...(contiguous ? { lastSyncedAt: Date.now() } : {}), ...WRITES_OK }))) return false;
+    if (!(await writeMetaIfEpoch(epoch, { ...(contiguous ? { lastSyncedAt: Date.now() } : {}), ...(wasWedged ? {} : WRITES_OK) }))) return false;
     if (contiguous) {
       // Assigned contiguously from our cursor — predicted seqs equal assigned
       // seqs, so every op's AAD is correct and other devices can decrypt them.
@@ -2281,12 +2282,15 @@ async function rowsOnlyInSnapshot(ctx) {
 }
 
 // "Try again" on a stopped sync (bd med-ggsf): the ordinary flush, once, past
-// the pause. Refused again, the queue and the pause stay as they were. The drain
+// the pause, which ends when the whole queue is sent. Until then the rest and the
+// pause stay; `refused` says whether the server refused this try. The drain
 // after it brings what else is due (pull, compaction, a waiting import, the
 // strip for an expired sign-in); it sends nothing while the pause stays.
 export async function retryStoppedSync(ctx) {
+  const before = (await readMeta()).writeErrorStreak;
   await flushPending(ctx, { pastWedge: true });
   const status = await getSyncStatus(ctx);
+  status.refused = (await readMeta()).writeErrorStreak > before; // each refusal counts one
   if (!status.offline) requestDrain(ctx);
   return status;
 }
