@@ -26,7 +26,7 @@
 // shape (medication_id, step_number, scheduled_at) — see toStepsResponse.
 import {
   parseSchedule, planDoses, targetInWindow, nominalIntervalHours, minDoseIntervalMs, maxDoseIntervalMs,
-  localDateTimeParts, historyRecordId, localWallToUtcMs,
+  localDateTimeParts, historyRecordId, localWallToUtcMs, sortByEffective,
 } from './medschedule.js';
 import { boundary, loadLineage, transitionPreview } from './lineage.js';
 import { offsetMsAt } from './bp.js';
@@ -493,6 +493,21 @@ export function createTzPlanDomain({ records, now, timeZone }) {
     });
   }
 
+  // Local-only mode (bd med-kr75): the phone's zone is now `newTz` and nothing
+  // is pinned, so only the change is recorded, never settings.timezone. The old
+  // zone is the one the records have in force now (lineage.js zoneAt); with no
+  // record, evidenceZone(). Two zones with one clock over the days a switch
+  // touches move no dose: nothing is written. Resolves true when it wrote.
+  async function recordDeviceZone(newTz, evidenceZone) {
+    const nowMs = now();
+    const rows = sortByEffective(await records.list(TZTRANSITION_RECORD_TYPE), 'switch_at');
+    const last = rows.filter((r) => Date.parse(r.switch_at) <= nowMs).pop();
+    const oldTz = last ? last.new_tz : (rows[0] ? rows[0].old_tz : await evidenceZone());
+    if (oldTz === newTz || [-3, 0, 3].every((d) => offsetMsAt(nowMs + d * DAY_MS, oldTz) === offsetMsAt(nowMs + d * DAY_MS, newTz))) return false;
+    await recordTransition(oldTz, newTz, nowMs, []);
+    return true;
+  }
+
   // Ported from tzsuggestion.Service.ShouldPrompt.
   async function shouldPromptSuggestion(detectedTz) {
     if (!detectedTz) return { prompt: false, reason: 'empty detected timezone' };
@@ -631,5 +646,6 @@ export function createTzPlanDomain({ records, now, timeZone }) {
     rejectPlan,
     getCurrentPlan,
     refreshPlanStatus,
+    recordDeviceZone,
   };
 }
