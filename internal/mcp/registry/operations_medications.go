@@ -132,7 +132,7 @@ output(result)`,
     "supplement":      {"type": ["boolean", "null"], "description": "Optional flag marking the entry as a supplement instead of a medication"},
     "start_date":      {"type": ["string", "null"], "description": "RFC3339 timestamp; doses before this are not scheduled"},
     "end_date":        {"type": ["string", "null"], "description": "RFC3339 timestamp; doses after this are not scheduled (use to cap a fixed-duration course)"},
-    "tz_shift_policy": {"type": "string", "enum": ["", "flexible", "medium", "strict"], "description": "How to reconcile this medication on timezone change. Empty defaults to medium."}
+    "tz_shift_policy": {"type": "string", "enum": ["", "flexible", "medium", "strict"], "description": "How to reconcile this medication on timezone change. Empty defaults to flexible."}
   }
 }`),
 			Description:     "Create a new medication with a schedule. Routes through the standard create handler: deduped against existing meds, RxNorm-normalized when possible.",

@@ -98,6 +98,10 @@ function courseEdge(v, time, timeZone) {
   return wallWithOffset(`${v}T${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`, timeZone);
 }
 
+// An assistant fills the fields it does not use with "" (bd med-6479): left out.
+// Not the dosage: the editor may clear that one.
+const sentFields = (body) => Object.fromEntries(Object.entries(body || {}).filter(([field, v]) => v !== '' || field === 'dosage'));
+
 // The operation's schema only warns: an object would be stored as "[object
 // Object]", a medicine without a plan (bd med-6479).
 function assertScheduleText(schedule) {
@@ -339,8 +343,9 @@ export function createMedicationsDomain({
     return { for_name: name, substances: group.substances, revision, data_date: dataDate, sha256 };
   }
 
-  async function create(input) {
-    assertScheduleText(input?.schedule);
+  async function create(body) {
+    const input = sentFields(body);
+    assertScheduleText(input.schedule);
     const name = (input && input.name ? String(input.name) : '').trim();
     const dosage = input && input.dosage ? String(input.dosage) : '';
     const schedule = input && input.schedule ? String(input.schedule) : '';
@@ -398,7 +403,7 @@ export function createMedicationsDomain({
   // through the ledger (restock / stock-audit), so an editor that read the
   // count before a dose landed cannot set it back.
   async function update(id, body) {
-    const input = Object.fromEntries(Object.entries(body || {}).filter(([field, v]) => v !== '' || field === 'dosage'));
+    const input = sentFields(body);
     const all = await records.list(MEDICATION_RECORD_TYPE);
     const existing = all.find((m) => String(m.recordId) === String(id) && !m.deleted);
     if (!existing) throw notFound('medication not found');

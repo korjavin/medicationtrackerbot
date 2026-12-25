@@ -175,6 +175,20 @@ describe.each(['voice', 'MCP'])('an assistant logs a dose of a planned medicine 
             expect(await env.records.list('medication')).toEqual(medicines);
         });
 
+        // bd med-lfmh: an empty count was tracked at 0, shown as out of stock.
+        it('a new medicine: an empty text is a field left out, a count of 0 is a count', async () => {
+            const add = async (dosage, more) => {
+                const { result } = await call('medications.create', { name: 'Metformin', dosage, schedule: '{"type":"as_needed"}', ...more });
+                const { recordId, dosage: _, ...row } = (await env.records.list('medication')).find((m) => m.recordId === result.result.id);
+                return { row, audits: (await env.records.list('stock')).filter((s) => String(s.medication_id) === String(recordId)).length };
+            };
+            const empty = Object.fromEntries(['supplement', 'start_date', 'end_date', 'inventory_count', 'pack_size', 'tz_shift_policy', 'ema_substances'].map((field) => [field, '']));
+            const plain = await add('1g', {});
+            expect(plain).toMatchObject({ row: { inventory_count: null, tz_shift_policy: 'flexible' }, audits: 0 });
+            expect(await add('2g', empty)).toEqual(plain);
+            expect(await add('3g', { inventory_count: 0 })).toEqual({ row: { ...plain.row, inventory_count: 0 }, audits: 1 });
+        });
+
         it('the value it already has: the answer says nothing changed', async () => {
             expect(await change({ dosage: '10mg' })).toEqual({ status: 'updated', changed: [], inventory_count: 10 });
         });

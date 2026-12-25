@@ -1161,7 +1161,7 @@ export const CATALOG = [
             "medium",
             "strict"
           ],
-          "description": "How to reconcile this medication on timezone change. Empty defaults to medium."
+          "description": "How to reconcile this medication on timezone change. Empty defaults to flexible."
         }
       }
     }
