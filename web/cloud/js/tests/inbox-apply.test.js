@@ -3563,6 +3563,7 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
         expect(p.replies()).toEqual([]);
 
         p.wiped = false;
+        await wait(TTL); // until then another tab may still run it
         const next = p.drain();
         await wait(10);
         await next;
