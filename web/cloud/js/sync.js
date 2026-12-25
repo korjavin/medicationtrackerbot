@@ -665,7 +665,10 @@ export async function replaceAllRecords(input, { reduceAcked = false, epoch, arm
         // reducer winner that differs from it in body is overlaid and repaired.
         // mergeIntake may return a merge of both rows (a snooze riding along).
         const won = MERGE_POLICY[r.recordType](snap, r);
-        if (won !== snap && !sameBody(snap, won)) {
+        // A workout's snapshot row that wins without the later stamp is lifted
+        // too: an old page keeps the other one (bd med-ds3k).
+        const lift = r.recordType === 'workoutsession' && won === snap && r.clientTs >= snap.clientTs && !sameBody(snap, r);
+        if (lift || (won !== snap && !sameBody(snap, won))) {
           overlay.push({ ...won, clientTs: repairStamp(snap, r, r.recordType) });
           repairs.push(r);
         }

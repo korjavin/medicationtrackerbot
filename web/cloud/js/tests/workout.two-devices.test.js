@@ -280,6 +280,44 @@ describe('what a person does on purpose still counts', () => {
     for (const d of [a, old]) expect(await d.session()).toMatchObject({ status: 'in_progress', clientTs: T + 202 });
   });
 
+  // An old page past the compacted changes only hears of the winner if the device
+  // that loads the snapshot lifts it.
+  it('a snapshot whose reopen wins at the stamp of a synced finish is lifted for an old page', async () => {
+    const { server, ctx, a, id, finish, reopen, fresh } = await setup();
+    const c = await fresh();
+    const old = await person(server, ctx, { old: true });
+    await old.sync1();
+    await finish(100);
+    await a.sync1();
+    await c.sync1();
+    await reopen(150);
+    await old.at(200, (w) => w.startSession(id));
+    old.use();
+    await old.sync.flushConfirmed(ctx);
+    await pullOnly(server, a);
+    const snapshot = await a.session();
+    await c.settle(old);
+    expect([(await old.session()).status, (await old.session()).clientTs, snapshot.clientTs]).toEqual(['completed', T + 201, T + 201]);
+    c.use();
+    await c.sync.replaceAllRecords([snapshot], { reduceAcked: true });
+    await c.settle(old);
+    for (const d of [c, old]) expect(await d.session()).toMatchObject({ status: 'in_progress', clientTs: T + 202 });
+  });
+
+  it('a snapshot whose finish beats a later, synced Start is lifted for an old page', async () => {
+    const { server, ctx, a, b, id, finish } = await setup();
+    const old = await person(server, ctx, { old: true });
+    await old.sync1();
+    await finish(100);
+    await b.at(200, (w) => w.startSession(id));
+    await b.settle(old);
+    const snapshot = await a.session();
+    b.use();
+    await b.sync.replaceAllRecords([snapshot], { reduceAcked: true });
+    await b.settle(old);
+    for (const d of [b, old]) expect(await d.session()).toMatchObject({ status: 'completed', clientTs: T + 201 });
+  });
+
   // Named limit: the sets of a workout deleted this way stay stored.
   it.each([
     ['later', 200, true],
