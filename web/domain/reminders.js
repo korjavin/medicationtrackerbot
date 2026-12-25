@@ -12,7 +12,7 @@
 // Record type: medreminderpref — a singleton {enabled} toggle (default true,
 // matching the server always reminding while the medication feature is on)
 // gating whether the med portion of the horizon is computed at all.
-import { projectOccurrences } from './medintake.js';
+import { DUE_SLOT_WINDOW_MS, projectOccurrences } from './medintake.js';
 import { lineageTable, regenerateWindow, regenerationStartMs } from './lineage.js';
 import {
   localWallToUtcMs, localDateParts,
@@ -571,10 +571,6 @@ function doseRows({ meds, medById, intakes, scheds, transitions, tzPlan, timeZon
     regenFromMs: regenerationStartMs({ transitions, intakes, timeZone, cutMs, nowMs: now }),
   }).filter((r) => medById.has(String(r.medId)));
 }
-
-// How far back a due slot is listed for the relay's chains (med-acmu): its
-// re-fire window (internal/cloudserver/push.go maxMedRefireWindow).
-export const DUE_SLOT_WINDOW_MS = 6 * 60 * 60 * 1000;
 
 // computeMedSlots: the open doses (openDoseRows, the horizon's own reading of
 // "which doses still want a reminder") of [fromMs, toMs] whose state is in

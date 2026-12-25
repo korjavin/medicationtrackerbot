@@ -8,6 +8,7 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageInfo
 import android.net.Uri
+import android.os.Looper
 import android.os.Process
 import android.os.SystemClock
 import org.json.JSONArray
@@ -64,8 +65,15 @@ class AppRestartTest {
         val reply = { s: String -> replies += s; Unit }
         MainActivity::class.java.declaredMethods.single { it.name == "onBridge" }.apply { isAccessible = true }
             .invoke(a, JSONObject().put("op", op).put("id", 1).put("args", args).toString(), Uri.parse(origin), main, reply)
+        if (op == "local.reset" || op == "local.erase") afterTheLog()
         assertTrue("$op answered ${replies.size} times: $replies", replies.size <= 1)
         return replies.firstOrNull()?.let { JSONObject(it) }
+    }
+
+    /** An erase deletes the log on another thread first (bd med-4kmt.14.1). */
+    private fun afterTheLog() {
+        LocalLog.worker.submit(Runnable {}).get()
+        shadowOf(Looper.getMainLooper()).idle()
     }
 
     /** The restart: never answered, the process ended. Returns what was started, or null. */
@@ -536,6 +544,7 @@ class AppRestartTest {
         assertEquals(queued, Notifications.actions(c, LocalOrigin.HOST).toString())
         try {
             LocalWipe.run(c) {}
+            afterTheLog()
             assertTrue(LocalWipe.gate.busy)
             assertFalse(LocalState.owed(c))
         } finally {

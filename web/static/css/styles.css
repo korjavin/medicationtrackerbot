@@ -6584,11 +6584,11 @@ body:has(.wg-callbar--dock) .wg-toasts {
     box-shadow: none;
 }
 
-.wg-tl-planned .wg-row {
+.wg-tl-planned .wg-row:not([data-state="taken"], [data-state="skipped"]) {
     opacity: 0.62;
 }
 
-.wg-tl-planned .wg-row__lead {
+.wg-tl-planned .wg-row:not([data-state="taken"], [data-state="skipped"]) .wg-row__lead {
     background: transparent;
 }
 

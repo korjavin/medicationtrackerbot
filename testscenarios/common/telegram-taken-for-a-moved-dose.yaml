@@ -1,0 +1,21 @@
+id: telegram-taken-for-a-moved-dose
+title: A Telegram Taken for a dose another device moved is not booked at the old time
+platforms: [web, android, ios]
+preconditions:
+  - One account on two devices, A and B, with Telegram linked and a daily medicine whose reminder is in the chat
+  - The app is open on A, and A is offline
+steps:
+  - On B move that medicine to a time two hours later
+  - Tap Confirm on the old reminder in Telegram
+  - Bring A online again and look at the chat, then at Today and Meds on both devices
+invariants:
+  - No dose is logged at the old time and the stock stays as it was
+  - The reminder message says "This reminder is out of date — open the app to log it."
+  - The moved dose is due once, at its new time, on both devices
+  - While A can't load the account's changes it logs nothing from Telegram; the tap is handled once A is up to date
+  - The same holds after "Try again" on a stopped sync, after a restart and with a second tab open
+covered_by:
+  web: web/cloud/js/tests/inbox.test.js
+  android: web/cloud/js/tests/inbox.test.js  # shared web code, no native part
+  ios: web/cloud/js/tests/inbox.test.js  # shared web code, no native part
+source: [med-gkfu]

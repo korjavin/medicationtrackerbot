@@ -474,6 +474,155 @@ describe('inbox.js — one mailbox key per account', () => {
         });
     });
 
+    // bd med-gkfu: the dose the waiting Confirm names was moved on another device.
+    describe('a Confirm for a dose another device has moved', () => {
+        const SLOT = 1767225600; // the slot of the vector's Confirm tap
+        const HOUR = 3600;
+        const daily = (time) => ({ name: 'Aspirin', dosage: '100mg', schedule: JSON.stringify({ type: 'daily', times: [time] }), inventory_count: 30 });
+        const OPEN_AT_TWO = { doses: [['02:00', 'PENDING']], stock: 30 };
+        let replies;
+        // A page with the real applier and domains, three hours after the tap.
+        const page = async (idb) => {
+            const d = await open(idb);
+            const { createInboxApplier } = await import('../inbox-apply.js');
+            const { createIntakeDomain } = await import('../../../domain/medintake.js');
+            const { createMedicationsDomain } = await import('../../../domain/medications.js');
+            const records = d.sync.recordsPort(ctx);
+            const now = () => (SLOT + 3 * HOUR) * 1000;
+            const apply = createInboxApplier(ctx, { now, rearmRefire: vi.fn(), cancelRefire: vi.fn(), onOutOfDate: vi.fn(), editReply: async (_id, text) => { replies.push(text); } });
+            return Object.assign(d, {
+                records,
+                collect: () => d.drain((event, id) => apply({ ...event, medication_ids: ['med-a'] }, id)),
+                move: async () => {
+                    d.use();
+                    await createMedicationsDomain({ records, now: () => (SLOT - HOUR) * 1000, timeZone: 'UTC' }).update('med-a', daily('02:00'));
+                    expect(await d.sync.flushConfirmed(ctx)).toBe(true);
+                },
+                state: async () => {
+                    d.use();
+                    const intake = createIntakeDomain({ records, now, timeZone: 'UTC' });
+                    const rows = await intake.occurrences({ fromMs: SLOT * 1000, toMs: now() });
+                    const [med] = await records.list('medication');
+                    return { doses: await Promise.all(rows.map(async (r) => [new Date(r.occId.split('-').pop() * 1000).toISOString().slice(11, 16), (await intake.getIntake(r.occId)).status])), stock: med.inventory_count };
+                },
+            });
+        };
+        // The next answer to a pull is held back; its content is from before the call that follows.
+        const holdNextPull = () => {
+            const good = server.fetch;
+            let release;
+            const answered = new Promise((resolve) => {
+                server.fetch = async (url, init) => {
+                    const res = await good(url, init);
+                    if (release || !String(url).includes('/api/sync/ops') || init?.method === 'POST') return res;
+                    const held = new Promise((go) => { release = go; });
+                    resolve();
+                    await held;
+                    return res;
+                };
+            });
+            vi.stubGlobal('fetch', server.fetch);
+            return { answered, release: () => release() };
+        };
+        const setUp = async () => {
+            replies = [];
+            await accountWithKey();
+            const peer = await page();
+            await peer.pull();
+            await peer.records.put('ledgercut', { recordId: 'ledgercut', clientTs: 0, deleted: false, at: new Date((SLOT - 24 * HOUR) * 1000).toISOString() });
+            await peer.records.put('medication', { recordId: 'med-a', clientTs: 1, deleted: false, ...daily('00:00') });
+            expect(await peer.sync.flushConfirmed(ctx)).toBe(true);
+            const a = await page();
+            await a.pull();
+            expect(await a.state()).toEqual({ doses: [['00:00', 'PENDING']], stock: 30 });
+            return { peer, a };
+        };
+        // Who collects: the page itself, after Try again, after a restart, a second tab.
+        const callers = {
+            poll: async (a) => a,
+            'Try again': async (a) => { await stop(a); mailbox.uploads = true; expect(await a.sync.retryStoppedSync(ctx)).toMatchObject({ wedged: false }); return a; },
+            restart: async (a) => page(a.idb),
+            'a second tab': async (a) => { const tab = await page(a.idb); await tab.pull(); return tab; },
+        };
+        const stop = async (d) => {
+            d.use();
+            mailbox.uploads = false;
+            mailbox.refusal = 413;
+            await writeWeights(d, 1);
+            for (let i = 0; i < 3; i += 1) await d.sync.flushConfirmed(ctx);
+        };
+        const collected = async (...devices) => {
+            expect([mailbox.waiting.length, replies]).toEqual([0, ['This reminder is out of date — open the app to log it.']]);
+            for (const d of devices) { await d.pull(); expect(await d.state()).toEqual(OPEN_AT_TWO); }
+        };
+
+        it.each(Object.keys(callers))('%s: a pull that fails applies and acks nothing; the next round answers out of date and logs nothing', async (who) => {
+            const { peer, a } = await setUp();
+            const d = await callers[who](a);
+            await peer.move();
+            server.opsDown = true;
+            expect(await d.collect()).toEqual({ applied: 0, failed: 0, stalled: true });
+            expect([mailbox.waiting.length, replies, await d.state()]).toEqual([1, [], { doses: [['00:00', 'PENDING']], stock: 30 }]);
+            server.opsDown = false;
+            expect(await d.collect()).toEqual({ applied: 1, failed: 0 });
+            await collected(d, peer);
+        });
+
+        it.each(Object.keys(callers))('%s: waits for a delayed pull, and does not take one asked before the move for its own', async (who) => {
+            const { peer, a } = await setUp();
+            const d = await callers[who](a);
+            const early = holdNextPull();
+            d.use();
+            const running = d.sync.requestDrain(ctx);
+            await early.answered;
+            await peer.move();
+            const own = holdNextPull();
+            const collecting = d.collect();
+            early.release();
+            await own.answered;
+            expect([mailbox.waiting.length, replies]).toEqual([1, []]);
+            own.release();
+            await running;
+            expect(await collecting).toEqual({ applied: 1, failed: 0 });
+            await collected(d, peer);
+        });
+
+        it('pulls once for several taps, and not at all for an empty mailbox or messages it cannot open', async () => {
+            vi.spyOn(console, 'error').mockImplementation(() => {});
+            const { a } = await setUp();
+            const pulls = () => server.requests.filter((r) => /GET .*ops/.test(r)).length;
+            const apply = vi.fn(async () => {});
+            const [tap] = mailbox.waiting;
+            for (const [waiting, applied, pulled] of [[[tap, { ...tap, id: 42 }, { ...tap, id: 43 }], 3, 1], [[], 0, 0], [[{ ...tap, ct: btoa('sealed to another key') }], 0, 0]]) {
+                mailbox.waiting = waiting;
+                const before = pulls();
+                expect((await a.drain(apply)).applied).toBe(applied);
+                expect(pulls() - before).toBe(pulled);
+            }
+        });
+
+        // This store is to replace the account's, and may never finish a pull: no waiting for one.
+        const refusedByOlder = { forceSnapshotPending: true, integrityErrors: 1, importRejected: true, importGen: 'g2' };
+        const waiting = { forceSnapshotPending: true, importGen: 'g2', importHonest: 'g2' };
+        it.each([
+            ['refused, by an older build, on an incomplete store', refusedByOlder],
+            ['refused, by this build', { ...refusedByOlder, importHonest: 'g2' }],
+            ['waiting', waiting],
+            ['waiting, over a saved state that is gone', { ...waiting, importSent: 0 }],
+        ])('a restore the server does not have (%s): the tap is applied without a pull', async (_what, marks) => {
+            const { a } = await setUp();
+            const db = await new Promise((resolve) => { const r = a.idb.open('medtracker-cloud'); r.onsuccess = () => resolve(r.result); });
+            const tx = db.transaction('sync_meta', 'readwrite');
+            for (const [key, value] of Object.entries(marks)) tx.objectStore('sync_meta').put(value, key);
+            await new Promise((resolve) => { tx.oncomplete = resolve; });
+            db.close();
+            server.requests.length = 0;
+            expect(await a.collect()).toEqual({ applied: 1, failed: 0 });
+            expect(server.requests.some((r) => /GET .*ops/.test(r))).toBe(false);
+            expect([mailbox.waiting.length, await a.state()]).toEqual([0, { doses: [['00:00', 'TAKEN']], stock: 29 }]);
+        });
+    });
+
     it.each([['right', 0], ['an hour fast', 3600_000]])('a key that waited on one device loses to the one in use since (its clock is %s)', async (_what, fast) => {
         const now = vi.spyOn(Date, 'now');
         let time = Date.parse('2026-12-01T08:00:00Z');
