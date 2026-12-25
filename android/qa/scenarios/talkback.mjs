@@ -153,10 +153,30 @@ export default async function talkback(ctx) {
     await calibrate();
     if (!(await read('QaTts')).length) throw new Error('TalkBack said nothing');
   });
-  await each('first-run tick (aria-pressed)', async () => {
+  await each('first-run tick', async () => {
     const label = await page.evaluate(() => document.querySelector('[data-firstrun-feature]').textContent.slice(0, 5));
     await listen('first-run tick', '[data-firstrun-feature]', await at('[data-firstrun-feature]:nth-child(3)'), { spoken: label });
     await ctx.shot('firstrun');
+  });
+  /** A tick's markup, and that the Space key presses it (there and back). */
+  const space = async (what, sel) => {
+    const seen = [await state(sel)];
+    for (let i = 0; i < 2; i++) { await page.focus(sel); await page.keyboard.press('Space'); seen.push(await state(sel)); }
+    const tag = await page.evaluate((s) => document.querySelector(s).cloneNode(false).outerHTML, sel);
+    note(`${what} | Space: ${seen.join(' → ')} | ${tag}`);
+    if (seen[0] === seen[1] || seen[1] === seen[2]) { note(`${what}: Space does not press`); r.failed = true; }
+  };
+  await each('first-run tick: Space', () => space('first-run tick', '[data-firstrun-feature]'));
+  await each('dose tick', async () => {
+    await seeded();
+    // The app's own sheet for a slot of two medicines.
+    await page.evaluate(() => window.showMedicationConfirmModal([901, 902], ['Lisinopril', 'Metformin'], new Date().toISOString()));
+    const sel = '#med-confirm-list .med-confirm-check';
+    await page.locator(sel).first().waitFor({ state: 'visible' });
+    await sleep(4000);
+    await listen('dose tick', sel, await at('#med-confirm-title'), { spoken: 'Lisinopril' });
+    await ctx.shot('dose-sheet');
+    await space('dose tick', sel);
   });
   await each('Track stock', async () => {
     await seeded();
