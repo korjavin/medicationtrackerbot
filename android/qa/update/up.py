@@ -343,13 +343,14 @@ def pickdate(day):
     tap(any=f"{d.day:02d} {d:%B %Y}|{d.day} {d:%B %Y}|{d:%B} {d.day}, {d.year}", scroll=False); tap(id='button1', scroll=False)
 
 
-def addmed(name, dose, hm, end=None, stock=None):
+def addmed(name, dose, hm, end=None, stock=None, also=None):
     nav('Meds'); tap(any='My meds', scroll=False); tap(any='Add medication', which=0)
     fill(name, id='med-name'); fill(dose, id='med-dosage')
     for _ in range(3):
         tap(any='Daily')
         if there(3, id='add-time-btn'): break
     dosetime(hm)
+    if also: secondtime(also)
     if end: tap(id='med-end-date-btn'); pickdate(end)
     if stock:
         tap(id='med-track-inventory') if find(id='med-track-inventory') else tap(any='Track stock.*')
@@ -359,6 +360,16 @@ def addmed(name, dose, hm, end=None, stock=None):
     tap(id='med-modal-save-btn', scroll=False, after=2.5)
     ns = nodes(); log('my meds', texts(ns)); shot('my-meds')
     if not find(ns, any=f'.*{name}.*') or find(ns, id='med-name'): tap(any='OK', timeout=2); fail(f'{name} not saved')
+
+
+def secondtime(hm):
+    """Add time, then the new row. WebView 124 leaves both out of its accessibility tree: by place under Daily."""
+    low = lambda: wait(5, any='Daily')[0]['b'][3]
+    if find(id='add-time-btn'): tap(id='add-time-btn', scroll=False)
+    else: sh(f'input tap 200 {low() + 238}')
+    time.sleep(1.5); rm = sorted(find(any='Remove time'), key=lambda x: x['b'][1]); shot('second-time')
+    y = (rm[-1]['b'][1] + rm[-1]['b'][3]) // 2 if len(rm) > 1 else low() + 293
+    sh(f'input tap 400 {y}'); time.sleep(1); picktime(hm)
 
 
 def dosetime(hm):

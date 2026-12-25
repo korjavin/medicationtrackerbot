@@ -1,5 +1,5 @@
 # ---------- zone test of 1.0 (tmp-zone-1.0): Berlin -> New York -> Berlin, no account, UI only
-BER, NYC = 'Europe/Berlin', 'America/New_York'
+BER, NYC, LON = 'Europe/Berlin', 'America/New_York', 'Europe/London'
 PLAN = {'Aspirin': '08:00', 'Zinc': '13:00', 'Cipro': '17:00', 'Doxy': '22:30'}
 STEPS, LASTPID, CATAT = [], [''], [0]
 
@@ -26,7 +26,7 @@ def stored():
 
 def follows(rows):
     """Whose clock do the first rings (fire == slot) of the medicines follow?"""
-    c = {BER: 0, NYC: 0, 'neither': 0}
+    c = {BER: 0, NYC: 0, LON: 0, 'neither': 0}
     for f, s, b in rows:
         if s != f: continue
         for n_ in PLAN:
@@ -196,7 +196,8 @@ TAKES = []
 
 def utc(s, z):
     from zoneinfo import ZoneInfo
-    return datetime.strptime('2026-12-' + s[:8], '%Y-%m-%d %H:%M').replace(tzinfo=ZoneInfo(z)).timestamp()
+    from datetime import timedelta  # day 32 is 1 January
+    return (datetime.strptime('2026-12-01 ' + s[3:8], '%Y-%m-%d %H:%M') + timedelta(days=int(s[:2]) - 1)).replace(tzinfo=ZoneInfo(z)).timestamp()
 
 
 def named(b): return next((m for m in PLAN if m in b), b)
@@ -226,7 +227,7 @@ def expect(step, e, zone, coming, pending, late=()):
     check(not bad, f'{step}: nothing else asks for a Take', bad)
 
 
-def cure_begin(missed=False):
+def cure_begin():
     """The same start as the uncured flight: Monday evening's Doxy and Tuesday's Aspirin taken in Berlin."""
     adb('uninstall', PKG); sh('rm -rf /sdcard/Download/*'); setzone(BER); clock('2026-12-28 20:00:00'); install(OLD)
     check(version()[0] == os.environ['OLD_CODE'], 'setup: the build under test', version()); CATAT[0] = len(catlines()) - 1
@@ -234,7 +235,6 @@ def cure_begin(missed=False):
     for i, (m, hm) in enumerate(PLAN.items()): addmed(m, f'{i + 1}mg', hm)
     leave(); clock('2026-12-28 21:31:00'); front(); web(); takeapp('S0-berlin-mon', BER, '28 22:30 Doxy')
     leave(); clock('2026-12-29 07:01:00'); front(); web(); time.sleep(6)
-    if missed: return expect('S1', read('S1-berlin-tue-missed', BER), BER, BERLIN, ['Aspirin'], STARTED[1:])
     e = takeapp('S1-berlin-tue', BER, '29 08:00 Aspirin'); expect('S1', e, BER, BERLIN, [])
 
 
@@ -331,27 +331,49 @@ def row_restart():
     ledger('restart', [*STARTED, *FLOWN_W, ('29 22:30 Doxy', NYC), ('30 08:00 Aspirin', NYC)])
 
 
-def row_return(missed=()):
-    """There and back: the evening, the night and the next day after the landing in Berlin. 28 h 35 min lie between the landings.
-    `missed`: Tuesday's Aspirin was left open in Berlin before the first flight; it must stay open, once, all the way."""
-    x = list(missed); cure_begin(bool(missed)); fly(NYC, '2026-12-29 16:10:00'); front(); time.sleep(8)
-    takeapp('C-west-cipro', NYC, '29 17:00 Cipro', BER); e = takeapp('C-west-zinc', NYC, '29 13:00 Zinc', BER); expect('C-west', e, NYC, WEST, x + [])
+def row_return():
+    """There and back: the evening, the night and the next day after the landing in Berlin. 28 h 35 min lie between the landings."""
+    cure_begin(); fly(NYC, '2026-12-29 16:10:00'); front(); time.sleep(8)
+    takeapp('C-west-cipro', NYC, '29 17:00 Cipro', BER); e = takeapp('C-west-zinc', NYC, '29 13:00 Zinc', BER); expect('C-west', e, NYC, WEST, [])
     hear('29 22:30 Doxy', NYC); front(); web(); time.sleep(6); takeapp('C-ny-evening', NYC, '29 22:30 Doxy')
-    leave(); hear('30 08:00 Aspirin', NYC); front(); web(); time.sleep(6); e = takeapp('C-ny-morning', NYC, '30 08:00 Aspirin'); expect('C-ny', e, NYC, WEST, x + [])
+    leave(); hear('30 08:00 Aspirin', NYC); front(); web(); time.sleep(6); e = takeapp('C-ny-morning', NYC, '30 08:00 Aspirin'); expect('C-ny', e, NYC, WEST, [])
     fly(BER, '2026-12-30 20:45:00')
-    e = back('C1-berlin-front', BER); expect('C1', e, BER, EAST, x + ['Zinc'], FLOWN_E)
-    e = takeapp('C2-berlin-marked', BER, '30 13:00 Zinc', NYC); expect('C2', e, BER, EAST, x + [])
-    leave(); e = back('C3-berlin-front-again', BER); expect('C3', e, BER, EAST, x + [])
-    hear('30 22:30 Doxy', BER); due_after_open('C4-evening-doxy', BER, '30 22:30 Doxy', EAST, x + ['Doxy'])
-    e = takeapp('C5-evening-marked', BER, '30 22:30 Doxy'); expect('C5', e, BER, EAST, x + [])
-    restart(); hear('30 23:00 Cipro', BER); due_after_open('C6-cipro-of-the-flight-day', BER, '30 23:00 Cipro', EAST, x + ['Cipro'])
-    leave(); takeshade('30 23:00 Cipro', BER); front(); time.sleep(8); e = read('C7-cipro-taken-on-reminder', BER); expect('C7', e, BER, EAST, x + [])
-    hear('31 08:00 Aspirin', BER); due_after_open('C8-morning-aspirin', BER, '31 08:00 Aspirin', EAST, x + ['Aspirin'])
-    e = takeapp('C9-morning-marked', BER, '31 08:00 Aspirin'); expect('C9', e, BER, EAST, x + [])
+    e = back('C1-berlin-front', BER); expect('C1', e, BER, EAST, ['Zinc'], FLOWN_E)
+    e = takeapp('C2-berlin-marked', BER, '30 13:00 Zinc', NYC); expect('C2', e, BER, EAST, [])
+    leave(); e = back('C3-berlin-front-again', BER); expect('C3', e, BER, EAST, [])
+    hear('30 22:30 Doxy', BER); due_after_open('C4-evening-doxy', BER, '30 22:30 Doxy', EAST, ['Doxy'])
+    e = takeapp('C5-evening-marked', BER, '30 22:30 Doxy'); expect('C5', e, BER, EAST, [])
+    restart(); hear('30 23:00 Cipro', BER); due_after_open('C6-cipro-of-the-flight-day', BER, '30 23:00 Cipro', EAST, ['Cipro'])
+    leave(); takeshade('30 23:00 Cipro', BER); front(); time.sleep(8); e = read('C7-cipro-taken-on-reminder', BER); expect('C7', e, BER, EAST, [])
+    hear('31 08:00 Aspirin', BER); due_after_open('C8-morning-aspirin', BER, '31 08:00 Aspirin', EAST, ['Aspirin'])
+    e = takeapp('C9-morning-marked', BER, '31 08:00 Aspirin'); expect('C9', e, BER, EAST, [])
     ledger('return', [*STARTED, *FLOWN_W, ('29 22:30 Doxy', NYC), ('30 08:00 Aspirin', NYC), *FLOWN_E, ('30 22:30 Doxy', BER), ('30 23:00 Cipro', BER), ('31 08:00 Aspirin', BER)])
 
 
-def row_missed(): row_return(['Aspirin'])
+def two_changes(last, clock_at, morning_in_ny, old_dose, coming):
+    """Webb's two-changes-example.md, a week earlier (28 to 31 December for 4 to 7 January, the same weekdays): one medicine, 08:00 and 20:00,
+    Wednesday's 08:00 missed in Berlin. The missed dose is open ONCE, at the moment it was asked for in Berlin."""
+    def opens(e, hm):
+        l = list(e['timeline'])
+        for x in find(any='YESTERDAY.*')[:1]: tapat(x); time.sleep(1.2); l += tl(); shot(e['step'] + '-yesterday')
+        got = sorted({m[1] for x in l for m in re.finditer(r'(\d\d:\d\d) ?Alpha[^|]*?Skip Take', x)}); check(got == [hm], f"{e['step']}: the missed dose is open once, at {hm}", (got, l))
+    PLAN.clear(); PLAN['Alpha'] = '08:00'
+    adb('uninstall', PKG); sh('rm -rf /sdcard/Download/*'); setzone(BER); clock('2026-12-28 05:00:00'); install(OLD); check(version()[0] == os.environ['OLD_CODE'], 'setup: the build under test', version()); CATAT[0] = len(catlines()) - 1
+    front(); firstrun(); allow_reminders(); addmed('Alpha', '5mg', '08:00', also='20:00'); check(find(any='.*08:00.*20:00.*'), 'setup: the medicine has 08:00 and 20:00', texts())
+    for d, u in (('28 08:00', '28 07:05'), ('28 20:00', '28 19:05'), ('29 08:00', '29 07:05'), ('29 20:00', '29 19:05')):
+        leave(); clock(f'2026-12-{u}:00'); front(); web(); time.sleep(6); takeapp('T-berlin-' + d.replace(' ', '-').replace(':', ''), BER, d + ' Alpha')
+    leave(); clock('2026-12-30 07:05:00'); front(); web(); time.sleep(6); e = read('T1-berlin-missed', BER); expect('T1', e, BER, ['30 20:00 Alpha'], ['Alpha'], [('30 08:00 Alpha', BER)])
+    fly(NYC, '2026-12-30 17:00:00'); restart(); e = read('T2-newyork', NYC); expect('T2', e, NYC, ['30 20:00 Alpha', '31 08:00 Alpha'], ['Alpha']); opens(e, '02:00')
+    leave(); clock('2026-12-31 01:05:00'); front(); web(); time.sleep(6); takeapp('T3-newyork-evening', NYC, '30 20:00 Alpha')
+    if morning_in_ny: leave(); clock('2026-12-31 13:05:00'); front(); web(); time.sleep(6); takeapp('T4-newyork-morning', NYC, '31 08:00 Alpha')
+    fly(last, clock_at); restart(); e = read('T5-second-landing', last); expect('T5', e, last, coming, ['Alpha']); opens(e, old_dose)
+    ledger('two changes', [('28 08:00 Alpha', BER), ('28 20:00 Alpha', BER), ('29 08:00 Alpha', BER), ('29 20:00 Alpha', BER), ('30 08:00 Alpha', BER), ('30 20:00 Alpha', NYC)] + ([('31 08:00 Alpha', NYC)] if morning_in_ny else []))
+
+
+def row_missed(): two_changes(LON, '2026-12-31 06:30:00', False, '07:00', ['31 08:00 Alpha', '31 20:00 Alpha'])  # example 2
+
+
+def row_straight(): two_changes(BER, '2026-12-31 13:30:00', True, '08:00', ['31 20:00 Alpha', '32 08:00 Alpha'])  # example 1
 
 
 def row_unopened():
