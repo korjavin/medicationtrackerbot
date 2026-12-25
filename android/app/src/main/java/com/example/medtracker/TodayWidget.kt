@@ -315,6 +315,7 @@ class TodayWidget : AppWidgetProvider() {
         /**
          * A saved Take has every dose of this reminder: it is not to ring. The press keeps it for [undo], since the
          * page's next list no longer has it; when a full phone refuses that, it rings: once too often, not lost after an Undo.
+         * Not once the minute is over: a Take that waits for room is taken, and a ring would ask for a second dose.
          * Never opens the store while locked.
          */
         internal fun silences(c: Context, host: String, row: JSONObject): Boolean = runCatching {
@@ -322,7 +323,8 @@ class TodayWidget : AppWidgetProvider() {
             val presses = saved(c)
             val press = presses.firstOrNull { it.getString("host") == host && covers(it, row) } ?: return false
             press.put(SILENCED, row)
-            save(c, presses, undoable = true)
+            // Noted after the minute too: until Android redraws the widget, its Undo still works.
+            save(c, presses, undoable = true) || !undoable(press, now())
         }.getOrDefault(false)
 
         private fun plan(c: Context) = store(c).getString(LIST, null)

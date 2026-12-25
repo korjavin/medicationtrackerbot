@@ -858,6 +858,19 @@ class TodayWidgetTest {
         assertEquals("once", emptyList<String>(), shade)
     }
 
+    @Test
+    fun aTakePastItsMinuteStaysSilentOnAFullPhoneAndALateUndoStillRings() {
+        due()
+        at(61)
+        full(de = false) { fire() }
+        assertEquals("taken, it waits for room", emptyList<String>(), shade)
+        schedule(reminder("s:$noon", system + 5, "m"))
+        fire()
+        assertEquals("the next repeat too", emptyList<String>(), shade)
+        undoAgainAndFire() // a widget not redrawn yet
+        assertEquals(listOf("s:$noon"), shade)
+    }
+
     private fun undoAgainAndFire() {
         send(Intent(c, TodayWidget::class.java).setAction("com.example.medtracker.WIDGET_UNDO").putExtra("slot", noon).putExtra("at", noon * 1000))
         fire()
