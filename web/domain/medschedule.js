@@ -56,14 +56,13 @@ const rowsOfMedicine = (med, scheds) => scheds
 // row it names is not here or says something else (an older page saved over it
 // and carried the name on). A record that names none counts as naming its newest row.
 export function prevLink(med, scheds) {
-  if (!med.sched_row) {
-    const { sched_row: newest } = newestRowLink(med, scheds);
-    return newest ? { prev: newest } : {};
-  }
   const rows = rowsOfMedicine(med, scheds);
-  if (!rows.length && med.sched_row === baseRowId(med)) return { prev: med.sched_row };
-  const row = rows.find((r) => r.recordId === med.sched_row);
-  return row && rowSaysMedicine(row, med, rows) ? { prev: row.recordId } : { named: med.sched_row };
+  const name = med.sched_row || newestRowLink(med, scheds).sched_row;
+  if (!name) return {};
+  // The base row to come has the record's times and policy and no archive state.
+  if (!rows.length && name === baseRowId(med)) return med.archived ? { named: name } : { prev: name };
+  const row = rows.find((r) => r.recordId === name);
+  return row && rowSaysMedicine(row, med, rows) ? { prev: row.recordId } : { named: name };
 }
 
 // `sched_row` for a save that writes no row, of a record that names none: the

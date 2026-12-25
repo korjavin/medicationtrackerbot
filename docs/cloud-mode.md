@@ -328,7 +328,7 @@ account inbox keypair (ECDH) — public half on server, private half in vault
      - `sched_row` on the medicine: the id of the last row its own save wrote. A save that writes no row carries it on, an older page's too; a save in the editor of a medicine without one names the newest row if that row says the medicine (times, policy, archive state), or, when it has no history, the `base` row to come, which may not be stored yet. The stock number, a derived rewrite, never sets it.
      - `of` on each row of a save: the row that save names, so the rows of one save stand or fall together.
      - `prev` on each row of a save: the row the medicine named before it, only if that row said the medicine then. A medicine that names none counts as naming its newest row, or the `base` row to come, by the same rule.
-     - `named` on each row of a save: the row the medicine named, when that row did not say the medicine (an older page changed the times and carried the name on) or was not here yet. A row never has both `prev` and `named`.
+     - `named` on each row of a save: the row the medicine named, when that row did not say the medicine (an older page changed the times and carried the name on; the `base` row to come, of an archived medicine) or was not here yet. A row never has both `prev` and `named`.
 
      The `base` backfill has none of them, as any device may write it. A Merge row (`merged: true`) has `card_ts`, `of` (itself) and, for a medicine the receiver already had, `prev` or `named` like any other row; the medicine keeps its name. The export leaves all five out and an import drops them ([vault-format.md](vault-format.md)); an older page, which does not know them, copies them into its backup and keeps them on its import.
 

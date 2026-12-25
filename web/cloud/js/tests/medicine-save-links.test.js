@@ -155,7 +155,7 @@ describe.each([['with an account', {}], ['on this device only', { local: true }]
     const [was, back] = await d.rows();
     expect([was.archived, back.archived]).toEqual([true, false]);
     const base = `medsched-7-${T('01T09:00') / 1000}-base`;
-    for (const r of [was, back]) expect(links(r)).toEqual({ card_ts: (await d.card()).clientTs, of: back.recordId, prev: base });
+    for (const r of [was, back]) expect(links(r)).toEqual({ card_ts: (await d.card()).clientTs, of: back.recordId, named: base });
   });
 
   it('a rename and a restock carry the name on; a record without one gets the newest row from a rename only', async () => {
