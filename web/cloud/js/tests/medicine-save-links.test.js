@@ -366,13 +366,28 @@ describe('sending a save', () => {
 
   it('a request that is full by size leaves the whole save for the next one', async () => {
     const { server, d } = await phone();
-    const sent = posts(server);
+    const sent = [];
+    server.beforeAppend = async (post) => { sent.push({ types: post.ops.map((o) => o.record_type_tag.split(':')[0]), bytes: JSON.stringify(post).length }); };
     for (let i = 0; i < 14; i += 1) await d.port.put('restock', { recordId: i, clientTs: 5, deleted: false, note: 'x'.repeat(48000) });
-    await d.create({ dosage: 'y'.repeat(12000) });
+    await d.create({ dosage: 'y'.repeat(30000) });
     expect(await d.flush()).toBe(true);
-    expect(sent.flat()).toHaveLength(16);
-    expect(sent.at(-1).map((t) => t.split(':')[0]).slice(-2)).toEqual(['medication', 'medsched']);
+    // 900 KiB, sync.js FLUSH_MAX_BODY_BYTES: the server refuses a body over 1 MiB.
+    expect(Math.max(...sent.map((r) => r.bytes))).toBeLessThanOrEqual(900 * 1024);
+    expect(sent.map((r) => r.types)).toEqual([Array(14).fill('restock'), ['medication', 'medsched']]);
   });
+
+  it('only medicines with long histories: a request ends between two of them', async () => {
+    const { server, d } = await phone();
+    const sent = posts(server);
+    for (const [id, rows] of [[7001, 496], [7002, 10], [7003, 10], [7004, 10], [7005, 10]]) {
+      await d.port.put('medication', { recordId: id, clientTs: 5, deleted: false, name: `M${id}` });
+      for (let i = 0; i < rows; i += 1) await d.port.put('medsched', { recordId: `medsched-${id}-${1000 + i}-x`, clientTs: 5, deleted: false, medication_id: id });
+    }
+    expect(await d.flush()).toBe(true);
+    expect(sent.map((tags) => tags.length)).toEqual([497, 44]);
+    const medicines = sent.map((tags) => [...new Set(tags.map((t) => t.match(/\d+/)[0]))]);
+    expect(medicines).toEqual([['7001'], ['7002', '7003', '7004', '7005']]);
+  }, 60000);
 
   it('a history bigger than a request goes in parts, the record in the first, and no part reads it all', async () => {
     const { server, d } = await phone();
