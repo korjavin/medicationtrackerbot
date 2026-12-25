@@ -2290,6 +2290,12 @@ describe('stock ledger (bd med-wi09.13)', () => {
 // stores are written by the real domains and the file goes through the real
 // export and import, as cloud-boot.js importAll does; only the clock is fixed.
 describe('Merge across time zones shows no dose that was never planned (bd med-1kro)', () => {
+    // A medicine's id is its creation instant plus three random digits: with a
+    // clock that stands still, two stores drew the same one in 1 of 1000 runs, and
+    // the Merge then sees one medicine. Fixed digits: such a pair fails every time.
+    beforeEach(() => { vi.spyOn(Math, 'random').mockReturnValue(0.5); });
+    afterEach(() => { vi.restoreAllMocks(); });
+
     const H = 3600_000;
     const DAY = 24 * H;
     const at = (s) => Date.parse(s);
@@ -2345,7 +2351,7 @@ describe('Merge across time zones shows no dose that was never planned (bd med-1
     // The Berlin account: its own 09:00 medicine, taken daily up to 10 Dec.
     const berlinAccount = async () => {
         const account = store();
-        await addMed(account, BERLIN, '2026-12-01T06:00:00Z', 'Account', ['09:00']);
+        await addMed(account, BERLIN, '2026-12-01T05:59:00Z', 'Account', ['09:00']);
         await takeDaily(account, BERLIN, '2026-12-01', '2026-12-10', '08:10');
         return account;
     };
@@ -2671,7 +2677,7 @@ describe('Merge across time zones shows no dose that was never planned (bd med-1
         await addMed(phone, SYDNEY, '2026-12-01T06:00:00Z', 'Phone', ['09:00']);
         await takeDaily(phone, SYDNEY, '2026-12-01', '2026-12-08', '22:10'); // the mornings of 2–9 Dec
         const account = store();
-        await addMed(account, TOKYO, '2026-12-01T06:00:00Z', 'Account', ['09:00']);
+        await addMed(account, TOKYO, '2026-12-01T05:59:00Z', 'Account', ['09:00']);
         const first = load(await merge(account, phone, at('2026-12-10T15:30:00Z'), TOKYO)); // 11 Dec in both zones
         const third = store();
         await addMed(third, NEW_YORK, '2026-12-01T12:00:00Z', 'Third', ['09:00']);
