@@ -646,6 +646,75 @@ describe('inbox.js — one mailbox key per account', () => {
             }
         });
 
+        // Straight into the device's sync_meta; a function gets what is stored now.
+        const mark = async (d, marks) => {
+            const db = await new Promise((resolve) => { const r = d.idb.open('medtracker-cloud'); r.onsuccess = () => resolve(r.result); });
+            const tx = db.transaction('sync_meta', 'readwrite');
+            const store = tx.objectStore('sync_meta');
+            const [gen, cursor] = await Promise.all(['syncGen', 'localLastSeq'].map((key) => new Promise((resolve) => { const r = store.get(key); r.onsuccess = () => resolve(r.result); })));
+            for (const [key, value] of Object.entries(typeof marks === 'function' ? marks({ gen: gen ?? 0, cursor }) : marks)) store.put(value, key);
+            await new Promise((resolve) => { tx.oncomplete = resolve; });
+            db.close();
+        };
+
+        // bd med-pzc6: syncing goes on beside a refused restore, so the account's state can be pulled.
+        const refusedUpload = { importRejected: true, snapshotError: { status: 413, at: 1 }, importGen: 'g2', importHonest: 'g2' };
+        it('beside a restore the server refused: pulls first, and answers out of date', async () => {
+            const { peer, a } = await setUp();
+            await mark(a, refusedUpload);
+            await peer.move();
+            expect(await a.collect()).toEqual({ applied: 1, failed: 0 });
+            await collected(a, peer);
+        });
+
+        it('that pull pauses syncing over the refused restore: the tap stays in the mailbox, and is not fetched again', async () => {
+            const { uploadStore } = await import('./helpers/two-devices.js');
+            const { peer, a } = await setUp();
+            await mark(a, refusedUpload);
+            await peer.move();
+            peer.use();
+            await uploadStore(peer.sync, ctx);
+            const untouched = async () => expect([mailbox.waiting.length, replies, await a.state()]).toEqual([1, [], { doses: [['00:00', 'PENDING']], stock: 30 }]);
+            expect(await a.collect()).toEqual({ applied: 0, failed: 0, stalled: true });
+            await untouched();
+            const good = server.fetch;
+            const asked = [];
+            server.fetch = async (url, init) => { asked.push(String(url)); return good(url, init); };
+            vi.stubGlobal('fetch', server.fetch);
+            expect(await a.collect()).toEqual({ applied: 0, failed: 0, wedged: true });
+            expect(asked).toEqual([]);
+            await untouched();
+        });
+
+        it('another tab pauses syncing over a refused restore while the mailbox is read: the tap stays there', async () => {
+            const { a } = await setUp();
+            await mark(a, { ...refusedUpload, forceSnapshotPending: true });
+            const good = server.fetch;
+            server.fetch = async (url, init) => {
+                if (new URL(String(url), 'https://x.test').pathname === '/api/inbox') await mark(a, (at) => ({ restoreBlocked: at, syncWedged: true }));
+                return good(url, init);
+            };
+            vi.stubGlobal('fetch', server.fetch);
+            expect(await a.collect()).toEqual({ applied: 0, failed: 0, stalled: true });
+            expect([mailbox.waiting.length, replies, await a.state()]).toEqual([1, [], { doses: [['00:00', 'PENDING']], stock: 30 }]);
+        });
+
+        it('another tab pauses syncing over a refused restore between two messages: the second stays in the mailbox', async () => {
+            const { a } = await setUp();
+            await mark(a, { ...refusedUpload, forceSnapshotPending: true });
+            mailbox.waiting.push({ ...mailbox.waiting[0], id: 42 });
+            const good = server.fetch;
+            server.fetch = async (url, init) => {
+                const res = await good(url, init);
+                if (/\/api\/inbox\/41$/.test(String(url))) await mark(a, (at) => ({ restoreBlocked: at, syncWedged: true }));
+                return res;
+            };
+            vi.stubGlobal('fetch', server.fetch);
+            const apply = vi.fn(async () => {});
+            expect(await a.drain(apply)).toEqual({ applied: 1, failed: 0, stalled: true });
+            expect([apply.mock.calls.map(([, id]) => id), mailbox.waiting.map((e) => e.id)]).toEqual([[41], [42]]);
+        });
+
         // This store is to replace the account's, and may never finish a pull: no waiting for one.
         const refusedByOlder = { forceSnapshotPending: true, integrityErrors: 1, importRejected: true, importGen: 'g2' };
         const waiting = { forceSnapshotPending: true, importGen: 'g2', importHonest: 'g2' };
@@ -656,11 +725,7 @@ describe('inbox.js — one mailbox key per account', () => {
             ['waiting, over a saved state that is gone', { ...waiting, importSent: 0 }],
         ])('a restore the server does not have (%s): the tap is applied without a pull', async (_what, marks) => {
             const { a } = await setUp();
-            const db = await new Promise((resolve) => { const r = a.idb.open('medtracker-cloud'); r.onsuccess = () => resolve(r.result); });
-            const tx = db.transaction('sync_meta', 'readwrite');
-            for (const [key, value] of Object.entries(marks)) tx.objectStore('sync_meta').put(value, key);
-            await new Promise((resolve) => { tx.oncomplete = resolve; });
-            db.close();
+            await mark(a, marks);
             server.requests.length = 0;
             expect(await a.collect()).toEqual({ applied: 1, failed: 0 });
             expect(server.requests.some((r) => /GET .*ops/.test(r))).toBe(false);

@@ -589,11 +589,42 @@
     // CloudVault.syncStopped() says why; it is asked on every Settings open and
     // on cloud-boot's 'sync:status'. Never suggests a reset: that would delete
     // what is only here.
+    // The same note tells of a restore the server refused (bd med-pzc6),
+    // CloudVault.restoreRefused(): its records are only here while syncing goes
+    // on, or while syncing is paused because of it (no Try again then).
+    const AFTER_TRY_AGAIN = 'New entries since you restored it stay.';
+    let syncStoppedReads = 0; // only the latest read paints
     let syncRetrying = false;
     let syncRetryFailed = null; // what the last Try again ran into; goes with the note
 
     async function syncStoppedCause(opts) {
         try { return (await window.CloudVault?.syncStopped?.(opts)) || null; } catch (_) { return null; }
+    }
+
+    async function restoreRefused(opts) {
+        try { return (await window.CloudVault?.restoreRefused?.(opts)) || null; } catch (_) { return null; }
+    }
+
+    function syncStoppedWords(cause, restore) {
+        const more = `ask ${window.operatorName()} for more space`;
+        const retry = (full) => (full ? `Save a backup now. Then ${more} and tap Try again.` : 'Save a backup now, then tap Try again.');
+        if (restore?.paused) {
+            return [
+                restore.full ? 'Sync has stopped because the backup you restored doesn’t fit in your account.' : 'Sync has stopped because the server refused the backup you restored.',
+                `Those records are only on this device, and what you entered since may be too. Save a backup now: that file keeps them. Then either ${restore.full ? `${more} and restore that file` : 'restore that file'}, which replaces the records on all your devices, or use “Reset local sync” to go back to your account’s records.`,
+            ];
+        }
+        if (restore) {
+            const replaces = restore.merged ? '' : ` Trying again replaces the older records on all your devices with that backup. ${AFTER_TRY_AGAIN}`;
+            if (cause) return ['Sync has stopped.', `The records you restored and your latest entries are only on this device. ${retry(restore.full || cause === 'full')}${replaces}`];
+            return [
+                restore.full ? 'The backup you restored doesn’t fit in your account.' : 'The server refused the backup you restored.',
+                `Those records are only on this device. New entries still sync. ${retry(restore.full)}${replaces}`,
+            ];
+        }
+        return cause === 'full'
+            ? ['Sync has stopped because your account is full.', `What you logged since then is only on this device. ${retry(true)}`]
+            : ['Sync has stopped because the server refused your latest entries.', `They’re only on this device. ${retry(false)}`];
     }
 
     function syncRetryError() {
@@ -604,6 +635,8 @@
             case 'device-full': return 'That didn’t work: this device may be full. Free up some space, then try again.';
             case 'full': return `That didn’t work: your account is still full. Your entries are still on this device.${tell}`;
             case 'refused': return `That didn’t work: the server refused them again. They’re still on this device.${tell}`;
+            case 'restore-full': return `That didn’t work: it still doesn’t fit in your account. The records are still on this device.${tell}`;
+            case 'restore-refused': return `That didn’t work: the server refused it again. The records are still on this device.${tell}`;
             default: return '';
         }
     }
@@ -612,26 +645,25 @@
         const note = el('importexport-sync-stopped');
         if (!note) return;
         const resetWhen = el('importexport-reset-sync-when'); // before the wait: the page may be gone after it
-        const cause = await syncStoppedCause();
-        const stopped = cause || await syncStoppedCause({ behindStrip: true });
-        if (note.ownerDocument.documentElement?.hasAttribute('data-provider-reload-committed')) return;
-        note.hidden = !cause;
+        const read = ++syncStoppedReads;
+        const [cause, restore] = [await syncStoppedCause(), await restoreRefused()];
+        const stopped = cause || restore || await syncStoppedCause({ behindStrip: true }) || await restoreRefused({ behindStrip: true });
+        if (read !== syncStoppedReads || note.ownerDocument.documentElement?.hasAttribute('data-provider-reload-committed')) return;
+        note.hidden = !cause && !restore;
         resetWhen.textContent = stopped // a reset is not the way out of that
             ? 'What’s only on this device is deleted.'
             : 'Use it if sync is stuck after a failed import.';
-        if (!cause) { syncRetryFailed = null; return; }
-        const full = cause === 'full';
-        el('importexport-sync-stopped-title').textContent = full
-            ? 'Sync has stopped because your account is full.'
-            : 'Sync has stopped because the server refused your latest entries.';
-        el('importexport-sync-stopped-text').textContent = full
-            ? `What you logged since then is only on this device. Save a backup now. Then ask ${window.operatorName()} for more space and tap Try again.`
-            : 'They’re only on this device. Save a backup now, then tap Try again.';
+        if (note.hidden || restore?.paused) syncRetryFailed = null;
+        if (note.hidden) return;
+        const [title, text] = syncStoppedWords(cause, restore);
+        el('importexport-sync-stopped-title').textContent = title;
+        el('importexport-sync-stopped-text').textContent = text;
         const error = el('importexport-sync-stopped-error');
         error.hidden = !syncRetryFailed;
         error.lastElementChild.textContent = syncRetryError();
-        el('importexport-sync-stopped-feedback').hidden = !(document.getElementById('feedback-launcher') && ['full', 'refused'].includes(syncRetryFailed));
+        el('importexport-sync-stopped-feedback').hidden = !(document.getElementById('feedback-launcher') && /full$|refused$/.test(syncRetryFailed) && syncRetryFailed !== 'device-full');
         const btn = el('importexport-sync-stopped-retry');
+        btn.parentElement.hidden = !!restore?.paused;
         btn.disabled = syncRetrying;
         btn.textContent = syncRetrying ? 'Sending…' : 'Try again';
     }
@@ -642,9 +674,13 @@
         syncRetryFailed = null;
         await refreshSyncStopped();
         try {
-            syncRetryFailed = await window.CloudVault.retrySync();
+            const restore = await window.CloudVault.restoreRefused?.({ behindStrip: true }); // unreadable: claim nothing
+            const result = await window.CloudVault.retrySync();
+            // 'restored': seen in the account. A refusal that is merely gone is no proof.
+            if (result !== 'restored') syncRetryFailed = result;
+            if (result === 'restored') safeToast('Your restored backup is now in your account', 'success');
             // null also when the queue still waits, behind other devices' writes or a strip.
-            if (!syncRetryFailed && !(await window.CloudVault.syncStopped({ behindStrip: true }))) safeToast('Syncing again', 'success');
+            else if (!restore && !syncRetryFailed && !(await window.CloudVault.syncStopped({ behindStrip: true }))) safeToast('Syncing again', 'success');
         } catch (e) {
             console.error('Sync retry failed:', e);
             safeToast(e.message || 'Try again failed', 'error');
@@ -667,15 +703,16 @@
         // vault. Release on the not-confirmed path; the confirmed path hands off to
         // setImportBusy(true) which keeps it set.
         importInFlight = true;
-        const stopped = await syncStoppedCause({ behindStrip: true }); // SP5: a reset is not the way out of that
+        const restored = await restoreRefused({ behindStrip: true });
+        const stopped = restored || await syncStoppedCause({ behindStrip: true }); // SP5: a reset is not the way out of that
         const confirmed = await safeConfirm(
-            stopped ? 'to keep what’s only on this device.' : 'This device is rebuilt from the server.',
+            restored ? 'to keep the records you restored.' : stopped ? 'to keep what’s only on this device.' : 'This device is rebuilt from the server.',
             null,
             {
                 title: 'Reset local sync?', icon: 'refresh', confirmLabel: 'Reset', destructive: true,
                 ...(stopped && { link: { label: 'Save a backup first', onClick: () => { openExportSheet(); } } }),
                 facts: [
-                    { text: stopped ? 'Everything entered here that hasn’t synced' : 'Changes on this device not synced yet', gone: true },
+                    { text: restored ? 'The records you restored on this device, and anything not synced yet' : stopped ? 'Everything entered here that hasn’t synced' : 'Changes on this device not synced yet', gone: true },
                     { text: 'Everything already on the server' },
                     { text: 'Telegram messages still waiting for the app' },
                 ],
