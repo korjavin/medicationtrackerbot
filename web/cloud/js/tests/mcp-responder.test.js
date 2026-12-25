@@ -489,11 +489,12 @@ describe('mcp-responder dispatch', () => {
         const med = { clientTs: 1, deleted: false, dosage: '1', schedule: '{"type":"as_needed"}', created_at: '2026-07-10T06:05:00.000Z' };
         await records.put('medication', { ...med, recordId: '1', name: 'Dated', start_date: '2026-07-01T00:00:00.000Z' });
         await records.put('medication', { ...med, recordId: '2', name: 'Undated' });
-        // As a course begun while the account was in Berlin keeps it.
-        await records.put('medication', { ...med, recordId: '3', name: 'Moved', start_date: '2026-07-01T00:00+02:00' });
+        // As courses begun while the account was in Berlin keep it, and one sent with a space.
+        const firstDays = ['2026-07-01T00:00+02:00', '2026-07-01T05:00+02:00', '2026-07-01 00:00:00Z'];
+        for (const [i, day] of firstDays.entries()) await records.put('medication', { ...med, recordId: String(i + 3), name: `Moved ${i}`, start_date: day });
         const text = JSON.stringify((await call('health.brief', {}, 'read_only')).result);
         expect(text).toMatch(/"name":"Dated"[^}]*"started_at":"2026-07-01T00:00:00.000Z"/);
-        expect(text).toMatch(/"name":"Moved"[^}]*"started_at":"2026-07-01T00:00\+02:00"/);
+        for (const day of firstDays) expect(text).toContain(`"started_at":"${day}"`);
         expect(text).toMatch(/"name":"Undated"[^}]*"started_at":"2026-07-10T02:05:00-04:00"/);
       });
 

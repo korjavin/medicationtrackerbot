@@ -642,11 +642,11 @@ export function normalizeRelativeDates(op, input, nowMs, timeZone) {
 const MOMENT = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/;
 const UTC_IN_TEXT = /\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?Z/g;
 // Stored as a moment, but meant as a calendar day: an offset could turn it into
-// the day before. In health.brief `started_at` is a medicine's first day (kept
-// as midnight, UTC or with an offset), or the moment it was added if it has none.
+// the day before. In health.brief `started_at` is a medicine's first day, or
+// the moment it was added if it has none: that one is in UTC, and not midnight.
 const DAY_FIELDS = new Set(['start_date', 'end_date', 'scheduled_date', 'goal_date']);
 const isDayField = (op, key, value) => DAY_FIELDS.has(key)
-  || (op.id === 'health.brief' && key === 'started_at' && /T00:00(:00(\.0+)?)?(Z|[+-]\d{2}:?\d{2})$/.test(value));
+  || (op.id === 'health.brief' && key === 'started_at' && !/T(?!00:00(:00(\.0+)?)?Z).*Z$/.test(value));
 
 function localMoment(iso, timeZone) {
   const ms = Date.parse(iso);
