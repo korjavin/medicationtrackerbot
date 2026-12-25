@@ -370,7 +370,7 @@ export async function renderEmergencyKit(app, ctx) {
           </div>
           <p>Keep it somewhere other than this device: printed, or in a password manager.</p>`,
           '<span class="wg-chip wg-chip--warn wg-chip--sm" id="kit-save-chip">Not saved</span>', ' id="kit-save-lead"')}
-        <button type="button" id="kit-saved" class="wg-choice wg-choice--check" aria-pressed="false"><span>I saved my Emergency Kit<span class="wg-choice__sub">Somewhere other than this device</span></span></button>
+        <button type="button" id="kit-saved" class="wg-choice wg-choice--check" role="checkbox" aria-checked="false"><span>I saved my Emergency Kit<span class="wg-choice__sub">Somewhere other than this device</span></span></button>
         <div class="wg-note wg-note--warn" id="kit-risk" hidden><i class="wg-ico" data-icon="alert"></i><div class="wg-note__body"><span><b>We didn't see a download or print here.</b> That's fine if you saved it another way. Settings will show a reminder until you do.</span></div></div>
         <p class="wizard-error" id="kit-error" hidden></p>
       </div>
@@ -394,7 +394,7 @@ export async function renderEmergencyKit(app, ctx) {
   // the synced emergencykit record gets (kit-state.js) — Settings keeps a
   // reminder for an `ack` until a kit is actually produced.
   let produced = null; // { how: 'download' | 'print', at }
-  const ticked = () => choice.getAttribute('aria-pressed') === 'true';
+  const ticked = () => choice.getAttribute('aria-checked') === 'true';
   const sync = () => {
     button.disabled = !ticked();
     q('#kit-hint').hidden = ticked();
@@ -412,12 +412,12 @@ export async function renderEmergencyKit(app, ctx) {
     hydrate();
     // The download/print IS the confirmation — tick it for the user (med-eas.47);
     // it stays a toggle.
-    choice.setAttribute('aria-pressed', 'true');
+    choice.setAttribute('aria-checked', 'true');
     sync();
   };
 
   choice.addEventListener('click', () => {
-    choice.setAttribute('aria-pressed', String(!ticked()));
+    choice.setAttribute('aria-checked', String(!ticked()));
     sync();
   });
   q('#kit-download').addEventListener('click', () => {

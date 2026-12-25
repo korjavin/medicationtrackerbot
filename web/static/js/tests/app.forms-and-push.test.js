@@ -52,7 +52,7 @@ describe('app.js form submissions and push modal behavior', () => {
       window.showMedicationConfirmModal(['10', '20'], ['A', 'B'], '2026-02-27T10:00:00Z');
 
       const checks = document.querySelectorAll('.med-confirm-check');
-      checks[1].setAttribute('aria-pressed', 'false');
+      checks[1].setAttribute('aria-checked', 'false');
 
       await window.confirmSelectedMedications();
 
@@ -90,7 +90,7 @@ describe('app.js form submissions and push modal behavior', () => {
       window.showMedicationConfirmModal([10, 20], ['A', 'B'], '2026-02-27T10:00:00Z', 'confirm', [100, 200]);
 
       const checks = document.querySelectorAll('.med-confirm-check');
-      checks[1].setAttribute('aria-pressed', 'false');
+      checks[1].setAttribute('aria-checked', 'false');
 
       await window.confirmSelectedMedications();
 
@@ -123,7 +123,7 @@ describe('app.js form submissions and push modal behavior', () => {
       window.showMedicationConfirmModal([10, 20], ['A', 'B'], '2026-02-27T10:00:00Z', 'confirm', [100, 200]);
 
       const checks = document.querySelectorAll('.med-confirm-check');
-      checks[1].setAttribute('aria-pressed', 'false');
+      checks[1].setAttribute('aria-checked', 'false');
 
       await window.skipSelectedMedications();
 

@@ -25,6 +25,8 @@
   The kit's --wg-kb-h token (its phone stage's simulated keyboard) is not ported.
 - .wg-btn--ghost:hover sits under @media (hover:hover): a touch tap left the app-bar gear with a sticky
   hover background after navigating away (med-av5l).
+- .wg-choice--check is a role=checkbox whose state is aria-checked, not the kit's aria-pressed: TalkBack on a
+  new WebView does not say whether an aria-pressed button is on when it gets the focus (med-mgbv).
 - The app-only first-run overlay (.wg-firstrun-*) rules sit at the end of this file. */
 .wg-btn,.wg-input,.wg-row,.wg-setting,.wg-choice,.wg-dialog,.wg-sheet,.wg-tile,.wg-seg,.wg-stepper,.wg-daynav,.wg-code,.wg-file,.wg-toast,.wg-tabbar,.wg-pick,.wg-pickfield,.wg-menu,button.wg-card{box-sizing:border-box}
 .wg-app{position:relative;display:flex;flex-direction:column;height:100%;overflow:hidden;background:var(--wg-bg-screen);color:var(--wg-fg-1);font-family:var(--wg-font-ui);font-size:var(--wg-fs-md);-webkit-font-smoothing:antialiased}
@@ -130,13 +132,13 @@ button.wg-card{width:100%;text-align:left;cursor:pointer;font:inherit;color:inhe
 .wg-choices{display:flex;flex-direction:column;gap:6px}
 .wg-choice{display:flex;align-items:center;gap:12px;width:100%;min-height:48px;padding:10px 14px;border-radius:14px;border:1px solid var(--wg-line-strong);background:var(--wg-bg-card);color:var(--wg-fg-1);font:500 var(--wg-fs-md)/1.35 var(--wg-font-ui);text-align:left;cursor:pointer}
 .wg-choice::before{content:"";width:18px;height:18px;border-radius:50%;border:2px solid var(--wg-fg-4);flex-shrink:0}
-.wg-choice[aria-pressed=true]{border-color:rgba(251,189,13,.6);background:linear-gradient(180deg,rgba(251,189,13,.12),rgba(251,189,13,.04)),var(--wg-bg-card)}
+.wg-choice[aria-pressed=true],.wg-choice--check[aria-checked=true]{border-color:rgba(251,189,13,.6);background:linear-gradient(180deg,rgba(251,189,13,.12),rgba(251,189,13,.04)),var(--wg-bg-card)}
 .wg-choice[aria-pressed=true]::before{border-color:var(--wg-sun);background:radial-gradient(circle,var(--wg-sun) 0 45%,transparent 50%)}
 .wg-choice__sub{display:block;margin-top:2px;font-size:var(--wg-fs-xs);color:var(--wg-fg-3)}
 .wg-choice--check::before{border-radius:6px}
-.wg-choice--check[aria-pressed=true]::before{background:var(--wg-sunfill);border-color:transparent;-webkit-mask:none}
-.wg-choice--check[aria-pressed=true]{position:relative}
-.wg-choice--check[aria-pressed=true]::after{content:"";position:absolute;left:20px;top:50%;width:5px;height:10px;margin-top:-7px;border:solid var(--wg-fg-on-sun);border-width:0 2px 2px 0;transform:rotate(45deg)}
+.wg-choice--check[aria-checked=true]::before{background:var(--wg-sunfill);border-color:transparent;-webkit-mask:none}
+.wg-choice--check[aria-checked=true]{position:relative}
+.wg-choice--check[aria-checked=true]::after{content:"";position:absolute;left:20px;top:50%;width:5px;height:10px;margin-top:-7px;border:solid var(--wg-fg-on-sun);border-width:0 2px 2px 0;transform:rotate(45deg)}
 .wg-choice__trail{margin-left:auto;flex-shrink:0}
 /* list + rows */
 .wg-list{display:flex;flex-direction:column;background:var(--wg-bg-card);border:1px solid var(--wg-line);border-radius:var(--wg-r-lg);box-shadow:var(--wg-sh-card);overflow:hidden}

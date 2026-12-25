@@ -2081,7 +2081,7 @@ async function _archiveMedApi(med, opts) {
 
 // Take sheet (kit M2). One sheet, three modes: confirm (primary "Take N",
 // Snooze/Skip ghost actions), edit ("Update") and log_past ("Log"). Each row
-// is a .wg-choice--check toggle button; `.med-confirm-check[aria-pressed]`
+// is a .wg-choice--check checkbox; `.med-confirm-check[aria-checked]`
 // is the selection the meds-history.js write handlers read.
 const MED_CONFIRM_PRIMARY = { confirm: 'Take', edit: 'Update', log_past: 'Log' };
 const MED_CONFIRM_EYEBROW = { confirm: 'Time for meds', edit: 'Edit intake', log_past: 'Log intake' };
@@ -2101,7 +2101,7 @@ function _syncMedConfirmPrimary(mode) {
     actionBtn.replaceChildren(MED_CONFIRM_PRIMARY[mode] || MED_CONFIRM_PRIMARY.confirm);
     // Edit counts only a group ("Update 2", MT3 · group).
     if (mode === 'log_past' || (mode === 'edit' && document.querySelectorAll('#med-confirm-list .med-confirm-check').length < 2)) return;
-    const n = document.querySelectorAll('#med-confirm-list .med-confirm-check[aria-pressed="true"]').length;
+    const n = document.querySelectorAll('#med-confirm-list .med-confirm-check[aria-checked="true"]').length;
     actionBtn.append(' ', _medsEl('span', 'wg-btn__count', String(n)));
 }
 
@@ -2118,7 +2118,8 @@ function _buildMedConfirmChoice(index, name, med, mode, state) {
     btn.type = 'button';
     btn.dataset.index = String(index);
     if (state) btn.dataset.state = state;
-    btn.setAttribute('aria-pressed', 'true');
+    btn.setAttribute('role', 'checkbox');
+    btn.setAttribute('aria-checked', 'true');
     const label = _medsEl('span', '', name);
     if (med && med.dosage) label.appendChild(_medsEl('span', 'wg-choice__sub', med.dosage));
     btn.appendChild(label);
@@ -2131,7 +2132,7 @@ function _buildMedConfirmChoice(index, name, med, mode, state) {
         }
     }
     btn.addEventListener('click', () => {
-        btn.setAttribute('aria-pressed', btn.getAttribute('aria-pressed') === 'true' ? 'false' : 'true');
+        btn.setAttribute('aria-checked', btn.getAttribute('aria-checked') === 'true' ? 'false' : 'true');
         _syncMedConfirmPrimary(mode);
     });
     return btn;

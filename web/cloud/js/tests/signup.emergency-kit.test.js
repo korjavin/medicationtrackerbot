@@ -82,7 +82,7 @@ async function mountKit(ctx = CTX) {
   return app;
 }
 
-const pressed = (app) => app.querySelector('#kit-saved').getAttribute('aria-pressed');
+const ticked = (app) => app.querySelector('#kit-saved').getAttribute('aria-checked');
 const stash = () => JSON.parse(dom.window.localStorage.getItem(STASH));
 
 describe('Emergency Kit page: one page, "I saved it" at the user\'s own risk', () => {
@@ -91,7 +91,7 @@ describe('Emergency Kit page: one page, "I saved it" at the user\'s own risk', (
     expect(app.querySelector('h1').textContent).toBe('Save your Emergency Kit');
     expect(app.querySelectorAll('details.wg-disc')).toHaveLength(3);
     expect(app.querySelector('input[type=checkbox]')).toBeNull();
-    expect(app.querySelector('#kit-saved').classList.contains('wg-choice--check')).toBe(true);
+    expect(app.querySelector('#kit-saved').matches('.wg-choice--check[role="checkbox"]:not([aria-pressed])')).toBe(true);
     expect(app.querySelector('.wg-pagefoot #kit-continue')).not.toBeNull();
     expect(app.querySelector('#kit-download')).not.toBeNull();
     expect(app.querySelector('#kit-print')).not.toBeNull();
@@ -110,7 +110,7 @@ describe('Emergency Kit page: one page, "I saved it" at the user\'s own risk', (
 
   it('keeps Continue disabled, with the hint, until "I saved it" is ticked', async () => {
     const app = await mountKit();
-    expect(pressed(app)).toBe('false');
+    expect(ticked(app)).toBe('false');
     expect(app.querySelector('#kit-continue').disabled).toBe(true);
     expect(app.querySelector('#kit-hint').hidden).toBe(false);
     expect(app.querySelector('#kit-save-chip').textContent).toBe('Not saved');
@@ -122,7 +122,7 @@ describe('Emergency Kit page: one page, "I saved it" at the user\'s own risk', (
     const app = await mountKit();
     app.querySelector('#kit-saved').click();
 
-    expect(pressed(app)).toBe('true');
+    expect(ticked(app)).toBe('true');
     expect(app.querySelector('#kit-continue').disabled).toBe(false);
     expect(app.querySelector('#kit-hint').hidden).toBe(true);
     expect(app.querySelector('#kit-risk').hidden).toBe(false);
@@ -143,7 +143,7 @@ describe('Emergency Kit page: one page, "I saved it" at the user\'s own risk', (
     expect(app.querySelector('#kit-save-chip').textContent).toBe('Saved');
     expect(app.querySelector('#kit-save-chip').classList.contains('wg-chip--ok')).toBe(true);
     expect(app.querySelector('#kit-save-desc').textContent).toMatch(/^Downloaded .+ · HTML, \d+ KB$/);
-    expect(pressed(app)).toBe('true');
+    expect(ticked(app)).toBe('true');
     expect(app.querySelector('#kit-risk').hidden).toBe(true);
     expect(app.querySelector('#kit-continue').disabled).toBe(false);
 
@@ -194,7 +194,7 @@ describe('Emergency Kit page: one page, "I saved it" at the user\'s own risk', (
     app.querySelector('#kit-download').click();
 
     expect(printed).toHaveLength(1);
-    expect(pressed(app)).toBe('true');
+    expect(ticked(app)).toBe('true');
   });
 
   it('recover / regenerate render the same page and hand Continue to the caller', async () => {
