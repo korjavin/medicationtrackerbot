@@ -17,9 +17,15 @@ export function tiedSessions(a, b) {
   return !a.deleted && !b.deleted && a.clientTs > 0 && a.clientTs === b.clientTs;
 }
 
+// One stamp, one of the two deleted: the delete wins (bd med-m7ts). Any stamp: a
+// delete is never a day the app filled in.
+export function deleteTie(a, b) {
+  return a.clientTs === b.clientTs && !a.deleted !== !b.deleted;
+}
+
 // The sync reducer for 'workoutsession' (sync.js MERGE_POLICY): a finished
 // workout beats an unfinished one, anything else is plain clientTs LWW, a delete
-// on either side included. The whole row wins, no fields are mixed.
+// on either side included (at one stamp: the delete). The whole row wins, no fields are mixed.
 // Two live rows with one stamp are ordinary: devices that each repair their own
 // copy over the same unfinished row stamp alike (sync.js repairStamp). There a
 // reopen or skip beats the finish it was made on, then the larger body, so every
@@ -27,6 +33,7 @@ export function tiedSessions(a, b) {
 export function mergeWorkoutSession(local, incoming) {
   if (!local || finishStands(incoming, local)) return incoming;
   if (finishStands(local, incoming)) return local;
+  if (deleteTie(local, incoming)) return incoming.deleted ? incoming : local;
   if (!tiedSessions(local, incoming)) return incoming.clientTs > local.clientTs ? incoming : local;
   const after = (r) => !!r.completed_at && r.status !== 'completed';
   if (after(local) !== after(incoming)) return after(incoming) ? incoming : local;

@@ -20,6 +20,7 @@ async function person(server, ctx, { old = false } = {}) {
     vi.doMock('../../../domain/workoutsession.js', () => ({
       finishStands: () => false,
       tiedSessions: () => false,
+      deleteTie: () => false,
       mergeWorkoutSession: (local, incoming) => (!local || incoming.clientTs > local.clientTs ? incoming : local),
     }));
   }
@@ -356,6 +357,43 @@ describe('what a person does on purpose still counts', () => {
       expect(!!(await d.session()).deleted).toBe(deleted);
       expect(await d.logs()).toEqual(['Bench']);
     }
+  });
+});
+
+// bd med-m7ts, ruling 6: a fast clock starts it, a repairs its unsent finish one
+// above that, c deletes the open workout without knowing, at the same stamp.
+describe('a delete at the stamp of a live row', () => {
+  it.each(['finish', 'delete'])('is deleted on every device, the %s arriving first', async (first) => {
+    const { server, a, b, id, finish, fresh } = await setup();
+    const c = await fresh();
+    await b.at(7200e3, (w) => w.startSession(id));
+    await b.sync1();
+    await finish(100);
+    await c.sync1();
+    await pullOnly(server, a);
+    c.use();
+    await c.remove(300);
+    const [mine, gone] = [await a.session(), await c.session()];
+    expect([mine.clientTs, !!mine.completed_at, gone.deleted]).toEqual([gone.clientTs, true, true]);
+    for (const d of first === 'finish' ? [a, c, b] : [c, a, b]) await d.sync1();
+    await a.settle(b, c);
+    for (const d of [a, b, c, await fresh()]) expect(await d.session()).toMatchObject({ deleted: true, clientTs: gone.clientTs });
+    const sent = server.requests.filter((r) => r === 'POST ops').length;
+    await a.settle(b, c);
+    expect(server.requests.filter((r) => r === 'POST ops').length).toBe(sent);
+  });
+
+  it.each([
+    ['an unsent delete stays and keeps its stamp', true],
+    ['an unsent edit goes', false],
+  ])('in a snapshot: %s', async (_what, mineDeleted) => {
+    const { a } = await setup();
+    const { recordId, ...rest } = await a.session();
+    const at = (deleted) => ({ ...(deleted ? {} : rest), recordId, recordType: 'workoutsession', clientTs: T + 500, deleted });
+    await a.records.put('workoutsession', at(mineDeleted));
+    await a.sync.replaceAllRecords([at(!mineDeleted)], { reduceAcked: true, newerWins: true });
+    expect(await a.session()).toMatchObject({ deleted: true, clientTs: T + 500 });
+    expect((await a.sync.getSyncStatus()).pendingCount).toBe(mineDeleted ? 1 : 0);
   });
 });
 
