@@ -542,6 +542,94 @@ describe('mcp-responder dispatch', () => {
         expect([(await records.list('intake'))[0].taken_at, (await records.list('bp'))[0].measured_at, (await records.list('foodlog'))[0].eaten_at]).toEqual([want, want, want]);
       });
 
+      describe('and beside a taken dose how long ago that was, counted by the app', () => {
+        const PRN = { recordId: '1', clientTs: 1, deleted: false, name: 'Ibuprofen', dosage: '1', schedule: '{"type":"as_needed"}', created_at: '2026-07-01T00:00:00.000Z' };
+        const dose = (takenAt, id = 'intake-1-5') => ({ recordId: id, clientTs: 1, deleted: false, medication_id: '1', status: 'TAKEN', source: 'manual', scheduled_at: takenAt, taken_at: takenAt });
+
+        // 18:00 on the evening before, 08:00 on the morning after: 14 hours on the wall.
+        it.each([
+          ['Europe/Berlin', 'autumn', '2026-10-24T16:00:00.000Z', '2026-10-25T07:00:00Z', '15 h ago', '2026-10-25T08:00:00+01:00 (Sunday)'],
+          ['Europe/Berlin', 'spring', '2027-03-27T17:00:00.000Z', '2027-03-28T06:00:00Z', '13 h ago', '2027-03-28T08:00:00+02:00 (Sunday)'],
+          ['America/New_York', 'autumn', '2026-10-31T22:00:00.000Z', '2026-11-01T13:00:00Z', '15 h ago', '2026-11-01T08:00:00-05:00 (Sunday)'],
+          ['America/New_York', 'spring', '2027-03-13T23:00:00.000Z', '2027-03-14T12:00:00Z', '13 h ago', '2027-03-14T08:00:00-04:00 (Sunday)'],
+        ])('%s, over the %s change', async (account, _season, takenAt, at, ago, clock) => {
+          const { records, dispatcher, call } = await setup({ account, device: 'UTC', at });
+          await records.put('medication', PRN);
+          await records.put('intake', dose(takenAt));
+          const list = await call('medications.list', {}, 'read_only');
+          expect(list).toMatchObject({ result: [{ last_taken_ago: ago }], counted_at: clock });
+          expect((await dispatcher.handle('mcp_help', {})).current_time).toBe(clock);
+          expect(await call('medications.history', {}, 'read_only')).toMatchObject({ result: [{ taken_ago: ago }], counted_at: clock });
+          expect(await call('medications.doses.list', {}, 'read_only')).toMatchObject({ result: [{ takenAgo: ago }], counted_at: clock });
+          const analysis = await call('health.analyze_cardiovascular', {}, 'read_only');
+          expect(analysis.counted_at).toBe(clock);
+          expect(analysis.result.medications.intake_log).toMatchObject([{ taken_ago: ago }]);
+        });
+
+        it.each([
+          [0, 'just now'], [59, 'just now'], [60, '1 min ago'], [3599, '59 min ago'], [3600, '1 h ago'],
+          [14 * 3600 + 5 * 60 + 59, '14 h 5 min ago'], [48 * 3600 - 1, '47 h 59 min ago'], [48 * 3600, '2 days ago'],
+          [74 * 3600 + 1800, '3 days 2 h ago'],
+          [-1, undefined], // still ahead
+        ])('%i seconds: %s', async (seconds, ago) => {
+          const at = '2026-12-25T12:00:00Z';
+          const { records, call } = await setup({ account: 'Europe/Berlin', device: 'UTC', at });
+          await records.put('medication', PRN);
+          await records.put('intake', dose(new Date(Date.parse(at) - seconds * 1000).toISOString()));
+          const answer = await call('medications.list', {}, 'read_only');
+          expect(answer.result[0].last_taken_at).toMatch(/\+01:00$/);
+          expect(answer.result[0].last_taken_ago).toBe(ago);
+          expect('last_taken_ago' in answer.result[0]).toBe(ago !== undefined);
+          expect('counted_at' in answer).toBe(ago !== undefined);
+        });
+
+        it('nothing beside no time, an unreadable one or one without a zone, and no counted_at in an answer without a dose', async () => {
+          const rows = [{ taken_at: null }, { taken_at: '2026-13-45T07:05:00Z' }, { taken_at: '2026-12-20T12:00' }, { last_taken_at: undefined }, { scheduled_at: '2026-12-20T12:00:00Z', measured_at: '2026-12-20T12:00:00Z' }];
+          const answer = async (router) => createDispatcher({ router: Object.assign(router, { accountTimeZone: async () => 'UTC' }), now: () => Date.parse('2026-12-25T12:00:00Z') })
+            .handle('mcp_call', { operation_id: 'medications.history' });
+          expect(await answer(async () => rows)).toEqual({ status: 'ok', result: rows, api_calls: 1 });
+          // The rows may be the page's own: they stay as they are. A row that has the key keeps it.
+          const own = Object.freeze([Object.freeze({ taken_at: '2026-12-25T11:00:00Z' }), Object.freeze({ taken_ago: 'mine', taken_at: '2026-12-25T11:00:00Z' })]);
+          expect((await answer(async () => own)).result).toEqual([{ taken_at: '2026-12-25T11:00:00Z', taken_ago: '1 h ago' }, own[1]]);
+          expect(own[0]).toEqual({ taken_at: '2026-12-25T11:00:00Z' });
+        });
+
+        it('a Telegram message handled hours later counts from the moment it was sent', async () => {
+          const records = createInMemoryRecordsPort();
+          await records.put('settings', { recordId: 'settings', clientTs: 1, deleted: false, timezone: 'Europe/Berlin' });
+          await records.put('medication', PRN);
+          await records.put('intake', dose('2026-10-24T16:00:00.000Z'));
+          const now = () => Date.parse('2026-10-25T12:00:00Z');
+          const dispatcher = createDispatcher({ router: createApiRouter(null, { records, now, timeZone: 'UTC' }), now, saidAt: () => Date.parse('2026-10-25T07:00:00Z') });
+          const ask = () => dispatcher.handle('mcp_call', { operation_id: 'medications.history', params: {} });
+          expect(await ask()).toMatchObject({ counted_at: '2026-10-25T08:00:00+01:00 (Sunday)', result: [{ taken_ago: '15 h ago' }] });
+          // One taken between the message and its handling is ahead of that moment.
+          await records.put('intake', dose('2026-10-25T10:00:00.000Z', 'intake-1-6'));
+          expect((await ask()).result.map((r) => r.taken_ago).sort()).toEqual(['15 h ago', undefined]);
+        });
+
+        it('a row sent back with it stores the time and never the phrase', async () => {
+          const { records, dispatcher, call } = await setup({ account: 'Europe/Berlin', device: 'UTC', at: '2026-10-25T07:00:00Z' });
+          await records.put('medication', PRN);
+          await records.put('intake', dose('2026-10-24T16:00:00.000Z'));
+          const [row] = (await call('medications.history', {}, 'read_only')).result;
+          expect(row.taken_ago).toBe('15 h ago');
+          await call('medications.intake.update', { updates: [{ ...row, taken_ago: '3 h ago' }] });
+          expect((await records.list('intake')).map((r) => r.taken_at)).toEqual(['2026-10-24T16:00:00.000Z']);
+          await call('medications.doses.act', { ...row, occ_ids: [row.id], action: 'edit_time', taken_at: '2026-10-24T18:30:00+02:00' });
+          expect((await records.list('intake')).map((r) => r.taken_at)).toEqual(['2026-10-24T16:30:00.000Z']);
+          const logged = await call('medications.log_past', { ...row, taken_at: '2026-10-24T12:00:00+02:00' });
+          expect(logged).toMatchObject({ result: { taken_ago: '21 h ago' }, counted_at: '2026-10-25T08:00:00+01:00 (Sunday)' });
+          const [med] = (await call('medications.list', {}, 'read_only')).result;
+          expect(med.last_taken_ago).toBe('14 h 30 min ago');
+          await dispatcher.handle('mcp_call', { operation_id: 'medications.update', mode: 'write', intent: 'x', path_params: { id: med.id }, body: { ...med, dosage: '2', counted_at: 'x' } });
+          await call('medications.create', { ...med, name: 'Copy' });
+          expect(await records.list('intake')).toHaveLength(2);
+          expect((await records.list('medication')).map((m) => m.dosage).sort()).toEqual(['1', '2']);
+          for (const type of ['intake', 'medication']) expect(JSON.stringify(await records.list(type))).not.toMatch(/ago|counted_at/i);
+        });
+      });
+
       it('a refusal that names a planned dose does so too', async () => {
         const { call } = await setup({ account: 'Europe/Berlin', device: 'UTC', at: '2026-07-10T12:00:00Z' });
         await call('medications.create', { name: 'Ibuprofen', dosage: '1', schedule: '{"type":"daily","times":["20:00"]}', start_date: '2026-07-10' });
@@ -560,6 +648,7 @@ describe('mcp-responder dispatch', () => {
         const [watch] = await records.list('miband');
         await records.put('miband', { ...watch, recordId: 'recent', clientTs: 1, source_start_ms: now() - 7200000, source_end_ms: now() - 3600000 });
         await records.put('medication', { recordId: '901', clientTs: 1, deleted: false, name: 'Evening', dosage: '1', schedule: '{"type":"daily","times":["20:00"]}', created_at: '2026-07-01T06:00:00.000Z' });
+        await records.put('intake', { recordId: 'intake-901-1', clientTs: 1, deleted: false, medication_id: '901', status: 'TAKEN', source: 'manual', scheduled_at: '2026-07-08T09:30:00.000Z', taken_at: '2026-07-08T09:30:00.000Z' });
         const router = createApiRouter(null, { records, now, timeZone: 'UTC' });
         let raw;
         const spy = Object.assign(async (...args) => { raw = structuredClone(await router(...args)); return raw; }, router);
@@ -582,11 +671,13 @@ describe('mcp-responder dispatch', () => {
         const zoned = []; // the router's answer names the account's zone
         const named = []; // and the assistant's does
         const local = new Set();
+        const AGO = { taken_at: 'taken_ago', last_taken_at: 'last_taken_ago', takenAt: 'takenAgo' };
+        const counted = []; // the operations that say how long ago a dose was
         const walk = (op, key, before, after) => {
           if (before && typeof before === 'object') {
             expect(before).not.toBeInstanceOf(Date);
             const keys = Object.keys(before).filter((k) => !['tz', 'timeZone'].includes(k));
-            expect(Object.keys(after)).toEqual(keys);
+            expect(Object.keys(after)).toEqual(keys.flatMap((k) => (AGO[k] && Date.parse(before[k]) <= now() ? [k, AGO[k]] : [k])));
             for (const k of keys) walk(op, Array.isArray(before) ? key : k, before[k], after[k]);
             return;
           }
@@ -602,7 +693,8 @@ describe('mcp-responder dispatch', () => {
         for (const op of CATALOG.filter((o) => o.risk === 'read')) {
           const given = PARAMS[op.id] || {};
           const inPath = (op.path_params || []).length > 0;
-          const { result } = await dispatcher.handle('mcp_call', { operation_id: op.id, [inPath ? 'path_params' : 'params']: given });
+          const { result, counted_at: countedAt } = await dispatcher.handle('mcp_call', { operation_id: op.id, [inPath ? 'path_params' : 'params']: given });
+          if (countedAt) counted.push(op.id);
           walk(op, '', raw, result);
           if (JSON.stringify(raw).includes('Europe/Berlin')) zoned.push(op.id);
           if (JSON.stringify(result).includes('Europe/Berlin')) named.push(op.id);
@@ -610,6 +702,7 @@ describe('mcp-responder dispatch', () => {
         expect(wrong).toEqual([]);
         expect(zoned).toEqual(expect.arrayContaining(['medications.doses.list', 'trackers.list']));
         expect(named).toEqual(['medications.tz_plan.current']);
+        expect(counted.sort()).toEqual(['health.analyze_cardiovascular', 'medications.doses.list', 'medications.history', 'medications.list']);
         // Not a walk over empty lists: an operation that showed no moment is
         // named here on purpose, because it has none or no row in this vault.
         expect(CATALOG.filter((o) => o.risk === 'read' && !local.has(o.id)).map((o) => o.id).sort()).toEqual([
@@ -758,6 +851,7 @@ describe('mcp-responder dispatch', () => {
         expect((await records.list('intake')).filter((r) => r.status === 'TAKEN')).toEqual([]);
         const answer = await call('medications.doses.act', { ...take, early: true });
         expect(answer.result.tell_user).toMatch(/^✅ A: today's 20:00 dose is marked as taken\. You won't be reminded of it\./);
+        expect(answer).toMatchObject({ result: { doses: [{ taken_at: '2026-12-24T17:00:00+01:00', taken_ago: 'just now' }] }, counted_at: '2026-12-24T17:00:00+01:00 (Thursday)' });
         expect((await records.list('intake')).filter((r) => r.status === 'TAKEN')).toMatchObject([{ recordId: dose, taken_at: '2026-12-24T16:00:00.000Z' }]);
       });
 
@@ -1000,7 +1094,7 @@ describe('mcp-responder dispatch', () => {
       for (const params of [{}, { topic: 'medications' }, { operation_id: 'medications.log_past' }]) {
         const help = await dispatcher.handle('mcp_help', params);
         expect(help.clock_times).toContain('without Z or offset');
-        expect(JSON.stringify(help).match(/count with the offsets/g)).toHaveLength(1);
+        expect(JSON.stringify(help).match(/never work it out from two clock times.*For any other time, count with the offsets/g)).toHaveLength(1);
       }
     });
 

@@ -1229,7 +1229,12 @@ Claude Desktop ──stdio── cmd/mcpshim ──wss:// ciphertext ──► c
   The zone's name (`tz`, `timeZone`) is left out of the answer; only `medications.tz_plan.current` names zones.
   `current_time` in every `mcp_help` answer has the same form plus the weekday (`2026-12-25T10:10:00+01:00 (Friday)`):
   beside a clock in UTC, models counted the time passed an hour short.
-  `time_passed` next to it says to count with the offsets, for the days around a clock change.
+- **How long ago a dose was** (bd med-55kw): the same copy adds a ready phrase beside every `taken_at`,
+  `last_taken_at` and `takenAt` that is not ahead of the clock: `taken_ago`, `last_taken_ago`, `takenAgo`
+  (`"14 h 5 min ago"`), counted between the two instants, because models subtract the clock times and are an hour
+  off after a clock change. Such an answer carries `counted_at`, the clock it was counted at, in the form of
+  `current_time`; on Telegram that is the time the message was sent. `time_passed` in every `mcp_help` answer says
+  to repeat the phrase and to call again later, and to count any other time with the offsets. Never stored; sent back with a row, the phrase is ignored.
 - **The `mcp_call` envelope** (canonical definition: `createDispatcher` in `web/cloud/js/mcp-responder.js`): `operation_id` (with
   `op` kept as a back-compat alias), `params`, `path_params`, `body`, `mode`, `intent`. The three
   definitions that must stay in lockstep are `web/cloud/js/mcp-responder.js`,

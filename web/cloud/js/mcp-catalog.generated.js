@@ -1188,7 +1188,7 @@ export const CATALOG = [
     "path": "/api/history",
     "risk": "read",
     "description": "List intake log rows over a recent window, filterable by med_id. Each row's status is one of 'PENDING' (not yet due), 'TAKEN' (logged), 'SKIPPED' (user explicitly skipped), or 'MISSED' (passed without action). Use this to find intake_id values for medications.snooze / medications.skip / medications.cancel_intake.",
-    "response_summary": "JSON array of IntakeLog rows with id, medication_id, scheduled_at (RFC3339), taken_at (RFC3339 or null), status (PENDING|TAKEN|SKIPPED|MISSED).",
+    "response_summary": "JSON array of IntakeLog rows with id, medication_id, scheduled_at (RFC3339), taken_at (RFC3339 or null), taken_ago (how long ago that was, counted at the answer's counted_at), status (PENDING|TAKEN|SKIPPED|MISSED).",
     "params_schema": {
       "type": "object",
       "properties": {
@@ -1203,7 +1203,7 @@ export const CATALOG = [
         }
       }
     },
-    "response_example": "[\n  {\"id\": 5012, \"medication_id\": 1, \"scheduled_at\": \"2026-04-29T10:00:00Z\", \"taken_at\": \"2026-04-29T10:05:00Z\", \"status\": \"TAKEN\"},\n  {\"id\": 5013, \"medication_id\": 1, \"scheduled_at\": \"2026-05-06T10:00:00Z\", \"taken_at\": null, \"status\": \"PENDING\"}\n]"
+    "response_example": "[\n  {\"id\": 5012, \"medication_id\": 1, \"scheduled_at\": \"2026-04-29T10:00:00Z\", \"taken_at\": \"2026-04-29T10:05:00Z\", \"taken_ago\": \"14 h 5 min ago\", \"status\": \"TAKEN\"},\n  {\"id\": 5013, \"medication_id\": 1, \"scheduled_at\": \"2026-05-06T10:00:00Z\", \"taken_at\": null, \"status\": \"PENDING\"}\n]"
   },
   {
     "id": "medications.intake.delete",
@@ -1212,7 +1212,7 @@ export const CATALOG = [
     "path": "/api/medications/delete-intake",
     "risk": "write",
     "description": "SKIPS the named coming doses. It never deletes a planned dose: each one stays in the history as skipped, sends no reminder, leaves the stock as it is, and the person can set it back in the app before its time. Tell the person \"skipped\", with the medicine and the time of each dose from the answer. A dose already taken is not changed: the answer names it with status TAKEN and its taken_at, so say that it is recorded as taken, when, and that it can be set back in the app. To stop a medicine, offer to archive it or to give it an end date (medications.update), never a row of skips. Find the ids with medications.doses.list.",
-    "response_summary": "Object {status, skipped_count, requested_count, doses: [{medication, scheduled_at, status, taken_at?}]}. status is 'skipped' when any dose was skipped, else 'unchanged'. doses lists each dose skipped (SKIPPED) and each named one already taken (TAKEN, with taken_at). An id in neither was not found or not an open coming dose: nothing was written for it.",
+    "response_summary": "Object {status, skipped_count, requested_count, doses: [{medication, scheduled_at, status, taken_at?, taken_ago?}]}. status is 'skipped' when any dose was skipped, else 'unchanged'. doses lists each dose skipped (SKIPPED) and each named one already taken (TAKEN, with taken_at). An id in neither was not found or not an open coming dose: nothing was written for it.",
     "required": [
       "intake_ids"
     ],
@@ -1313,7 +1313,7 @@ export const CATALOG = [
     "path": "/api/medications",
     "risk": "read",
     "description": "List the user's medications. By default returns only active medications; pass archived=true for the full set. Use this to find an existing medication's id before update/delete/restock.",
-    "response_summary": "JSON array of Medication rows with id, name, dosage, schedule, archived, supplement, start_date, end_date, inventory_count, rxcui, normalized_name, and optional read-only ema (a saved EU register reference {for_name, substances, revision, data_date, sha256}; dated, not a verification; meaningful only while for_name equals name).",
+    "response_summary": "JSON array of Medication rows with id, name, dosage, schedule, archived, supplement, start_date, end_date, last_taken_at (RFC3339 or null), last_taken_ago (how long ago that was, counted at the answer's counted_at), inventory_count, rxcui, normalized_name, and optional read-only ema (a saved EU register reference {for_name, substances, revision, data_date, sha256}; dated, not a verification; meaningful only while for_name equals name).",
     "params_schema": {
       "type": "object",
       "properties": {
@@ -1323,7 +1323,7 @@ export const CATALOG = [
         }
       }
     },
-    "response_example": "[\n  {\"id\": 1, \"name\": \"Mounjaro\", \"dosage\": \"5 mg\", \"schedule\": \"{\\\"type\\\":\\\"weekly\\\",\\\"days\\\":[6],\\\"times\\\":[\\\"10:00\\\"]}\", \"archived\": false, \"supplement\": false, \"start_date\": \"2026-05-09T00:00:00Z\", \"end_date\": null, \"inventory_count\": 4, \"rxcui\": \"2601723\", \"normalized_name\": \"tirzepatide\"}\n]"
+    "response_example": "[\n  {\"id\": 1, \"name\": \"Mounjaro\", \"dosage\": \"5 mg\", \"schedule\": \"{\\\"type\\\":\\\"weekly\\\",\\\"days\\\":[6],\\\"times\\\":[\\\"10:00\\\"]}\", \"archived\": false, \"supplement\": false, \"start_date\": \"2026-05-09T00:00:00Z\", \"end_date\": null, \"last_taken_at\": \"2026-05-16T10:05:00Z\", \"last_taken_ago\": \"3 days 2 h ago\", \"inventory_count\": 4, \"rxcui\": \"2601723\", \"normalized_name\": \"tirzepatide\"}\n]"
   },
   {
     "id": "medications.log_past",
@@ -1332,7 +1332,7 @@ export const CATALOG = [
     "path": "/api/medications/log-past",
     "risk": "write",
     "description": "Record a single dose of an as-needed medication, or an extra dose of one with planned doses. SIDE EFFECTS: decrements inventory_count and emits a change event. To add future doses, use medications.create with a schedule instead. Find the medication_id via medications.list first. For a medication with planned doses it is refused and nothing is saved unless the call has \"extra\": true. To record a planned dose, also a past one, use medications.doses.act with action \"take\" on the dose from medications.doses.list. If the answer has open_planned_dose, a planned dose near this time is still open. When the person did not clearly say that this was an extra one, ask whether it was that dose, and change nothing until they answer. If it was, do BOTH, or it counts as two doses: medications.confirm_schedule with scheduled_at = its planned_at, medication_ids = [medication_id] and taken_at = this log's taken_at; then medications.intake.update setting this log's id to SKIPPED (not medications.cancel_intake, which leaves it as an open dose). If it was an extra dose, do nothing more.",
-    "response_summary": "IntakeLog object with id, medication_id, scheduled_at, taken_at, status; plus open_planned_dose {occ_id, planned_at} when a planned dose of the same medication near taken_at is still open, absent otherwise.",
+    "response_summary": "IntakeLog object with id, medication_id, scheduled_at, taken_at, taken_ago, status; plus open_planned_dose {occ_id, planned_at} when a planned dose of the same medication near taken_at is still open, absent otherwise.",
     "required": [
       "medication_id",
       "taken_at"
@@ -1358,7 +1358,7 @@ export const CATALOG = [
         }
       }
     },
-    "response_example": "{\"id\": \"intake-manual-1777450000000-482913\", \"medication_id\": 1, \"scheduled_at\": \"2026-04-29T08:05:00.000Z\", \"taken_at\": \"2026-04-29T08:05:00.000Z\", \"status\": \"TAKEN\", \"source\": \"schedule\", \"open_planned_dose\": {\"occ_id\": \"intake-1-1777449600\", \"planned_at\": \"2026-04-29T08:00:00.000Z\"}}"
+    "response_example": "{\"id\": \"intake-manual-1777450000000-482913\", \"medication_id\": 1, \"scheduled_at\": \"2026-04-29T08:05:00.000Z\", \"taken_at\": \"2026-04-29T08:05:00.000Z\", \"taken_ago\": \"25 min ago\", \"status\": \"TAKEN\", \"source\": \"schedule\", \"open_planned_dose\": {\"occ_id\": \"intake-1-1777449600\", \"planned_at\": \"2026-04-29T08:00:00.000Z\"}}"
   },
   {
     "id": "medications.next_intake",
