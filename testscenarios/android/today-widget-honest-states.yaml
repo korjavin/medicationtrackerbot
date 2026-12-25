@@ -15,7 +15,7 @@ invariants:
   - The dose reads Due at 20:00 and Missed from 20:05 (Android may redraw a little late), with the app closed
   - A vault with its own time zone reads the same whatever zone the phone is in, "Updated" included
   - When the list does not cover today, or follows the phone and is for another time zone, it says so, with no medicine name and no count, never "All done"
-  - After erase, sign-out or an account switch every widget reads "Open Med Tracker" and the phone keeps no list
+  - After erase, sign-out or an account switch every widget reads "Open Med Tracker"; no medicine, no dose and no address of an erased account is left in the widget's file, also when the old page still sends a list. A note that there are no medicines may stay
   - A phone without any medicine (erased and opened again, a new install, the last one deleted) reads "Open Med Tracker", "No doses on this phone"; with only as-needed, archived or later-starting medicines it reads "Nothing planned today"
   - A dose taken on the widget just before the last medicine is deleted is still handed to the app
   - After signing in it reads "Open Med Tracker" until the app has set up this phone's reminders, then "Open the app to see today's doses" until the first list comes, never "Nothing planned today" before that

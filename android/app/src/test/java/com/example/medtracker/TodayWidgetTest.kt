@@ -336,6 +336,79 @@ class TodayWidgetTest {
         )) assertTrue(from, last in body(from, to).substringAfterLast(".apply()\n"))
     }
 
+    // The shell with a vault open; not created (no WebView here), as in LocalLogTest.
+    private fun shell(account: String?): MainActivity {
+        val a = org.robolectric.Robolectric.buildActivity(MainActivity::class.java).get()
+        fun field(name: String, v: Any?) = MainActivity::class.java.getDeclaredField(name).apply { isAccessible = true }.set(a, v)
+        field("local", account == null)
+        field("host", account)
+        return a
+    }
+    private fun call(a: MainActivity, method: String, vararg args: Any?) {
+        MainActivity::class.java.declaredMethods.single { it.name == method }.apply { isAccessible = true }.invoke(a, *args)
+    }
+    /** The page of [from] sends [op]: its answer. */
+    private fun page(a: MainActivity, from: String, op: String, args: JSONObject? = null): JSONObject {
+        val out = mutableListOf<String>()
+        val reply = { s: String -> out += s; Unit }
+        val left = runCatching {
+            call(a, "onBridge", JSONObject().put("op", op).put("id", 1).put("args", args).toString(), android.net.Uri.parse("https://$from/"), true, reply)
+        }
+        // Leaving an account ends in loading the next page, and there is no WebView: everything before that has run.
+        if (op != "account.leave") left.getOrThrow()
+        LocalLog.worker.submit(Runnable {}).get()
+        shadowOf(android.os.Looper.getMainLooper()).idle()
+        return JSONObject(out.single())
+    }
+
+    /**
+     * Bd med-3p2h.12: the note "no medicines" may stay after an erase, but not the address of the account erased
+     * or left, also when its page still sends a list. Through the shell's own bridge and exits.
+     */
+    @Test
+    fun noAddressOfAnErasedOrLeftAccountStaysInTheFile() {
+        val none = list().put("days", JSONArray())
+        val local = LocalOrigin.HOST
+        val exits = listOf<Triple<String, String, (MainActivity) -> Unit>>(
+            // Account deleted, or signed out by Switch account: account.leave without args.
+            Triple("a.test", local) { page(it, "a.test", "account.leave") },
+            Triple("a.test", local) { page(it, "a.test", "account.leave", JSONObject().put("then", "local")) },
+            Triple("a.test", local) { page(it, "a.test", "account.leave", JSONObject().put("then", "local").put("forget", true)) },
+            // Another account opened; it ends in loading that page, as above.
+            Triple("a.test", "b.test") { runCatching { call(it, "enterAccount", "https://b.test/", "b.test", false) } },
+            // Erase data on this phone: its address is the same on every phone.
+            Triple(local, local) { assertTrue(page(it, local, "local.reset").getBoolean("result")) },
+        )
+        for ((n, exit) in exits.withIndex()) {
+            val (old, new, leave) = exit
+            val a = shell(old.takeIf { it != local })
+            page(a, old, "notifications.schedule")
+            assertTrue("$n", page(a, old, "widget.set", list()).getJSONObject("result").getBoolean("stored"))
+            assertTrue("$n", file.readText().let { "Candecor" in it && old in it })
+
+            leave(a)
+            assertFalse("$n: the file is gone", file.exists())
+            // The old page's list, still on its way.
+            val late = page(a, old, "widget.set", list())
+            if (old != new) assertEquals("$n", "forbidden", late.getString("error"))
+            else assertFalse("$n", late.getJSONObject("result").getBoolean("stored"))
+            if (old != new) assertEquals("$n", "forbidden", page(a, old, "notifications.schedule").getString("error"))
+            assertFalse("$n: a late list brings nothing back", file.exists())
+
+            // The next page has no medicines: only its own note is there.
+            page(a, new, "notifications.schedule")
+            assertTrue("$n", page(a, new, "widget.set", none).getJSONObject("result").getBoolean("stored"))
+            val text = file.readText()
+            assertTrue("$n", new in text)
+            if (old != new) assertFalse("$n: the old address", old in text)
+            assertFalse("$n: a medicine or a dose", "Candecor" in text || "medId" in text || "slotUnix" in text)
+            assertEquals("$n", Kind.SIGNED_OUT, TodayWidget.frame(c).kind)
+            if (old != new) assertEquals("$n", "forbidden", page(a, old, "widget.set", list()).getString("error"))
+            assertEquals("$n", text, file.readText())
+            Notifications.clear(c)
+        }
+    }
+
     @Test
     fun beforeTheFirstUnlockNothingOpensTheWidgetStore() {
         TodayWidget.set(c, "a.test", list())

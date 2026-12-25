@@ -1153,7 +1153,7 @@ export const PRIVACY_MANIFEST = [
     data: 'The names (with dosage) and planned times of your medication doses for today and the next 6 days, and which are taken or skipped, and the app\'s internal ids for those medicines; after midnight also last evening\'s doses still open. The same whether reminders are on or off. Workout names and measurement times are to join the list later. Never the value of a reading, notes or stock',
     destination: 'A plain-text list in the Android app\'s own storage, outside the vault, and the widget itself: anyone who sees the unlocked home screen can read it, also while the app is locked, and so can the phone\'s home-screen app. It goes to no server and into no phone backup',
     operatorVisibility: 'none',
-    retention: 'Kept only while the widget is on the home screen, until the app stores the next list in its place; deleted when you remove the last widget, sign out, erase the data on the phone or switch account',
+    retention: 'Kept only while the widget is on the home screen, until the app stores the next list in its place; deleted when you remove the last widget, sign out, erase the data on the phone or switch account. While the widget stays and the app has no medicines, also when it starts again after an erase, a note of that is kept instead: the time, the time zone, the widget\'s timing rules and the address of the vault now open, with no medicine, no dose and no address of an erased account',
     activation: 'opt-in',
     activationNote: 'you put the Today widget on your home screen',
     byo: 'n/a',
@@ -1163,7 +1163,7 @@ export const PRIVACY_MANIFEST = [
     userCopy: {
       category: 'device',
       title: 'Today widget on your home screen',
-      detail: 'If your version of the Android app has the Today widget and you put it on your home screen, the app keeps a readable list for it on the phone, outside the encrypted vault: your medicine names, their dosage and planned times for today and the next 6 days, doses from yesterday evening that are still open, and which doses are taken or skipped. The widget shows them to anyone who can see your unlocked home screen, also while the app is locked, and the phone\'s home-screen app can read them. The list is never sent to a server, is not in phone backups and never holds the value of a reading. It is deleted when you remove the last widget, sign out, erase the data on the phone or switch account.',
+      detail: 'If your version of the Android app has the Today widget and you put it on your home screen, the app keeps a readable list for it on the phone, outside the encrypted vault: your medicine names, their dosage and planned times for today and the next 6 days, doses from yesterday evening that are still open, and which doses are taken or skipped. The widget shows them to anyone who can see your unlocked home screen, also while the app is locked, and the phone\'s home-screen app can read them. The list is never sent to a server, is not in phone backups and never holds the value of a reading. It is deleted when you remove the last widget, sign out, erase the data on the phone or switch account. While the widget stays on your home screen and the app has no medicines, for example when it starts again after an erase, the app keeps only a short note saying so, with no medicine, no dose and no address of an erased account.',
     },
   },
 ];

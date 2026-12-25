@@ -586,7 +586,7 @@ tap beside the button opens the app on Today.
   app start when that broadcast was missed; `Notifications.clear` deletes it and redraws every
   widget as "Open Med Tracker"; a widget that fails there never stops the wipe. The first
   `notifications.schedule` after that redraws them as "Open the app to see today's doses", until the list comes. A list without a day (`days: []`, the vault has no medicines) reads "Open Med Tracker" too:
-  so after an erase it stays that way when the page starts again. Logs carry the state, counts and times only.
+  so after an erase it stays that way when the page starts again. That note has the address of the vault now open, never of one erased or left. Logs carry the state, counts and times only.
 - **Take** (from a dose's time on) saves the press for one minute in `shared_prefs/widget-presses.xml`; **Undo**
   (ignored in its first second) only forgets it. Then it goes through `Notifications.press`, the
   notification buttons' path, with the time of the tap: never the vault, the page, the network or a second
