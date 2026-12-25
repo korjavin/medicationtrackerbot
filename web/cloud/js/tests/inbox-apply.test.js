@@ -4575,6 +4575,7 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
             // Part removed, part taken: the person is sent to look.
             it.each([
                 ['the taken one', [SLOT_UNIX], ALREADY_TEXT],
+                ['the taken one, named twice', [SLOT_UNIX, SLOT_UNIX], ALREADY_TEXT],
                 ['a taken and a coming one', [SLOT_UNIX, EVENING], UNSURE_TEXT],
                 ['an unknown one', [EVENING + 60], UNSURE_TEXT],
             ])('the assistant is asked to remove a dose already taken: %s (bd med-kjl9)', async (_name, slots, text) => {

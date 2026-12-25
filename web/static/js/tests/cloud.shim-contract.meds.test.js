@@ -1355,7 +1355,7 @@ describe('ledger v2 — doses regenerated from the cut (bd med-wi09.12)', () => 
         const stored = new Map((await records.listRaw('intake')).map((r) => [r.recordId, { ...r }]));
         const ids = [past, next, orphan, snoozed, taken, slot(day(19, 16)), next, 'intake-manual-1-1'];
         expect(await domain.deleteFutureIntakes(ids)).toEqual({
-            status: 'skipped', skipped_count: 2, requested_count: 8,
+            status: 'skipped', skipped_count: 2, requested_count: 7,
             doses: [
                 ...[day(19, 8), day(20, 8)].map((ms) => ({ medication: 'Metformin', scheduled_at: iso(ms), status: 'SKIPPED' })),
                 { medication: 'Metformin', scheduled_at: iso(day(21, 8)), status: 'TAKEN', taken_at: iso(day(18, 7)) },

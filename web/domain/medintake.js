@@ -1586,7 +1586,7 @@ export function createIntakeDomain({ records, now, timeZone, via = 'app', onBoun
     return {
       status: skipped.length ? 'skipped' : 'unchanged',
       skipped_count: skipped.length,
-      requested_count: intakeIds.length,
+      requested_count: ids.length,
       doses: [...skipped, ...taken].map((d) => ({
         medication: names.get(String(d.medication_id)), scheduled_at: d.scheduled_at, status: d.status, ...(d.taken_at && { taken_at: d.taken_at }),
       })),
