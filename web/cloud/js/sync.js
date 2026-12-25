@@ -675,6 +675,7 @@ export async function replaceAllRecords(input, { reduceAcked = false, epoch, arm
         if (afterLoss) tx.objectStore('sync_meta').put(true, RESTORED_KEY);
         if (newLog === undefined) return;
         const device = tx.objectStore('device');
+        device.delete(PHONE_ZONE_KEY); // it told of the replaced doses
         const had = device.get(LOG_GEN_KEY);
         had.onsuccess = guard(tx, () => {
           // A store without a generation may be one that lost its data and
@@ -2554,6 +2555,9 @@ export function onLocalCommit(fn) {
 //                    has a generation, also in a page that sends nothing; its value is the
 //                    row's stamp. An array: some ids are numbers (a medicine
 //                    from a backup file), and 1 and '1' are two rows.
+//   phoneZone        the phone's zone the doses were last planned in (bd
+//                    med-kr75, apishim.js followDeviceZone).
+export const PHONE_ZONE_KEY = 'phoneZone';
 const LOG_GEN_KEY = 'logGen';
 const LOG_KEEP_KEY = 'logKeep';
 const LOG_FILLED_KEY = 'logFilled';

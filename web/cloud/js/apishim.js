@@ -28,7 +28,7 @@ import {
 import { USER_CONTENT_TYPES, userContentCount } from '../../domain/vault.js';
 import { createGamificationNarrator } from './gamification-narrator.js';
 import {
-  recordsPort, getRecordsChangeCount, ORIGIN_UI, ORIGIN_EXTERNAL, deviceValues, hasCaughtUp, notifyRecordsChanged,
+  recordsPort, getRecordsChangeCount, ORIGIN_UI, ORIGIN_EXTERNAL, PHONE_ZONE_KEY, deviceValues, hasCaughtUp, notifyRecordsChanged,
   pulledThisSession, saveFailure,
 } from './sync.js';
 import * as cloudReminders from './reminders.js';
@@ -278,11 +278,14 @@ function debugOnce(key, ...args) {
 //                 (sync.js pulledThisSession), so an offline boot never floors
 //                 against a stale mirror. An injected store defaults to opts.caughtUp;
 //                 the inbox applier passes () => false. Local mode never floors.
+//   opts.followZone async () => zone: local mode only, the page's one
+//                 followDeviceZone (below); omitted = this router's own.
 export function createApiRouter(ctx, {
   records: recordsOverride, recordsPort: portFactory, effects, win, now: nowOverride, timeZone: timeZoneOverride, origin, via,
   rxnorm: rxnormPort = createRxnormPort(), emaLoader, operatorFoodDb, protection, documentPolicy,
   caughtUp = (recordsOverride || portFactory) ? async () => true : hasCaughtUp, onDoseBoundary,
   canFloor = recordsOverride ? caughtUp : async () => (await caughtUp()) && pulledThisSession(),
+  followZone,
 } = {}) {
   const targetWindow = win || (typeof window !== 'undefined' ? window : undefined);
   // "Check names in" (bd med-3u28.2/.6): the settings record's med_register,
@@ -377,8 +380,10 @@ export function createApiRouter(ctx, {
   // The DEVICE zone — only a fallback. A manually pinned settings.timezone (a
   // vault record, so only readable asynchronously) wins over it everywhere this
   // router does wall-clock math; see ensureTimeZone below (bd med-7ujt).
-  const deviceTimeZone = timeZoneOverride
+  // Read once per page, except in local mode (followDeviceZone below).
+  const readDeviceZone = () => timeZoneOverride
     || (typeof Intl !== 'undefined' && Intl.DateTimeFormat().resolvedOptions().timeZone) || 'UTC';
+  let deviceTimeZone = readDeviceZone();
   // `let`, not `const`: every route handler below and every domain instance
   // reads through these bindings, so reassigning them in buildDomains() is what
   // makes the resolved zone reach the whole router without touching a single
@@ -480,7 +485,47 @@ export function createApiRouter(ctx, {
   // page load has reached the tail (opts.canFloor); see its comment below.
   let tzReady = null;
   let tzStamp = -1;
+  // Local-only mode follows the phone's zone (bd med-kr75). Before anything is
+  // read or saved in a new zone the change is recorded, as an account's accepted
+  // change is, but nothing is pinned: with no record, the newest marked dose
+  // would decide the zone of its whole day (lineage.js evidenceTransitions) and
+  // bring back a dose already taken. Resolves to the zone to plan in; a check
+  // that fails keeps the old one and runs again on the next call. One run at a
+  // time and one router per page (installApiShim), so a flight is one record.
+  let followed = null; // the device zone already checked
+  let looked = null; // the same, also when a chosen zone left nothing to follow
+  let following = null;
+  function followDeviceZone() {
+    if (readDeviceZone() === followed) return Promise.resolve(deviceTimeZone);
+    following = following || materializing(async () => {
+      const zone = readDeviceZone();
+      if ((await settings.getGeneral()).timezone_source !== 'device') { looked = zone; return; }
+      // A new page starts from the zone last checked, for a vault in which no
+      // record or marked dose names one: a new phone, or a Merge into it.
+      const noted = followed ? deviceTimeZone : await deviceValues.get(PHONE_ZONE_KEY);
+      if (noted && noted !== deviceTimeZone) buildDomains(deviceTimeZone = noted);
+      const wrote = await tzplan.recordDeviceZone(zone, intake.evidenceZone);
+      const moved = zone !== deviceTimeZone;
+      if (moved) buildDomains(deviceTimeZone = zone);
+      followed = looked = zone;
+      // The phone can report the new zone seconds after the return that planned
+      // the reminders: plan them again. That run finds the zone followed.
+      if (moved) scheduleReminderRecompute(ctx, { records, timeZone });
+      // The open screens list doses: the tags a moved account zone repaints.
+      if (wrote) notifyRecordsChanged(['tzfloor'], ORIGIN_EXTERNAL);
+      if (zone !== noted) await deviceValues.set(PHONE_ZONE_KEY, zone);
+    }).catch((e) => console.error('[cloud shim] device zone check failed', e))
+      .then(() => { following = null; return deviceTimeZone; });
+    return following;
+  }
   function ensureTimeZone() {
+    if (!portFactory) return ensureStoredZone();
+    return (followZone || followDeviceZone)().then((zone) => {
+      if (zone !== deviceTimeZone) buildDomains(deviceTimeZone = zone);
+      return ensureStoredZone();
+    });
+  }
+  function ensureStoredZone() {
     const stamp = recordsChangeCount ? recordsChangeCount() : 0;
     if (!tzReady || tzStamp !== stamp) {
       tzStamp = stamp;
@@ -1997,6 +2042,8 @@ export function createApiRouter(ctx, {
     }),
   });
   shimCall.ensureTimeZone = ensureTimeZone;
+  shimCall.followDeviceZone = followDeviceZone;
+  shimCall.zoneChanged = () => readDeviceZone() !== looked;
   // The account's zone, for the assistants' dispatcher (bd med-ls9g). Read
   // fresh, not from the `timeZone` binding: a resolve that a pull superseded
   // leaves that on the device zone, and here a dose time hangs on it. A stored
@@ -2011,7 +2058,8 @@ export function createApiRouter(ctx, {
   // offline-booted or freshly unlocked device never floors over an account
   // another device already floored; a race that slips through is settled by
   // sync's tzfloor reducer. Local-only mode (portFactory) never floors: one
-  // device, nothing to keep in step, and it keeps following the device zone.
+  // device, nothing to keep in step, and it follows the device zone
+  // (followDeviceZone above).
   // Resolves true when it wrote a floor.
   shimCall.floorTimeZone = async () => {
     if (portFactory || !(await canFloor())) return false;
@@ -2061,10 +2109,20 @@ export function installApiShim(ctx, {
   // rxnorm: undefined takes the router's default port; null turns it off.
   const shared = {
     recordsPort: portFactory, effects, rxnorm, operatorFoodDb, protection, now: nowOverride, timeZone: timeZoneOverride, win, caughtUp,
-    onDoseBoundary, documentPolicy: documentPolicy ? Object.freeze({ origins: documentPolicy.origins, origin: documentPolicy.origin }) : undefined,
+    onDoseBoundary, followZone: portFactory && (() => bgCall.followDeviceZone()), documentPolicy: documentPolicy ? Object.freeze({ origins: documentPolicy.origins, origin: documentPolicy.origin }) : undefined,
   };
   const shimCall = createApiRouter(ctx, { records, origin: ORIGIN_UI, ...shared });
   const bgCall = records ? shimCall : createApiRouter(ctx, { origin: ORIGIN_EXTERNAL, ...shared });
+  // Local mode's reminders plan in the zone the lists do, and a dose marked on a
+  // notification is saved after the zone change is recorded (bd med-kr75).
+  if (portFactory) {
+    cloudReminders.followLocalZone(shared.followZone);
+    // An open screen asks for nothing, and no event tells of a new zone. A
+    // check that failed is made again by the next look.
+    targetWindow.setInterval(() => {
+      if (bgCall.zoneChanged()) shared.followZone();
+    }, 5000);
+  }
   // Snapshotted on purpose — every use below reads integrations or a product
   // search, never the wall clock, so these survive a buildDomains() rebuild when
   // the pinned settings.timezone resolves (bd med-7ujt). Anything TIME-sensitive
