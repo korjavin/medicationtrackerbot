@@ -221,7 +221,7 @@ export const CLOUD_EXTRA = [
     path: '/api/doses',
     risk: 'read',
     description: 'Every medication dose in a time window with its state — stored doses plus the forecast of not-yet-recorded future slots. Each row\'s occId is what medications.doses.act takes. A due dose stays due until acted on; there is no missed state.',
-    response_summary: 'Array of {occId, medId, name, dosage, plannedAt, tz, localDate, localTime, source (schedule|tz_step|manual), state (upcoming|due|snoozed|taken|skipped), takenAt?, snoozedUntil?}, ascending by plannedAt.',
+    response_summary: 'Array of {occId, medId, name, dosage, plannedAt, localDate, localTime, source (schedule|tz_step|manual), state (upcoming|due|snoozed|taken|skipped), takenAt?, snoozedUntil?}, ascending by plannedAt.',
     params_schema: {
       type: 'object',
       properties: {
@@ -230,7 +230,7 @@ export const CLOUD_EXTRA = [
       },
     },
     response_example: [{
-      occId: 'intake-3-1761202800', medId: 3, name: 'Metformin', dosage: '500 mg', plannedAt: '2026-10-23T07:00:00.000Z', tz: 'Europe/Berlin', localDate: '2026-10-23', localTime: '09:00', source: 'schedule', state: 'due',
+      occId: 'intake-3-1761202800', medId: 3, name: 'Metformin', dosage: '500 mg', plannedAt: '2026-10-23T07:00:00.000Z', localDate: '2026-10-23', localTime: '09:00', source: 'schedule', state: 'due',
     }],
   },
   {

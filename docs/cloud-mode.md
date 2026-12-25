@@ -1223,6 +1223,7 @@ Claude Desktop ──stdio── cmd/mcpshim ──wss:// ciphertext ──► c
   (`2026-12-25T08:05:00+01:00`; in UTC it stays `Z`), for voice, Telegram and MCP alike: a model reads
   `07:05Z` out as "five past seven". Fields that mean a calendar day (`DAY_FIELDS`) stay as they are; the
   app's own pages and what is stored are untouched, and a time sent back in that form is passed on in UTC.
+  The zone's name (`tz`, `timeZone`) is left out of the answer; only `medications.tz_plan.current` names zones.
 - **The `mcp_call` envelope** (canonical definition: `createDispatcher` in `web/cloud/js/mcp-responder.js`): `operation_id` (with
   `op` kept as a back-compat alias), `params`, `path_params`, `body`, `mode`, `intent`. The three
   definitions that must stay in lockstep are `web/cloud/js/mcp-responder.js`,

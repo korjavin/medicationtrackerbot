@@ -657,12 +657,17 @@ function localMoment(iso, timeZone) {
 
 const localTimesInText = (text, timeZone) => text.replace(UTC_IN_TEXT, (iso) => localMoment(iso, timeZone));
 
+// The account's zone by name, which the app's pages read. An answer to an
+// assistant leaves it out: the offsets say enough (bd med-detv).
+const ZONE_FIELDS = new Set(['tz', 'timeZone']);
+
 // A copy: the router may hand out rows that the app's pages hold too.
 function forAssistant(op, value, timeZone) {
   if (typeof value === 'string') return MOMENT.test(value) ? localMoment(value, timeZone) : value;
   if (Array.isArray(value)) return value.map((v) => forAssistant(op, v, timeZone));
   if (!isPlainObject(value)) return value;
   return Object.fromEntries(Object.entries(value)
+    .filter(([key]) => !ZONE_FIELDS.has(key))
     .map(([key, v]) => [key, isDayField(op, key) ? v : forAssistant(op, v, timeZone)]));
 }
 

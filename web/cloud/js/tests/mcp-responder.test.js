@@ -516,12 +516,15 @@ describe('mcp-responder dispatch', () => {
           'workouts.variants.list': { group_id: group },
         };
         const wrong = [];
+        const zoned = []; // the router's answer names the account's zone
+        const named = []; // and the assistant's does
         const local = new Set();
         const walk = (op, key, before, after) => {
           if (before && typeof before === 'object') {
             expect(before).not.toBeInstanceOf(Date);
-            expect(Object.keys(after)).toEqual(Object.keys(before));
-            for (const k of Object.keys(before)) walk(op, Array.isArray(before) ? key : k, before[k], after[k]);
+            const keys = Object.keys(before).filter((k) => !['tz', 'timeZone'].includes(k));
+            expect(Object.keys(after)).toEqual(keys);
+            for (const k of keys) walk(op, Array.isArray(before) ? key : k, before[k], after[k]);
             return;
           }
           const isDay = DAYS.includes(key) || DAYS.includes(`${op.id} ${key}`);
@@ -538,8 +541,12 @@ describe('mcp-responder dispatch', () => {
           const inPath = (op.path_params || []).length > 0;
           const { result } = await dispatcher.handle('mcp_call', { operation_id: op.id, [inPath ? 'path_params' : 'params']: given });
           walk(op, '', raw, result);
+          if (JSON.stringify(raw).includes('Europe/Berlin')) zoned.push(op.id);
+          if (JSON.stringify(result).includes('Europe/Berlin')) named.push(op.id);
         }
         expect(wrong).toEqual([]);
+        expect(zoned).toEqual(expect.arrayContaining(['medications.doses.list', 'trackers.list']));
+        expect(named).toEqual(['medications.tz_plan.current']);
         // Not a walk over empty lists.
         expect([...local]).toEqual(expect.arrayContaining(['medications.list', 'medications.doses.list', 'medications.history', 'health.bp.list', 'health.weight.list', 'health.sleep.list', 'food.log.list', 'health.brief', 'workouts.sessions.list', 'trackers.list']));
       });
