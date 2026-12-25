@@ -1371,7 +1371,15 @@ describe('mcp_help wire contract (generated catalog)', () => {
     const { compact_operations: found } = await makeDispatcher().handle('mcp_help', { query });
     expect(found.map((op) => op.id)).toContain('health.overview');
     const analysis = found.find((op) => op.id === 'health.analyze_cardiovascular');
-    if (analysis) expect(analysis.description).toMatch(/averages only here, without times.*health\.overview/);
+    if (analysis) expect(analysis.description).toMatch(/averages only here, no single readings.*health\.overview/);
+  });
+
+  // The words "last" and "time" in the analysis' description put it first here: 131 KB instead of 8 KB.
+  it.each(['dose time', 'last blood pressure', 'last bp', 'last dose', 'last medication taken', 'last reading'])('lists the small health.brief before the analysis for "%s"', async (query) => {
+    const { compact_operations: found } = await makeDispatcher().handle('mcp_help', { query });
+    const ids = found.map((op) => op.id);
+    expect(ids).toContain('health.brief');
+    if (ids.includes('health.analyze_cardiovascular')) expect(ids.indexOf('health.brief')).toBeLessThan(ids.indexOf('health.analyze_cardiovascular'));
   });
 
   // Parity with registry.Search's tokenized fallback: a natural multi-word

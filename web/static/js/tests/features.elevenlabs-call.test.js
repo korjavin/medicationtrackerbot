@@ -1496,8 +1496,9 @@ describe('features/elevenlabs-call.js — cloud dynamic MCP client-tools', () =>
     });
 
     const four = ['08:00', '12:00', '16:00', '20:00'];
-    it.each([[15, four, '12:00', 60], [20, four, '12:00', 0], [15, four, '23:30', 0], [12, undefined, '12:00', 24], [12, undefined, '23:30', 24]])('%i medicines at %s, asked at %s: only an answer that lost doses of today says so', async (n, times, time, whole) => {
-        const { full, said } = await vaultAnswer(`2026-12-25T${time}:00+01:00`, medicines(n, times), 'medications.doses.list');
+    // At 00:30 it is still yesterday in UTC, and yesterday's doses are all there.
+    it.each([[15, four, '12:00', 60], [20, four, '12:00', 0], [15, four, '23:30', 0], [16, undefined, '00:30', 0], [12, undefined, '12:00', 24], [12, undefined, '23:30', 24]])('%i medicines at %j, asked at %s: only an answer that lost doses of today says so', async (n, times, time, whole) => {
+        const { full, said } = await vaultAnswer(`2026-12-25T${time}:00+01:00`, [...medicines(n, times), ...(times ? [] : taken(n))], 'medications.doses.list');
         const today = (list) => list.filter((d) => d.localDate === '2026-12-25').length;
         expect(said.truncated).toBe(true);
         if (whole) {
