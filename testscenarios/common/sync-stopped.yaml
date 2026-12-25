@@ -6,6 +6,7 @@ preconditions:
   - The account is full, so the server refuses new entries
 steps:
   - Log three entries on A, one of them today's dose
+  - Confirm another dose in Telegram
   - Look at Today, then tap "What to do"
   - Tap "Try again" while the account is still full
   - Open "Reset sync" and tap "Save a backup first"
@@ -13,6 +14,7 @@ steps:
   - Open the app on B
 invariants:
   - After the third refused entry Today on A says "Sync has stopped", and Backup & import says why
+  - A dose confirmed in Telegram meanwhile still looks due on A, Today says so, and after "Try again" it is logged once
   - Being offline, one refused entry, an expired sign-in or a needed update does not show it
   - A refused "Try again" says so, and every entry is still on A
   - The reset dialog offers a backup first and deletes nothing when that is tapped

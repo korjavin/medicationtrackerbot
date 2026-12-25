@@ -600,8 +600,8 @@
         // Send feedback is there only where feedback has a recipient (as utils.js paintReportAnswer).
         const tell = document.getElementById('feedback-launcher') ? ' Please tell us with Send feedback.' : '';
         switch (syncRetryFailed) {
-            case 'offline': return 'You’re offline. Try again when you’re connected.';
-            case 'device-full': return 'Couldn’t save changes from other devices · this device may be full';
+            case 'offline': return 'Couldn’t reach the server. Check your connection, or try again later.'; // a server error too
+            case 'device-full': return 'That didn’t work: this device may be full. Free up some space, then try again.';
             case 'full': return `That didn’t work: your account is still full. Your entries are still on this device.${tell}`;
             case 'refused': return `That didn’t work: the server refused them again. They’re still on this device.${tell}`;
             default: return '';
@@ -612,8 +612,12 @@
         const note = el('importexport-sync-stopped');
         if (!note) return;
         const cause = await syncStoppedCause();
+        const stopped = cause || await syncStoppedCause({ behindStrip: true });
         if (note.ownerDocument.documentElement?.hasAttribute('data-provider-reload-committed')) return;
         note.hidden = !cause;
+        el('importexport-reset-sync-when').textContent = stopped // a reset is not the way out of that
+            ? 'What’s only on this device is deleted.'
+            : 'Use it if sync is stuck after a failed import.';
         if (!cause) { syncRetryFailed = null; return; }
         const full = cause === 'full';
         el('importexport-sync-stopped-title').textContent = full

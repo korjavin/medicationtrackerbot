@@ -1836,7 +1836,7 @@
         note.setAttribute('data-section', 'sync-stopped');
         note.setAttribute('role', 'status');
         const text = el('span');
-        text.append(el('b', '', 'Sync has stopped.'), ' What you log now is only on this device. Your other devices and Telegram may remind you of doses you’ve already taken here.');
+        text.append(el('b', '', 'Sync has stopped.'), ' What you log now is only on this device. Your other devices and Telegram may remind you of doses you’ve already taken here. Doses you confirmed in Telegram may still look due here, so check your chat before you take one.');
         const body = el('div', 'wg-note__body');
         body.append(text, btn('What to do', { sm: true, action: 'sync-stopped-open', onClick: openBackupPage }));
         note.append(ico('alert'), body);

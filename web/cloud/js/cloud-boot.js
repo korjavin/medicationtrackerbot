@@ -740,7 +740,7 @@ window.MedTrackerCloudReady = (async function boot() {
             const { getSyncStatus } = await import('/js/sync.js');
             return stoppedBy(await getSyncStatus(ctx), opts);
         },
-        // Try again: what stopped it this time ('offline', 'device-full', 'full' or
+        // Try again: what stopped it this time ('offline', also on a server error, 'device-full', 'full' or
         // 'refused'), else null; whether syncing works again is syncStopped().
         async retrySync() {
             const { retryStoppedSync } = await import('/js/sync.js');

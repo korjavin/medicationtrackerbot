@@ -2245,7 +2245,7 @@ describe('"Sync has stopped"', () => {
         for (const why of ['full', 'refused']) {
             await moveTo(why);
             expect(shown()).toBe(true);
-            expect(note().querySelector('.wg-note__body > span').textContent).toBe('Sync has stopped. What you log now is only on this device. Your other devices and Telegram may remind you of doses you’ve already taken here.');
+            expect(note().querySelector('.wg-note__body > span').textContent).toBe('Sync has stopped. What you log now is only on this device. Your other devices and Telegram may remind you of doses you’ve already taken here. Doses you confirmed in Telegram may still look due here, so check your chat before you take one.');
         }
         expect(note().getAttribute('role')).toBe('status');
         const nextUp = env.document.querySelector('[data-section="next-up"]');

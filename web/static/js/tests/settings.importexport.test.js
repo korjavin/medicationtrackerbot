@@ -67,6 +67,7 @@ describe('Settings → Import/Export section', () => {
             encryptBackup: vi.fn(),
             decryptBackup: vi.fn()
         };
+        env.safeConfirm = env.window.safeConfirm; // the real dialog
         env.window.safeConfirm = vi.fn(async () => true);
     });
 
@@ -808,15 +809,20 @@ describe('Settings → Import/Export section', () => {
             expect(env.window.safeToast).not.toHaveBeenCalled();
         });
 
-        it('offline: no feedback; without a feedback recipient a refusal does not mention it', async () => {
+        it('server not reached, or this device full: no feedback; without a feedback recipient a refusal does not mention it', async () => {
             await stopped('refused', { feedback: false });
             node('-retry').click();
             await vi.waitFor(() => expect(env.window.CloudVault.retrySync).toHaveBeenCalled());
             answer('offline');
-            await vi.waitFor(() => expect(errorText()).toBe('You’re offline. Try again when you’re connected.'));
+            await vi.waitFor(() => expect(errorText()).toBe('Couldn’t reach the server. Check your connection, or try again later.'));
             expect(node('-feedback').hidden).toBe(true);
             node('-retry').click();
             await vi.waitFor(() => expect(env.window.CloudVault.retrySync).toHaveBeenCalledTimes(2));
+            answer('device-full');
+            await vi.waitFor(() => expect(errorText()).toBe('That didn’t work: this device may be full. Free up some space, then try again.'));
+            expect(node('-feedback').hidden).toBe(true);
+            node('-retry').click();
+            await vi.waitFor(() => expect(env.window.CloudVault.retrySync).toHaveBeenCalledTimes(3));
             answer('refused');
             await vi.waitFor(() => expect(errorText()).toBe('That didn’t work: the server refused them again. They’re still on this device.'));
             expect(node('-feedback').hidden).toBe(true);
@@ -828,6 +834,38 @@ describe('Settings → Import/Export section', () => {
             expect(node('').hidden).toBe(true);
             expect(node('').classList.contains('wg-cloud-only')).toBe(true);
             expect(node('').parentElement.firstElementChild).toBe(node(''));
+        });
+
+        it('the reset row says what goes while sync has stopped, also when a strip hides the note', async () => {
+            const row = () => env.document.querySelector('#importexport-reset-sync-btn .wg-setting__desc').textContent;
+            const warned = 'Re-downloads everything from your vault. What’s only on this device is deleted.';
+            const suggested = 'Re-downloads everything from your vault. Use it if sync is stuck after a failed import.';
+            expect(row()).toBe(suggested);
+            await stopped('full');
+            await vi.waitFor(() => expect(row()).toBe(warned));
+            const moved = () => env.document.dispatchEvent(new env.window.CustomEvent('sync:status'));
+            cause = null;
+            moved();
+            await vi.waitFor(() => expect(row()).toBe(suggested));
+            env.window.CloudVault.syncStopped = async (o) => (o?.behindStrip ? 'refused' : null);
+            moved();
+            await vi.waitFor(() => expect(row()).toBe(warned));
+            expect(node('').hidden).toBe(true);
+        });
+
+        it.each([null, 'full'])('the reset question starts on Cancel (stopped by: %s)', async (why) => {
+            await stopped(why);
+            env.window.safeConfirm = env.safeConfirm;
+            const asked = env.window.SettingsImportExport.resetSync();
+            const cancel = await vi.waitFor(() => {
+                const btn = env.document.querySelector('.mt-confirm-modal__cancel');
+                expect(btn).not.toBeNull();
+                return btn;
+            });
+            expect(env.document.activeElement).toBe(cancel);
+            cancel.click();
+            await asked;
+            expect(env.window.CloudVault.resetLocalSync).not.toHaveBeenCalled();
         });
 
         it('the reset dialog then offers a backup first and says what goes', async () => {

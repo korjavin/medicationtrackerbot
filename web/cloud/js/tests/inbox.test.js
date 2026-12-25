@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { ackInboxEvent, claimInboxEvent, deleteUnopenable, drainInbox, ensureInboxKey, getUnopenableIds, inboxHeldError, INBOX_CLAIM_TTL_MS, INBOX_UNOPENABLE, listInboxEvents, readInboxKey, startInboxEventStream, startInboxPolling } from '../inbox.js';
 import { createInboxApplier } from '../inbox-apply.js';
 import { openDb } from '../localdb.js';
-import { flushConfirmed, pullOnOpen, recordsPort, resetLocalSync, watchReset } from '../sync.js';
+import { flushConfirmed, pullOnOpen, recordsPort, resetLocalSync, retryStoppedSync, watchReset } from '../sync.js';
 import { TRIALCONSENT_VERSIONS } from '../../../domain/settings.js';
 import { inboxPublicFromPrivate, fromBase64, toBase64 } from '../crypto.js';
 import { device, fixtureAccount, syncServer } from './helpers/two-devices.js';
@@ -1012,7 +1012,7 @@ describe('inbox.js — drainInbox', () => {
                 }
                 if (url.pathname === '/api/sync/snapshot') return new Response(null, { status: 204 });
                 if (url.pathname === '/api/sync/ops' && method === 'POST') {
-                    if (!server.takesOps) return new Response('', { status: 503 });
+                    if (!server.takesOps) return new Response('', { status: server.refusal || 503 });
                     return json({ assigned: JSON.parse(body).ops.map((op) => server.ops.push({ ...op, seq: server.ops.length + 1 })) });
                 }
                 if (url.pathname === '/api/sync/ops') return json({ ops: server.ops.filter((op) => op.seq > Number(url.searchParams.get('since'))), next: false });
@@ -1033,6 +1033,39 @@ describe('inbox.js — drainInbox', () => {
             await flushConfirmed(vaultCtx);
         });
         const privRaw = () => fromBase64(VECTOR.recipient_private_b64);
+
+        // bd med-ggsf: what Today's note says about doses confirmed in Telegram.
+        it('while sync has stopped the tap waits and the dose stays due; after Try again it is logged once', async () => {
+            const dose = async () => (await recordsPort(vaultCtx).list('intake')).map((r) => r.status);
+            const stock = async () => (await recordsPort(vaultCtx).list('medication'))[0].inventory_count;
+            Object.assign(server, { takesOps: false, refusal: 413 });
+            await recordsPort(vaultCtx).put('note', { recordId: 'note-1', clientTs: 1, deleted: false, content: 'x' });
+            for (let i = 0; i < 3; i += 1) await flushConfirmed(vaultCtx);
+            expect(await drain()).toEqual({ applied: 0, failed: 0, wedged: true });
+            await pullOnOpen(vaultCtx); // opening the app again does not bring it either
+            expect(await drain()).toEqual({ applied: 0, failed: 0, wedged: true });
+            expect([await dose(), await stock(), server.inbox.length]).toEqual([['PENDING'], 30, 1]);
+
+            server.takesOps = true;
+            expect(await retryStoppedSync(vaultCtx)).toMatchObject({ wedged: false, pendingCount: 0 });
+            expect(await drain()).toEqual({ applied: 1, failed: 0 });
+            expect(await drain()).toEqual({ applied: 0, failed: 0 });
+            expect([await dose(), await stock(), server.inbox.length]).toEqual([['TAKEN'], 29, 0]);
+        });
+
+        it('while sync has stopped a Take from a phone notification is logged on this device at once', async () => {
+            Object.assign(server, { takesOps: false, refusal: 413 });
+            await recordsPort(vaultCtx).put('note', { recordId: 'note-1', clientTs: 1, deleted: false, content: 'x' });
+            for (let i = 0; i < 3; i += 1) await flushConfirmed(vaultCtx);
+            expect(await drain()).toEqual({ applied: 0, failed: 0, wedged: true });
+            const { drainNotificationActions } = await import('../notification-actions.js');
+            const ackActions = vi.fn(async () => {});
+            const actions = async () => [{ id: 'press-1', action: 'take', slotUnix: SLOT, atUnix: SLOT + 60, medIds: ['med-a'] }];
+            await drainNotificationActions(vaultCtx, { local: { actions, ackActions }, now: () => (SLOT + 3600) * 1000 });
+            expect(await taken()).toHaveLength(1);
+            expect(ackActions).toHaveBeenCalledWith(['press-1']);
+            expect(await drain()).toEqual({ applied: 0, failed: 0, wedged: true }); // still stopped
+        });
 
         it('a reset keeps the waiting tap, and the dose is logged once afterwards', async () => {
             await resetLocalSync(vaultCtx);
