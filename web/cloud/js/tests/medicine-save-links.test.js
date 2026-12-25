@@ -348,6 +348,22 @@ describe('sending a save', () => {
     expect(sent.filter((tags) => tags.some((t) => t.startsWith('medsched:')) !== tags.some((t) => t.startsWith('medication:')))).toEqual([]);
   }, 30000);
 
+  // A pull can stop after any entry, so a dose taken before the change of times
+  // must not arrive after it (med-2cxg, RH2CX-19). The queue is in id order.
+  it.each([[3, [5]], [498, [500]], [499, [499, 2]], [700, [499, 203]]])('%i doses taken and new times: doses before the history row, requests of %j', async (doses, sizes) => {
+    const { server, d } = await phone();
+    const sent = posts(server);
+    await d.port.put('medication', { recordId: 7, clientTs: 5, deleted: false, name: 'Testol' });
+    for (let i = 0; i < doses; i += 1) await d.port.put('intake', { recordId: `intake-7-${1000 + i}`, clientTs: 5, deleted: false, status: 'TAKEN' });
+    await d.port.put('medsched', { recordId: 'medsched-7-1000-x', clientTs: 5, deleted: false, medication_id: 7 });
+    expect(await d.flush()).toBe(true);
+    expect(sent.map((tags) => tags.length)).toEqual(sizes);
+    const taken = Array.from({ length: doses }, (_, i) => `intake:intake-7-${1000 + i}`);
+    // Doses that do not fit go ahead of the card; the card and its row stay together.
+    const ahead = sizes.length > 1 ? 499 : 0;
+    expect(sent.flat()).toEqual([...taken.slice(0, ahead), 'medication:7', ...taken.slice(ahead), 'medsched:medsched-7-1000-x']);
+  }, 60000);
+
   it('a request that is full by size leaves the whole save for the next one', async () => {
     const { server, d } = await phone();
     const sent = posts(server);
