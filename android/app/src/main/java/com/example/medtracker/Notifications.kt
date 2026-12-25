@@ -207,7 +207,7 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             val up = SystemClock.elapsedRealtime() / 1000
             val heard = heard(context).filter { up - it.optLong(UP) <= QUIET + STALE } + due.map {
                 JSONObject().put("fireAtUnix", it.optLong("fireAtUnix")).put("tag", it.optString("tag")).put("medIds", it.optJSONArray("medIds"))
-                    .put(UP, up).put(BOOT, boot(context))
+                    .put(UP, up).put(BOOT_NO, boot(context))
             }
             save(context, s.edit().putLong(POSTED, last).putInt(NEXT_ID, id).putString(SHOWN, JSONArray(still + fresh).toString())
                 .putString(HEARD, JSONArray(heard).toString())
@@ -278,7 +278,7 @@ class Notifications(private val activity: Activity, private val diag: (String) -
         /** When a row of [HEARD] rang, in seconds since the boot: a clock nobody sets. */
         private const val UP = "up"
         /** The boot [UP] counts from: a row of [HEARD] says nothing after a restart. */
-        private const val BOOT = "boot"
+        private const val BOOT_NO = "boot"
         /** With the clock set back, a dose does not ring again this soon after it rang (bd med-wxc5). */
         private const val QUIET = 1800L
         /**
@@ -387,7 +387,7 @@ class Notifications(private val activity: Activity, private val diag: (String) -
         }
 
         private fun boot(c: Context) = Settings.Global.getInt(c.contentResolver, Settings.Global.BOOT_COUNT, 0)
-        private fun heard(c: Context) = objects(runCatching { JSONArray(store(c).getString(HEARD, "[]")) }.getOrNull()).filter { it.optInt(BOOT) == boot(c) }
+        private fun heard(c: Context) = objects(runCatching { JSONArray(store(c).getString(HEARD, "[]")) }.getOrNull()).filter { it.optInt(BOOT_NO) == boot(c) }
 
         private fun manager(c: Context) = c.getSystemService(NotificationManager::class.java)
         private fun alarms(c: Context) = c.getSystemService(AlarmManager::class.java)
