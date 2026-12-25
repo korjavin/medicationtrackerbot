@@ -33,12 +33,15 @@ export default async function reminderStoreFull(ctx) {
   };
   const inShade = async (tag) => (await shell('cmd notification list')).split('\n').map((l) => l.trim().split('|')).some((k) => k[1] === pkg && k[3] === tag);
   const rings = async (tag) => (await shell('logcat -b events -d -s notification_enqueue; true')).split('\n').filter((l) => l.includes(pkg) && l.includes(tag)).length;
-  const refused = async () => (await shell('logcat -d; true')).split('\n').filter((l) => /SharedPreferencesImpl|FullDisk/.test(l)).slice(-4);
+  /** The settings writes the disk refused to process [pid] of the app: without one a part proves nothing. */
+  const refused = async (pid) => (await shell('logcat -d; true')).split('\n')
+    .filter((l) => l.trim().split(/\s+/)[2] === pid && /SharedPreferencesImpl: java\.io|FullDisk:/.test(l)).slice(-6);
   const kill = async () => {
     const pid = await shell(`pidof ${pkg}; true`);
     if (pid) await shell(`kill -9 ${pid}; true`);
     for (let i = 0; i < 20 && (await shell(`pidof ${pkg}; true`)); i++) await sleep(500);
     expect(!(await shell(`pidof ${pkg}; true`)), 'the app still runs');
+    return pid;
   };
   /** What the app is told after the phone started; a boot of the emulator itself would end the full disk's setup. */
   const boot = async () => {
@@ -67,9 +70,9 @@ export default async function reminderStoreFull(ctx) {
       await disk.fill();
       await disk.topUp();
       await schedule(page, [row(other, 'QA other dose', first)]);
-      await kill();
+      const pid = await kill();
       const file = await stored();
-      r.taken = { leftS: first - (await phone.now()), onDisk: file.includes(taken), otherOnDisk: file.includes(other), refused: await refused() };
+      r.taken = { leftS: first - (await phone.now()), onDisk: file.includes(taken), otherOnDisk: file.includes(other), refused: await refused(pid) };
       expect(r.taken.leftS > 0, 'invalid setup: the first dose was due before the process ended');
       expect(r.taken.refused.length, 'invalid setup: the disk took the list');
       check(!r.taken.onDisk, 'the taken dose is off the disk');
@@ -109,6 +112,8 @@ export default async function reminderStoreFull(ctx) {
     await ctx.step(`${op}: the reminder of the vault that was left never rings`, async () => {
       let page = await open();
       if (onAccount) page = await toAccount(page);
+      // The files it deletes would make the room its own writes then need.
+      if (op === 'local.reset') await call(page, op, args);
       const at = (await phone.now()) + 120;
       await schedule(page, [row(tag, 'QA left behind', at)]);
       expect((await stored()).includes(tag), 'invalid setup: the list is not stored');
@@ -117,10 +122,11 @@ export default async function reminderStoreFull(ctx) {
         await disk.topUp();
         const res = await call(page, op, args);
         await sleep(3000);
-        await kill();
+        const pid = await kill();
         const file = await stored();
-        const s = (r[op] = { answer: res.ok ? res.result : res.error, leftS: at - (await phone.now()), onDisk: file.includes(tag) || file.includes('QA left'), next: await opensNext(), refused: await refused() });
+        const s = (r[op] = { answer: res.ok ? res.result : res.error, leftS: at - (await phone.now()), onDisk: file.includes(tag) || file.includes('QA left'), next: await opensNext(), refused: await refused(pid) });
         expect(res.ok, `invalid setup: ${op}: ${s.answer}`);
+        expect(s.refused.length, `invalid setup: ${op}: the disk took every write`);
         expect(s.leftS > 0, 'invalid setup: due before the process ended');
         check(!s.onDisk, `${op}: nothing of it on the disk`);
         check(s.next === next, `${op}: the next start opens ${next}`);
