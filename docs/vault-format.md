@@ -74,8 +74,9 @@ Replace-only is what the backup-file Restore does (Settings → Restore offers n
 The mode-switch pickups (local ↔ account) ask Merge / Replace. `importAll` also takes
 `{mode:'merge'}` (bd med-o7zq.38, `mergeRecords` in `web/domain/vault.js`):
 the union by recordId where the receiver wins every collision, except that a
-live floored placeholder (`clientTs` 0) yields to the file's row, and a dose both
-sides hold keeps the later answer (below); a receiver
+live floored placeholder (`clientTs` 0) yields to the file's row, a dose both
+sides hold keeps the later answer (below), and a live workout the file has finished
+(`completed_at`) and the receiver has not is the file's row (bd med-ds3k); a receiver
 tombstone holds its slot, a file tombstone lands only in an empty one, and an
 Apple Health row also holds its canonical `-hk-` id. So the file's copy is
 dropped for every deterministic id the receiver already has: singletons

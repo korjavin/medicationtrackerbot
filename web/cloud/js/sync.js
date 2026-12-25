@@ -11,6 +11,7 @@ import { mergeGamificationJournal } from '../../domain/gamification.js';
 import { mergeIntake, LEDGERCUT_RECORD_ID, LEDGERCUT_RECORD_TYPE } from '../../domain/medintake.js';
 import { mergeSleep, sameBody, isLiveSleepDayRow } from '../../domain/healthsource.js';
 import { mergeTzFloor } from '../../domain/settings.js';
+import { finishStands, mergeWorkoutSession } from '../../domain/workoutsession.js';
 
 // Task 6: the NK (push notification key) is itself a vault record so every
 // enrolled device converges on the same one via the ordinary oplog, exactly
@@ -665,7 +666,7 @@ export async function replaceAllRecords(input, { reduceAcked = false, epoch, arm
         // mergeIntake may return a merge of both rows (a snooze riding along).
         const won = MERGE_POLICY[r.recordType](snap, r);
         if (won !== snap && !sameBody(snap, won)) {
-          overlay.push({ ...won, clientTs: repairStamp(snap, r) });
+          overlay.push({ ...won, clientTs: repairStamp(snap, r, r.recordType) });
           repairs.push(r);
         }
       }
@@ -678,12 +679,15 @@ export async function replaceAllRecords(input, { reduceAcked = false, epoch, arm
       const snap = snapshotById.get(r.recordId);
       // A semantic-merge type (intake, med-wi09.11) is reduced, not overlaid: a
       // pending row the reducer rules stale leaves the queue like a floored one.
-      const policy = snap ? MERGE_POLICY[r.recordType] : null;
+      // A workout only where a finish decides (bd med-ds3k): between two others
+      // an unsent edit stays, as below, since a stamp can't prove it stale.
+      const policy = snap && (r.recordType !== 'workoutsession' || finishStands(snap, r) || finishStands(r, snap))
+        ? MERGE_POLICY[r.recordType] : null;
       if (policy) {
         const won = policy(snap, r);
         if (won === snap) return { lose: true, row: null };
         // A repair type's pending winner must also out-stamp the snapshot.
-        if (REPAIR_TYPES[r.recordType] && won.clientTs <= snap.clientTs) return { lose: false, row: { ...won, clientTs: repairStamp(snap, won) } };
+        if (REPAIR_TYPES[r.recordType] && won.clientTs <= snap.clientTs) return { lose: false, row: { ...won, clientTs: repairStamp(snap, won, r.recordType) } };
         return { lose: false, row: won };
       }
       // Same grow-only fold as applyIncoming (med-ooeh): the op that carried a
@@ -1234,7 +1238,7 @@ const APPLY_MERGE = { gamificationjournal: mergeGamificationJournal };
 // an older client keeps merging these rows by LWW.
 // tzfloor (bd med-wi09.19): two devices' floored zones meet at the same
 // clientTs 0, so the reducer (earliest `at`) picks one deterministically.
-const MERGE_POLICY = { intake: mergeIntake, sleep: mergeSleep, tzfloor: mergeTzFloor };
+const MERGE_POLICY = { intake: mergeIntake, sleep: mergeSleep, tzfloor: mergeTzFloor, workoutsession: mergeWorkoutSession };
 
 // Repair types (bd med-0xad.9 G): a MERGE_POLICY type whose reducer winner
 // must also become the clientTs winner. Older bundles and the compaction
@@ -1248,20 +1252,23 @@ const MERGE_POLICY = { intake: mergeIntake, sleep: mergeSleep, tzfloor: mergeTzF
 // an old tab's restore looks like one, so the snapshot stands there.
 // tzfloor: an older bundle merges it by clientTs (a tie keeps whichever copy
 // landed first), so the reducer's winner is re-stamped above it.
-const REPAIR_TYPES = { sleep: isLiveSleepDayRow, intake: (r) => !r.deleted, tzfloor: (r) => !r.deleted };
+// workoutsession (bd med-ds3k): live rows only; a delete is plain LWW.
+const REPAIR_TYPES = { sleep: isLiveSleepDayRow, intake: (r) => !r.deleted, tzfloor: (r) => !r.deleted, workoutsession: (r) => !r.deleted };
 
 function lwwWinner(existing, record) {
   return !existing || record.clientTs > existing.clientTs ? record : existing;
 }
 
-function repairStamp(a, b) {
-  return Math.max((a.clientTs || 0) + 1, (b.clientTs || 0) + 1, Date.now());
+// A workout's repair takes no clock (bd med-ds3k): it would beat a delete or a
+// reopen made on a device that knew, before this one synced.
+function repairStamp(a, b, recordType) {
+  return Math.max((a.clientTs || 0) + 1, (b.clientTs || 0) + 1, recordType === 'workoutsession' ? 0 : Date.now());
 }
 
 // Lays `winner` re-stamped above `a` and `b` and queues it, inside the
 // records lock (the caller holds it), without going through writeRecord.
 async function putRepair(recordType, winner, a, b, epoch) {
-  return putRecordIfEpoch({ ...winner, clientTs: repairStamp(a, b), recordType }, epoch, true);
+  return putRecordIfEpoch({ ...winner, clientTs: repairStamp(a, b, recordType), recordType }, epoch, true);
 }
 
 // Returns EPOCH_MOVED, applying nothing, once `epoch` moved (bd med-7jgk).

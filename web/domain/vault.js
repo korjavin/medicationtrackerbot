@@ -85,6 +85,7 @@ import {
 import { historyRecordId, localDateParts, localWallToUtcMs, sortByEffective } from './medschedule.js';
 import { mergedBoundary } from './lineage.js';
 import { intakeRev, skipCorrects } from './medintake.js';
+import { finishStands } from './workoutsession.js';
 import {
   DELIVERYPREF_RECORD_TYPE, DELIVERY_CHANNELS, VERBOSITIES, REPEATPREF_RECORD_TYPE, REPEAT_KINDS,
 } from './reminders.js';
@@ -145,9 +146,10 @@ const ZONE_RECORD_TYPES = new Set(['tztransition', 'tzplan', 'tzhistory']);
 
 // mergeRecords (bd med-o7zq.38): the record set a merge import lands — the
 // union by recordId, receiver (`existing`) wins, i.e. putIfAbsent semantics.
-// Two exceptions: a live floored placeholder (clientTs 0, CLAUDE.md rule 12)
-// yields to an incoming row, as it loses every LWW merge anyway, and a dose both
-// sides hold keeps the later answer (fileDoseWins, bd med-yhhj). A receiver
+// Three exceptions: a live floored placeholder (clientTs 0, CLAUDE.md rule 12)
+// yields to an incoming row, as it loses every LWW merge anyway, a dose both
+// sides hold keeps the later answer (fileDoseWins, bd med-yhhj), and a workout
+// only the file has finished is the file's (bd med-ds3k). A receiver
 // tombstone holds its slot; an incoming tombstone lands only in an empty one.
 // A dose of a time zone plan meets the receiver's under its other id
 // (alignPlanDoses). Apple Health rows also hold their canonical hk id (an older client restored
@@ -202,7 +204,8 @@ export function mergeRecords(existing, rawIncoming, { keepRegister = false, now 
   }
   const held = heldRestocks(existing, incoming, taken);
   const yields = (r, inc) => r.recordId === inc.recordId && !r.deleted && !inc.deleted
-    && (r.clientTs === 0 || (r.recordType === 'intake' && inc.recordType === 'intake' && fileDoseWins(r, inc)));
+    && (r.clientTs === 0 || (r.recordType === 'intake' && inc.recordType === 'intake' && fileDoseWins(r, inc))
+      || (r.recordType === 'workoutsession' && finishStands(inc, r)));
   const absent = incoming.filter((r) => !held.has(r) && (!taken.has(r.recordId) || yields(taken.get(r.recordId), r)))
     .map((r) => (taken.has(r.recordId) || heldMeds.has(String(r.medication_id)) ? countedHere(r, taken.get(r.recordId)) : r));
   const added = takesZone ? absent : mergeAcrossZones(existing, absent, { now, deviceTimeZone, guessed: unsure });

@@ -1,0 +1,247 @@
+// bd med-ds3k: a finished workout meets the same workout from a device that did
+// not know about the finish: real sync.js and workout.js, one store per device.
+// The Merge import: web/static/js/tests/cloud.vault-roundtrip.test.js.
+// For the person: testscenarios/common/workout-finish-survives-other-device.yaml.
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { device, fixtureAccount, syncServer, uploadStore } from './helpers/two-devices.js';
+
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.resetModules(); });
+
+const EVERY_DAY = '[0,1,2,3,4,5,6]';
+// An hour ago: a repair stamped with the clock would beat everything here.
+let T;
+beforeEach(() => { T = Date.now() - 3600e3; });
+
+// A device whose person acts through the workout domain at a set time, offline
+// until synced: sync() is the only thing that pushes or pulls.
+// `old`: a page from before the rule, which merges a workout by clientTs alone.
+async function person(server, ctx, { old = false } = {}) {
+  if (old) {
+    vi.doMock('../../../domain/workoutsession.js', () => ({
+      finishStands: () => false,
+      mergeWorkoutSession: (local, incoming) => (!local || incoming.clientTs > local.clientTs ? incoming : local),
+    }));
+  }
+  const d = await device(server, ctx);
+  vi.doUnmock('../../../domain/workoutsession.js');
+  const { createWorkoutDomain } = await import('../../../domain/workout.js');
+  const records = d.sync.recordsPort(ctx, undefined, { deferFlush: true });
+  let clock = T;
+  const workout = createWorkoutDomain({ records, now: () => clock, timeZone: 'UTC' });
+  return Object.assign(d, {
+    records,
+    at: (ms, fn) => { d.use(); clock = T + ms; return fn(workout); },
+    sync1: async () => { d.use(); await d.sync.pullOnOpen(ctx); return d.sync.flushConfirmed(ctx); },
+    session: async () => { d.use(); return (await records.listRaw('workoutsession'))[0]; },
+    logs: async () => { d.use(); return (await records.list('exerciselog')).map((l) => l.exercise_name).sort(); },
+    // A delete at a set time (records.del takes the clock's).
+    remove: async (ms) => { const { recordId } = await d.session(); return records.put('workoutsession', { recordId, clientTs: T + ms, deleted: true }); },
+    settle: async (...others) => { for (let i = 0; i < 3; i += 1) for (const x of [d, ...others]) await x.sync1(); },
+  });
+}
+
+// A and B both have today's open Push workout of a Push/Pull/Legs plan.
+async function setup() {
+  const server = syncServer();
+  const ctx = await fixtureAccount();
+  const a = await person(server, ctx);
+  await a.sync1();
+  const { group, variants } = await a.at(0, async (w) => {
+    const group = await w.createGroup({ name: 'PPL', is_rotating: true, days_of_week: EVERY_DAY, scheduled_time: '23:59' });
+    const variants = [];
+    for (const [i, name] of ['Push', 'Pull', 'Legs'].entries()) variants.push(await w.createVariant({ group_id: group.id, name, rotation_order: i }));
+    await w.createExercise({ variant_id: variants[0].id, exercise_name: 'Bench', target_sets: 3, target_reps_min: 8 });
+    await w.getNext();
+    return { group, variants };
+  });
+  const b = await person(server, ctx);
+  await a.settle(b);
+  const { id } = await b.session();
+  const finish = (ms) => a.at(ms, async (w) => {
+    await w.startSession(id);
+    await w.createLog({ session_id: id, exercise_id: 1, exercise_name: 'Bench', source: 'schedule', target_sets: 3, target_reps_min: 8, target_weight_kg: 60, status: 'completed', notes: 'easy' });
+    await w.setSessionStatus(id, 'completed');
+  });
+  const reopen = (ms) => a.at(ms, (w) => w.setSessionStatus(id, 'in_progress'));
+  const fresh = async () => { const c = await person(server, ctx); await c.sync1(); return c; };
+  return { server, ctx, a, b, id, group, variants, finish, reopen, fresh };
+}
+
+const shape = (s) => ({ status: s.status, deleted: !!s.deleted, completed_at: s.completed_at, variant_id: s.variant_id, snapshot: (s.exercise_snapshot || []).length });
+const ACTS = {
+  Start: (w, id) => w.startSession(id),
+  Skip: (w, id) => w.skipSession(id),
+  'Next day': (w, id) => w.nextVariant(id),
+  'Next day twice': async (w, id) => { await w.nextVariant(id); await w.nextVariant(id); },
+};
+
+describe('a finished workout and a device that did not know', () => {
+  // Rows of the measured table; B acts later, or its clock runs 2 h ahead.
+  const CASES = Object.keys(ACTS).flatMap((act) => ['A', 'B'].flatMap((first) => [[act, first, 200], [act, first, 7200e3]]));
+  it.each(CASES)('%s on B, %s syncs first, B %i ms later: stays finished on every device', async (act, first, ms) => {
+    const { a, b, id, variants, finish, fresh } = await setup();
+    await finish(100);
+    await b.at(ms, (w) => ACTS[act](w, id));
+
+    await (first === 'A' ? a.settle(b) : b.settle(a));
+
+    const finished = { status: 'completed', deleted: false, completed_at: new Date(T + 100).toISOString(), variant_id: variants[0].id, snapshot: 1 };
+    for (const d of [a, b, await fresh()]) {
+      expect(shape(await d.session())).toEqual(finished);
+      expect(await d.logs()).toEqual(['Bench']);
+    }
+  });
+
+  it('sends one repair and then rests', async () => {
+    const { server, a, b, id, finish } = await setup();
+    await finish(100);
+    await b.at(200, (w) => w.startSession(id));
+    await a.settle(b);
+    // One above both, never the clock.
+    for (const d of [a, b]) expect((await d.session()).clientTs).toBe(T + 201);
+    const posts = () => server.requests.filter((r) => r === 'POST ops').length;
+    const before = posts();
+    await a.settle(b);
+    expect(posts()).toBe(before);
+  });
+
+  it('a page from before the rule ends on the finished workout too', async () => {
+    const { server, ctx, a, b, id, finish } = await setup();
+    const old = await person(server, ctx, { old: true });
+    await old.sync1();
+    await finish(100);
+    await b.at(200, (w) => w.startSession(id));
+    await b.sync1();
+    await old.sync1();
+    expect((await old.session()).status).toBe('in_progress');
+
+    await a.settle(b, old);
+
+    for (const d of [a, b, old]) expect(shape(await d.session())).toMatchObject({ status: 'completed', completed_at: new Date(T + 100).toISOString() });
+  });
+
+  it('a synced finish outlives a compacted snapshot that holds the open workout', async () => {
+    const { a, b, id, finish } = await setup();
+    await finish(100);
+    await a.sync1();
+    await b.at(200, (w) => w.startSession(id));
+    const open = await b.session();
+    a.use();
+    await a.sync.replaceAllRecords([open], { reduceAcked: true });
+    expect(await a.session()).toMatchObject({ status: 'completed', clientTs: T + 201 });
+    await a.settle(b);
+    for (const d of [a, b]) expect((await d.session()).status).toBe('completed');
+  });
+
+  it.each([
+    ['an unsent Start meets a snapshot with the finish', 'b', false],
+    ['an unsent finish meets a snapshot with a later Start', 'a', true],
+  ])('%s', async (_what, unsent, repaired) => {
+    const s = await setup();
+    const { a, b, id, finish } = s;
+    await finish(100);
+    await b.at(200, (w) => w.startSession(id));
+    const snapshot = await (unsent === 'a' ? b : a).session();
+    s[unsent].use();
+    await s[unsent].sync.replaceAllRecords([snapshot], { reduceAcked: true });
+    expect(await s[unsent].session()).toMatchObject({ status: 'completed', clientTs: snapshot.clientTs + (repaired ? 1 : 0) });
+    await a.settle(b);
+    for (const d of [a, b]) expect((await d.session()).status).toBe('completed');
+  });
+});
+
+describe('what a person does on purpose still counts', () => {
+  it.each([
+    ['reopened', 'in_progress'],
+    ['skipped', 'skipped'],
+  ])('a finished workout %s on a device that knew stays so', async (_what, status) => {
+    const { a, b, id, finish, fresh } = await setup();
+    await finish(100);
+    await a.settle(b);
+    await b.at(200, (w) => w.setSessionStatus(id, status));
+    await b.settle(a);
+    for (const d of [a, b, await fresh()]) expect((await d.session()).status).toBe(status);
+  });
+
+  // A knows of the finish at 100, B starts offline at 200 and syncs last.
+  it.each([
+    ['deleted', (s) => s.a.remove(240), { deleted: true }],
+    ['reopened', (s) => s.reopen(240), { deleted: false, status: 'in_progress' }],
+  ])('finished, %s after that, and a device with an offline Start syncs last', async (_what, act, want) => {
+    const s = await setup();
+    const { a, b, id, finish } = s;
+    const c = await s.fresh();
+    await finish(100);
+    await a.sync1();
+    await c.sync1();
+    await b.at(200, (w) => w.startSession(id));
+    await act(s);
+    await a.sync1();
+
+    await b.sync1();
+
+    await a.settle(b, c);
+    for (const d of [a, b, c, await s.fresh()]) expect(shape(await d.session())).toMatchObject(want);
+  });
+
+  // Named limit: the sets of a workout deleted this way stay stored.
+  it.each([
+    ['later', 200, true],
+    ['earlier', 50, false],
+  ])('a delete %s than the finish, on a device that did not know', async (_what, ms, deleted) => {
+    const { a, b, finish, fresh } = await setup();
+    await finish(100);
+    await b.at(ms, () => b.remove(ms));
+    await b.settle(a);
+    for (const d of [a, b, await fresh()]) {
+      expect(!!(await d.session()).deleted).toBe(deleted);
+      expect(await d.logs()).toEqual(['Bench']);
+    }
+  });
+});
+
+describe('own saves under the same rule', () => {
+  it('a day change refuses a finished workout that is pending again, and the plan stays', async () => {
+    const { a, id, variants, finish } = await setup();
+    await finish(100);
+    await a.at(200, (w) => w.preSkipSession(id));
+    await a.at(210, (w) => w.cancelPreSkipSession(id)); // pending again, the finish time kept
+    const plan = () => a.records.list('workoutrotation');
+    const before = [await a.session(), await plan()];
+    for (const act of [(w) => w.nextVariant(id), (w) => w.setVariant(id, variants[2].id)]) {
+      await expect(a.at(300, act)).rejects.toThrow('cannot change variant for an active or completed session');
+    }
+    expect([await a.session(), await plan()]).toEqual(before);
+  });
+
+  // Named limit: the plan has moved one step by then.
+  it('a day change says no when the finish arrives while it saves', async () => {
+    const { a, b, id, variants, finish } = await setup();
+    await finish(100);
+    await a.sync1();
+    const put = b.records.put;
+    b.records.put = async (type, ...rest) => {
+      const stored = await put(type, ...rest);
+      if (type === 'workoutrotation') { b.records.put = put; await b.sync1(); }
+      return stored;
+    };
+    await expect(b.at(200, (w) => w.nextVariant(id))).rejects.toThrow('cannot change variant for an active or completed session');
+    expect(shape(await b.session())).toMatchObject({ status: 'completed', variant_id: variants[0].id, snapshot: 1 });
+    expect(await b.logs()).toEqual(['Bench']);
+  });
+
+  // The Telegram drain (inbox-apply.js 'workout') delivers at least once.
+  it('/workout delivered twice stays the one finished workout, under its first id', async () => {
+    const { a } = await setup();
+    const deliver = (ms) => a.at(ms, async (w) => {
+      const s = await w.createAdHocSession({ recordId: 'tg-14', notes: 'legs' });
+      await w.setSessionStatus(s.id, 'completed');
+    });
+    const stored = async () => (await a.records.list('workoutsession')).filter((s) => s.recordId === 'tg-14');
+    await deliver(100);
+    const [first] = await stored();
+    await deliver(200);
+    expect(await stored()).toEqual([first]);
+    expect(first).toMatchObject({ status: 'completed', notes: 'legs' });
+  });
+});
