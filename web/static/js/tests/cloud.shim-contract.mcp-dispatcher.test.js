@@ -134,6 +134,18 @@ describe.each(['voice', 'MCP'])('an assistant logs a dose of a planned medicine 
         expect(await intakes()).toEqual([]);
     });
 
+    // Two refusals in one call: the time first (bd med-ls9g), then the planned dose.
+    it('"at 23:00" sent as today: still ahead, with or without extra; as yesterday it is asked about, and stored with extra', async () => {
+        for (const extra of [{}, { extra: true }]) {
+            const { error } = await call('medications.log_past', { ...dose, taken_at: 'today 23:00', ...extra });
+            expect(error.message).toMatch(/nothing was stored: taken_at is still ahead/);
+        }
+        await expectRefused({ taken_at: 'yesterday 23:00' });
+        expect(await intakes()).toEqual([]);
+        await call('medications.log_past', { ...dose, taken_at: 'yesterday 23:00', extra: true });
+        expect(await intakes()).toEqual([[expect.stringMatching(/^intake-manual-/), 'TAKEN', iso(at(-1))]]);
+    });
+
     it('only log_past is asked about: another call that names the medicine goes through', async () => {
         const res = await call('medications.confirm_schedule', { scheduled_at: iso(at(11)), medication_ids: [1], medication_id: 1 });
         expect(res.error).toBeUndefined();
