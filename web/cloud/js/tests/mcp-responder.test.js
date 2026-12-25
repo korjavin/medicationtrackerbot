@@ -518,16 +518,23 @@ describe('mcp-responder dispatch', () => {
       it.each([
         ['today 23:59', '2026-12-24T23:59-05:00'],
         ['tomorrow 00:00', '2026-12-25T00:00-05:00'],
-        ['today', '2026-12-24'],
-        ['now', '2026-12-24'],
-        ['tomorrow', '2026-12-25'],
-        ['yesterday', '2026-12-23'],
-        ['2026-12-31', '2026-12-31'],
         ['2026-12-31T23:59:59Z', '2026-12-31T23:59:59Z'],
         ['2026-12-31T23:59+09:00', '2026-12-31T23:59+09:00'],
       ])('late in New York "%s" is stored as %s', async (said, want) => {
         const med = await store('America/New_York', '2026-12-25T03:00:00Z', { start_date: said, end_date: said });
         expect(med).toMatchObject({ start_date: want, end_date: want });
+      });
+
+      // A bare day is that whole day (web/domain/medications.js courseEdge, bd med-69lj).
+      it.each([
+        ['today', '2026-12-24'],
+        ['now', '2026-12-24'],
+        ['tomorrow', '2026-12-25'],
+        ['yesterday', '2026-12-23'],
+        ['2026-12-31', '2026-12-31'],
+      ])('late in New York "%s" is all of %s', async (said, day) => {
+        const med = await store('America/New_York', '2026-12-25T03:00:00Z', { start_date: said, end_date: said });
+        expect(med).toMatchObject({ start_date: `${day}T00:00-05:00`, end_date: `${day}T23:59-05:00` });
       });
 
       it.each(['Europe/Berlin', 'America/New_York'])('the plan has every dose of the first and the last day, and none outside: %s', async (timeZone) => {
@@ -545,7 +552,7 @@ describe('mcp-responder dispatch', () => {
         for (const id of ['medications.create', 'medications.update']) {
           const { start_date: start, end_date: end } = CATALOG.find((o) => o.id === id).body_schema.properties;
           expect(start.description).toContain('Pass the first day as said, without Z or offset: "2026-12-31T00:00".');
-          expect(end.description).toContain('A bare day ends the course before that day\'s doses.');
+          expect(end.description).toContain('A bare day runs through the end of that day.');
           expect(`${start.description}${end.description}`).not.toContain('The app applies their time zone');
         }
         await expect(store('Europe/Berlin', '2026-12-24T18:00:00Z', { end_date: 'next Friday' }))

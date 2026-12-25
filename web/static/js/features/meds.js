@@ -156,8 +156,8 @@ function _buildMedsLogButton(med) {
 }
 
 // Course dates as row copy: "since Sep 12", "until Oct 1", "Sep 12 – Oct 1";
-// '' when open on both ends. The editor stores a picked day as UTC midnight
-// and reads it back via split('T')[0], so format that date part as a
+// '' when open on both ends. The picked day is the text before the "T"
+// (medications.js stores it with an offset), so format that date part as a
 // wall-clock day, never the instant (med-aec1).
 function _formatMedDay(iso) {
     const parts = String(iso || '').split('T')[0].split('-').map(Number);
@@ -466,7 +466,7 @@ let _medsTimelineState = { rows: null, pending: null, ahead: MEDS_TIMELINE_AHEAD
 // earliest of every medication's start_date ?? created_at (archived included)
 // and the earliest stored intake (state.intakeFloor: undefined until read, so
 // nothing is hidden yet; pending rows count too). start_date is a picked
-// calendar date stored as UTC midnight, so its date is the UTC one;
+// calendar day, the text before its "T";
 // created_at is an instant, read on the tracked zone. Undated medications are
 // skipped (the intake floor covers their stored rows); null when nothing dates
 // the ledger.
@@ -474,8 +474,7 @@ function _tlFloor(meds, pending, tz, intakeFloor) {
     const dates = [];
     for (const m of meds) {
         if (!m) continue;
-        const start = Date.parse(m.start_date || '');
-        if (Number.isFinite(start)) { dates.push(new Date(start).toISOString().slice(0, 10)); continue; }
+        if (Number.isFinite(Date.parse(m.start_date || ''))) { dates.push(String(m.start_date).split('T')[0]); continue; }
         const made = Date.parse(m.created_at || '');
         if (Number.isFinite(made)) dates.push(_tlDatePart(made, tz));
     }
@@ -1817,8 +1816,8 @@ async function saveMedication() {
         schedule: JSON.stringify(schedule),
         archived,
         supplement,
-        start_date: startDateRaw ? new Date(startDateRaw).toISOString() : null,
-        end_date: endDateRaw ? new Date(endDateRaw).toISOString() : null,
+        start_date: startDateRaw || null,
+        end_date: endDateRaw || null,
         inventory_count: inventoryCount,
         pack_size: trackInventory ? (parseInt(document.getElementById('med-pack-size').value, 10) || null) : null,
         tz_shift_policy: tzShiftPolicy

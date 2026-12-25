@@ -112,8 +112,8 @@ window.MedicationUtils = (function () {
     // Precedence: archived; Not in use (no active schedule and no dose in 30
     // days); Needs a refill (tracked and stockState(med) !== 'ok', Out before
     // Low); When needed (as_needed); Scheduled (the rest). A schedule is
-    // active unless it is as_needed or its end_date's date part (the editor
-    // stores the picked day as UTC midnight) is before today's local date.
+    // active unless it is as_needed or its end_date's date part (the picked
+    // day) is before today's local date.
     // Every group is by name; refill keeps that order inside Out and Low.
     const MY_MEDS_IDLE_MS = 30 * 24 * 60 * 60 * 1000;
 

@@ -17,7 +17,7 @@ import { openDb } from './localdb.js';
 import { CATALOG as GENERATED } from './mcp-catalog.generated.js';
 import { CLOUD_EXTRA, CLOUD_EXTRA_PARAMS } from './mcp-catalog.cloud-extra.js';
 import { offsetMsAt } from '../../domain/bp.js';
-import { localWallToUtcMs } from '../../domain/medschedule.js';
+import { localWallToUtcMs, wallWithOffset } from '../../domain/medschedule.js';
 
 // The generated catalog is produced from internal/mcp/registry by
 // cmd/genmcpcatalog (regenerate with `go run ./cmd/genmcpcatalog`) and is
@@ -51,11 +51,11 @@ const LOCAL_TIME_HINT = 'Pass a clock time the user says as said, without Z or o
   + 'out from current_time ("an hour ago").';
 
 // A medicine's start and end hold a day as well as a moment: the edit form reads
-// their date part, the dose plan the instant. A bare day is 00:00 UTC, so as an
-// end it drops that day's doses. Every other time field is a moment.
+// their date part, the dose plan the instant. medications.js stores a bare day
+// as its first minute, or as an end its last. Every other time field is a moment.
 const COURSE_HINTS = {
   start_date: 'Pass the first day as said, without Z or offset: "2026-12-31T00:00".',
-  end_date: 'Pass the last day with its end, without Z or offset: "2026-12-31T23:59". A bare day ends the course before that day\'s doses.',
+  end_date: 'Pass the last day with its end, without Z or offset: "2026-12-31T23:59". A bare day runs through the end of that day.',
 };
 const timeHint = (name) => COURSE_HINTS[name] || LOCAL_TIME_HINT;
 const DATE_TIME_KEYWORDS = ['rfc3339', 'iso8601', 'iso 8601', 'timestamp'];
@@ -536,11 +536,8 @@ function resolveZoneless(value, nowMs, timeZone, keepDay) {
   const m = ZONELESS_TIME.exec(said);
   const wallMs = m && isRealDay(m[1]) ? Date.parse(`${m[1]}T${m[2]}Z`) : NaN;
   if (Number.isNaN(wallMs)) return undefined;
-  const utcMs = localWallToUtcMs(wallMs, timeZone);
-  if (!keepDay) return new Date(utcMs).toISOString();
-  const offset = Math.round((wallMs - utcMs) / 60000);
-  const hhmm = new Date(Math.abs(offset) * 60000).toISOString().slice(11, 16);
-  return `${m[1]}T${m[2]}${offset < 0 ? '-' : '+'}${hhmm}`;
+  if (keepDay) return wallWithOffset(`${m[1]}T${m[2]}`, timeZone);
+  return new Date(localWallToUtcMs(wallMs, timeZone)).toISOString();
 }
 
 // normalizeRelativeDates returns a repaired copy of the merged input plus one

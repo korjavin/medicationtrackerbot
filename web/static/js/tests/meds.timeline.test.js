@@ -703,14 +703,16 @@ describe('Meds timeline v2 (TL1–TL4)', () => {
             expect(text(document.querySelector('section[data-local-date="2026-10-18"] .wg-section__head .wg-meta'))).toBe('No doses');
         });
 
-        it('the paging floor: dates are read as calendar days (start_date UTC midnight, created_at on the tracked zone), undated meds skipped', async () => {
+        it.each([
+            '2026-10-20T00:00:00.000Z', // an older record; not 10-19 on a west zone's clock
+            '2026-10-20T00:00+02:00', // bd med-69lj; not 10-19, its UTC date
+        ])('the paging floor: dates are read as calendar days (start_date %s, created_at on the tracked zone), undated meds skipped', async (startDate) => {
             const { document, window } = env;
             const reads = serveRange(window, []);
             const more = () => button(document.getElementById('med-timeline-list').lastElementChild, 'Show 3 earlier days');
-            // start_date 2026-10-20 (UTC midnight) is the day 10-20, not 10-19 on a west zone's clock.
             // created_at 2026-10-22T22:30Z is already 10-23 in Berlin: it must not pull the floor down.
             window.medications = [
-                { ...MEDS[0], start_date: '2026-10-20T00:00:00.000Z' },
+                { ...MEDS[0], start_date: startDate },
                 { ...MEDS[1], created_at: '2026-10-22T22:30:00.000Z' },
                 { ...MEDS[2] },
             ];

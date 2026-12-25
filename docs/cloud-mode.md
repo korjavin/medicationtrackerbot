@@ -1223,7 +1223,9 @@ Claude Desktop ──stdio── cmd/mcpshim ──wss:// ciphertext ──► c
   sends the person's 12:00 as `12:00Z` anyway is still stored as 12:00 UTC.
   A medicine's `start_date` / `end_date` keep the said day and time with that date's offset
   (`2026-12-31T23:59-05:00`), because the edit form reads the date part; `today`, `now` and the like are
-  the person's bare day there, and a bare day as an end stops the course before that day's doses.
+  the person's bare day there. `medications.create` / `update` (`web/domain/medications.js`, `courseEdge`) store a
+  bare day, which is also what the edit form sends, as its first minute, or as an end its last: a course runs
+  through its end day (bd med-69lj).
 - **Write ops require `mode: 'write'` plus a non-empty `intent`.** Any catalog op with
   `risk: 'write'` is refused otherwise, with an error naming both fields so an agent
   self-corrects. This means an old shim calling `bp.create` with a bare `{op, params}` is now
