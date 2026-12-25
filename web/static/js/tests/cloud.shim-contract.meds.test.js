@@ -1484,6 +1484,24 @@ describe('ledger v2 — doses regenerated from the cut (bd med-wi09.12)', () => 
             expect((await records.listRaw('intake')).map((i) => [i.recordId, i.status])).toEqual([[SLOT, 'UNTAKEN'], [step, 'TAKEN']]);
         });
 
+        it('two devices un-archive one after the other: the dose the archive cancelled stays hidden', async () => {
+            const records = createInMemoryRecordsPort(seed());
+            await OPEN.undone(records);
+            await save(records, day(20, 10), { archived: true });
+            await save(records, day(20, 10, 30), { archived: false });
+            const again = (await records.list('medsched')).find((h) => h.archived === false);
+            await records.put('medsched', { ...again, recordId: `${again.recordId}b`, from: iso(day(20, 10, 40)) });
+            expect(await doseAt(records, day(20, 12)).occurrences({ fromMs: day(20, 0), toMs: day(20, 12) })).toEqual([]);
+        });
+
+        it('a manual log set back to not taken still blocks deleting its medicine', async () => {
+            const log = pending('intake-manual-1-a', day(20, 9), { status: 'UNTAKEN', rev: 2, via: 'app', acted_at: iso(day(20, 9, 5)) });
+            const records = createInMemoryRecordsPort({ ...seed(), intake: [log] });
+            await save(records, day(20, 10), { archived: true });
+            await expect(createMedicationsDomain({ records, now: () => day(20, 11), timeZone: TZ, rxnorm: null }).remove(7))
+                .rejects.toMatchObject({ code: 'has_intake_history' });
+        });
+
         it('a snooze another device made after the archive is no action: the dose stays cancelled', async () => {
             const here = createInMemoryRecordsPort(seed());
             const there = createInMemoryRecordsPort(seed());
