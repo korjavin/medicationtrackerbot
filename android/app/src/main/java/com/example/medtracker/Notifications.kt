@@ -207,7 +207,7 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             Log.i("Notifications", "fire posted ${shown.size} of ${due.size} due through=$last of ${rows.length()} rows")
             val fresh = shown.filter { it.has("tag") }
             val still = inShade(s).filter { old -> fresh.none { it.getString("tag") == old.optString("tag") } }
-            s.edit().putLong(POSTED, last).putInt(NEXT_ID, id).putString(SHOWN, JSONArray(still + fresh).toString()).commit()
+            save(context, s.edit().putLong(POSTED, last).putInt(NEXT_ID, id).putString(SHOWN, JSONArray(still + fresh).toString()))
             arm(context)
         }
     }
@@ -334,6 +334,21 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             }
             return de.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         }
+
+        /**
+         * Every write of [store] whose loss would ring for a dose already taken, or for a vault that was left, goes
+         * through here: it reaches a full phone's disk too ([FullDisk]). When the new list is longer than the old
+         * file has room for, the disk gets it without the last reminders. Not a press: its person can press again ([press]).
+         */
+        private fun save(c: Context, e: SharedPreferences.Editor): Boolean = FullDisk.save(c.createDeviceProtectedStorageContext(), PREFS, e, ::dropLast)
+
+        internal fun dropLast(all: MutableMap<String, Any?>): Boolean {
+            val rows = objects(runCatching { JSONArray(all[ROWS] as? String ?: "[]") }.getOrNull()).sortedBy { it.optLong("fireAtUnix") }
+            if (rows.isEmpty()) return false
+            all[ROWS] = JSONArray(rows.dropLast(1)).toString()
+            return true
+        }
+
         private fun manager(c: Context) = c.getSystemService(NotificationManager::class.java)
         private fun alarms(c: Context) = c.getSystemService(AlarmManager::class.java)
         private fun rows(c: Context) = runCatching { JSONArray(store(c).getString(ROWS, "[]")) }.getOrDefault(JSONArray())
@@ -408,7 +423,7 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             val open = openTags?.let { tags(it) + rowTags(keep) }
             val rows = queued(s, host).fold(keep) { list, a -> edit(list, a, open) }
             val before = s.getString(HOST, null)
-            s.edit().putString(HOST, host).putString(ROWS, rows.toString()).commit()
+            save(c, s.edit().putString(HOST, host).putString(ROWS, rows.toString()))
             // Signed in: the widget asks to open the app, until its first list comes (kit WD9, WD10).
             if (before != host) TodayWidget.refresh(c)
             if (openTags != null) {
@@ -516,7 +531,7 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             val takes = all.filter { it.optString("id") in drop && isTake(it) }
             // Not covered on the widget's disk: these stay, and the page's next replay of them writes nothing.
             val stay = if (TodayWidget.acked(c, host, takes)) emptyList() else takes
-            s.edit().putString(QUEUE + host, JSONArray(all.filter { it.optString("id") !in drop || it in stay }).toString()).commit()
+            save(c, s.edit().putString(QUEUE + host, JSONArray(all.filter { it.optString("id") !in drop || it in stay }).toString()))
             TodayWidget.commit(c, all = false) // a Take that found the queue full
         }
 
@@ -621,7 +636,7 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             val back = JSONObject(row.toString()).put("fireAtUnix", maxOf(now, from)).put(AGAIN, true)
             val open = queued(s, host).fold(JSONArray().put(back)) { list, a -> edit(list, a, emptySet()) }
             if (open.length() == 0) return
-            s.edit().putString(ROWS, rows.put(back).toString()).commit()
+            save(c, s.edit().putString(ROWS, rows.put(back).toString()))
             arm(c)
         }
 
@@ -630,13 +645,15 @@ class Notifications(private val activity: Activity, private val diag: (String) -
          * rows, the ones already in the shade (their text and tap belong to that vault) and its
          * queued button presses; the new page sends its own. Reminders are the app's only notifications.
          * The Today widget's list goes here too, not at the callers, so no caller can forget it.
+         * On a full phone too (bd med-sph6): what [save] can't write is deleted, with the marks that are not the vault's.
          */
         fun clear(c: Context) {
             manager(c).cancelAll()
             val s = store(c)
             val e = s.edit().remove(HOST).remove(ROWS).remove(POSTED).remove(SHOWN)
             s.all.keys.filter { it.startsWith(QUEUE) }.forEach { e.remove(it) }
-            e.commit()
+            if (!save(c, e)) c.createDeviceProtectedStorageContext().deleteSharedPreferences(PREFS)
+            if (!migrated) c.deleteSharedPreferences(PREFS) // else a later [store] would still move the old list here
             arm(c)
             TodayWidget.clear(c)
         }
@@ -650,7 +667,7 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             if (all.isEmpty()) return
             val live = manager(c).activeNotifications.mapNotNull { it.tag } - setOfNotNull(gone)
             val kept = all.filter { it.optString("tag") in live }
-            if (kept.size < all.size) s.edit().putString(SHOWN, JSONArray(kept).toString()).commit()
+            if (kept.size < all.size) save(c, s.edit().putString(SHOWN, JSONArray(kept).toString()))
         }
 
         /** The activity's start or new intent: a tapped reminder leaves the shade. Recents hands over the old tap again; the tag may have rung since. */
@@ -717,7 +734,7 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             val e = s.edit()
             if (kept.size < all.size) e.putString(ROWS, JSONArray(kept).toString())
             if (rang != null && rang > posted(c)) e.putLong(POSTED, minOf(rang, now))
-            e.apply()
+            save(c, e)
             arm(c)
         }
 
