@@ -541,9 +541,10 @@ section, url}`, the last one the "Open the app to keep reminders running" notice
   `window.handleDeepLinks()`; otherwise the vault loads on the path. A tap
   under the lock opens after unlock; another vault's tap is ignored.
   The shell never rewrites the url or adds a target (bd med-wi09.7): a stale
-  tap gets the web's answer — a dose already logged shows the "Already
-  logged" toast, a slot that no longer has a dose shows the Meds timeline's
-  MT6 "out of date" note (`app.js handlePushAction`, `slotStates`).
+  tap gets the web's answer — a dose already logged says so in the take
+  sheet and offers no Take (an account first asks for changes from other
+  devices, 3 s at most, bd med-mjlb), a slot that no longer has a dose shows the Meds timeline's
+  MT6 "out of date" note (`app.js handlePushAction`, `slotDoses`).
   Switching account clears the previous account's alarms; the newly opened
   page schedules its own.
 - **Not in v1:** Confirm/Snooze actions. The web copy around the toggle still
@@ -1316,7 +1317,7 @@ opens the take sheet for that dose (`med-confirm-modal` naming the med) →
 stale taps (bd med-wi09.7): that dose taken in-app (the TAKEN count +1), then
 two rows with the page's own `reminderDeeplink` urls scheduled through
 `window.LocalNotifications` and tapped in the shade — the exact slot → the
-"Already logged" toast, no take sheet, TAKEN count unchanged; a minute off it
+sheet says it was already taken and offers no Take, TAKEN count unchanged; a minute off it
 (a moved slot) → MT6; both must reach `handleDeepLinks` with the url
 unchanged →
 offline cold start: airplane mode + wifi/data off, force-stop, relaunch → the
@@ -1328,7 +1329,7 @@ the app lock switched on through its `wgLocalLock` pref, the reminder posted,
 a throwaway PIN → the tap shows the system credential screen with no WebView
 → the PIN → the take sheet for that dose → PIN cleared, back to the account.
 Shots: `reminders-offline-*` (system screens, the shade, the take sheets,
-`stale-taken-toast`, `stale-moved-mt6`, the offline start, `shade-locked`,
+`stale-taken-sheet`, `stale-moved-mt6`, the offline start, `shade-locked`,
 `locked-prompt` (black: FLAG_SECURE), `locked-take-sheet`).
 
 **`switch-reminder`** (bd med-nt9p.75; claims the invite, dispatch it alone:
@@ -2769,7 +2770,7 @@ WORKOUTS AND FOOD
 - AI needs the limited free trial or your own key. Without an account, food search and barcode lookup do too.
 
 PRIVATE BY DESIGN
-- No ads, and no advertising or analytics code.
+- No ads, no tracking and no analytics services.
 - With an account, records are encrypted on your device before they sync. Our server stores the encrypted copy and cannot read it. It can see which kinds of record you keep and when they sync.
 - An account opens with a passkey, not a password. If you lose all your devices and your Emergency Kit, nobody can recover the account.
 - Some features send data off your phone in a form others can read, such as AI, voice calls, Telegram, food search and medication name checks. The privacy policy lists each one.

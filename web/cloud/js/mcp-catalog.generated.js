@@ -1211,8 +1211,8 @@ export const CATALOG = [
     "method": "POST",
     "path": "/api/medications/delete-intake",
     "risk": "write",
-    "description": "Delete future PENDING intakes (e.g. accidentally created doses). Each id must be PENDING and scheduled in the future; otherwise it is silently skipped to protect history. Use medications.history to find candidate ids first.",
-    "response_summary": "Object {status:\"deleted\", deleted_count, requested_count}.",
+    "description": "SKIPS the named coming doses. It never deletes a planned dose: each one stays in the history as skipped, sends no reminder, leaves the stock as it is, and the person can set it back in the app before its time. Tell the person \"skipped\", with the medicine and the time of each dose from the answer. A dose already taken is not changed: the answer names it with status TAKEN and its taken_at, so say that it is recorded as taken, when, and that it can be set back in the app. To stop a medicine, offer to archive it or to give it an end date (medications.update), never a row of skips. Find the ids with medications.doses.list.",
+    "response_summary": "Object {status, skipped_count, requested_count, doses: [{medication, scheduled_at, status, taken_at?}]}. status is 'skipped' when any dose was skipped, else 'unchanged'. doses lists each dose skipped (SKIPPED) and each named one already taken (TAKEN, with taken_at). An id in neither was not found or not an open coming dose: nothing was written for it.",
     "required": [
       "intake_ids"
     ],
@@ -1225,12 +1225,16 @@ export const CATALOG = [
         "intake_ids": {
           "type": "array",
           "items": {
-            "type": "integer"
+            "type": [
+              "string",
+              "integer"
+            ]
           },
-          "description": "One or more PENDING intake ids whose scheduled_at is in the future. Past or non-PENDING intakes are silently skipped to preserve history. The scheduler recreates regular doses on schedule."
+          "description": "The occId of each coming dose to skip, from medications.doses.list. Only an open dose whose time is still ahead; any other id is passed over, and the counts show it."
         }
       }
-    }
+    },
+    "response_example": "{\"status\": \"skipped\", \"skipped_count\": 1, \"requested_count\": 1, \"doses\": [{\"medication\": \"Metformin\", \"scheduled_at\": \"2026-10-24T07:00:00.000Z\", \"status\": \"SKIPPED\"}]}"
   },
   {
     "id": "medications.intake.update",
@@ -1500,8 +1504,8 @@ export const CATALOG = [
     "method": "POST",
     "path": "/api/medications/trigger-next-intake",
     "risk": "write",
-    "description": "Confirm the user's next upcoming dose immediately (within a 12-hour window). Useful for \"I'm taking it now, mark it taken early\". Returns 404 if nothing is scheduled in the next 12 hours.",
-    "response_summary": "Object {status:\"confirmed\", scheduled_at, taken_at, medication_count, medication_names[]}."
+    "description": "Do not use: stores nothing. Always answers with an error that names the open doses. To record a dose that was taken, also one taken early, find its occId with medications.doses.list and call medications.doses.act with action \"take\".",
+    "response_summary": "Always an error naming the doses that are due and the next ones ahead; nothing is stored."
   },
   {
     "id": "medications.tz_plan.approve",

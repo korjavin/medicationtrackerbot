@@ -304,13 +304,14 @@ output({"reverted": 2})`,
   "type": "object",
   "required": ["intake_ids"],
   "properties": {
-    "intake_ids": {"type": "array", "items": {"type": "integer"}, "description": "One or more PENDING intake ids whose scheduled_at is in the future. Past or non-PENDING intakes are silently skipped to preserve history. The scheduler recreates regular doses on schedule."}
+    "intake_ids": {"type": "array", "items": {"type": ["string", "integer"]}, "description": "The occId of each coming dose to skip, from medications.doses.list. Only an open dose whose time is still ahead; any other id is passed over, and the counts show it."}
   }
 }`),
-			Description:     "Delete future PENDING intakes (e.g. accidentally created doses). Each id must be PENDING and scheduled in the future; otherwise it is silently skipped to protect history. Use medications.history to find candidate ids first.",
-			ResponseSummary: "Object {status:\"deleted\", deleted_count, requested_count}.",
-			Example: `api.call("medications.intake.delete", body={"intake_ids": [123]})
-output({"deleted": 123})`,
+			Description:     "SKIPS the named coming doses. It never deletes a planned dose: each one stays in the history as skipped, sends no reminder, leaves the stock as it is, and the person can set it back in the app before its time. Tell the person \"skipped\", with the medicine and the time of each dose from the answer. A dose already taken is not changed: the answer names it with status TAKEN and its taken_at, so say that it is recorded as taken, when, and that it can be set back in the app. To stop a medicine, offer to archive it or to give it an end date (medications.update), never a row of skips. Find the ids with medications.doses.list.",
+			ResponseSummary: "Object {status, skipped_count, requested_count, doses: [{medication, scheduled_at, status, taken_at?}]}. status is 'skipped' when any dose was skipped, else 'unchanged'. doses lists each dose skipped (SKIPPED) and each named one already taken (TAKEN, with taken_at). An id in neither was not found or not an open coming dose: nothing was written for it.",
+			ResponseExample: `{"status": "skipped", "skipped_count": 1, "requested_count": 1, "doses": [{"medication": "Metformin", "scheduled_at": "2026-10-24T07:00:00.000Z", "status": "SKIPPED"}]}`,
+			Example: `result = api.call("medications.intake.delete", body={"intake_ids": ["intake-3-1792825200"]})
+output(result)`,
 		},
 		{
 			ID:              "medications.trigger_next_intake",
@@ -318,11 +319,16 @@ output({"deleted": 123})`,
 			Method:          "POST",
 			Path:            "/api/medications/trigger-next-intake",
 			Risk:            RiskWrite,
-			Description:     "Confirm the user's next upcoming dose immediately (within a 12-hour window). Useful for \"I'm taking it now, mark it taken early\". Returns 404 if nothing is scheduled in the next 12 hours.",
-			ResponseSummary: "Object {status:\"confirmed\", scheduled_at, taken_at, medication_count, medication_names[]}.",
-			Example: `result = api.call("medications.trigger_next_intake")
-output(result)`,
+			Description:     "Do not use: stores nothing. Always answers with an error that names the open doses. To record a dose that was taken, also one taken early, find its occId with medications.doses.list and call medications.doses.act with action \"take\".",
+			ResponseSummary: "Always an error naming the doses that are due and the next ones ahead; nothing is stored.",
+			Example: `doses = api.call("medications.doses.list", params={"from": "2026-07-06T00:00:00Z", "to": "2026-07-06T23:59:59Z"})
+api.call("medications.doses.act", body={"occ_ids": [doses[0]["occId"]], "action": "take"})
+output({"taken": doses[0]["occId"]})`,
 		},
+		// confirm_schedule, intake.update and doses.act (mcp-catalog.cloud-extra.js)
+		// also read `early`: take a dose more than an hour ahead. Keep it out of the
+		// schemas: a model that sees it sends it unasked. The refusal tells it
+		// (refuseEarlyDose in web/domain/medintake.js; bd med-e8y6).
 		{
 			ID:     "medications.confirm_schedule",
 			Topic:  "medications",

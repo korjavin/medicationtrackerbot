@@ -227,7 +227,7 @@ describe('data-store.js unit tests', () => {
       }
 
       // Simulate a write-path invalidation (matches what `await DataStore.invalidateByTag('history')`
-      // does after confirmLogPast / triggerNextIntake).
+      // does after confirmLogPast).
       await window.DataStore.invalidateByTag('history');
 
       resolveStaleFetch([{ id: 1 }, { id: 2 }, { id: 3 }]);

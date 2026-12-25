@@ -1386,7 +1386,7 @@ describe('an extra dose set to "Not taken" is never due (med-25pa)', () => {
     expect(sent.text(`s:${SLOT_0800}`)).toContain('Strict');
     expect(sent.openTags).toContain(`s:${SLOT_0800}`);
     expect(sent.dueSlots[SLOT_MS]).toEqual([1, 2]);
-    // app.js slotStates and inbox-apply.js read a reminder's dose as the med's first row.
+    // app.js slotDoses and inbox-apply.js read a reminder's dose as the med's first row.
     const first = (await v.api(`/api/doses?at=${at(SLOT_MS)}`)).find((r) => r.medId === 1);
     expect(first).toMatchObject({ occId: planned(1), state: 'due' });
 
@@ -1402,11 +1402,10 @@ describe('an extra dose set to "Not taken" is never due (med-25pa)', () => {
   });
 
   // The other writers that look a dose up by medicine and time (POST
-  // confirm-schedule and trigger-next-intake, Telegram's "took my meds"): the planned
+  // confirm-schedule, Telegram's "took my meds"): the planned
   // dose gets the evidence, the extra row stays untaken, stock moves once.
   it.each([
     ['confirm-schedule', (v) => v.api('/api/medications/confirm-schedule', 'POST', { scheduled_at: at(SLOT_MS), medication_ids: [1] })],
-    ['trigger-next-intake', (v) => { vi.setSystemTime(SLOT_MS - 5 * 60_000); return v.api('/api/medications/trigger-next-intake', 'POST'); }],
     ['took my meds', async (v) => {
       // An old client's PENDING undo of the same row.
       const row = (await v.records.list('intake')).find((r) => r.recordId.startsWith('intake-manual-'));

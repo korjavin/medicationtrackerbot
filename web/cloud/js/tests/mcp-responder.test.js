@@ -553,18 +553,27 @@ describe('mcp-responder dispatch', () => {
           .toMatchObject([{ taken_at: '2026-12-24T18:30:00.000Z', scheduled_at: '2026-12-24T19:00:00.000Z' }]);
       });
 
-      // Only the Telegram assistant asks first and knows when a message was sent
-      // (saidAt; bd med-8mv2, med-ja4d): here a dose hours ahead is taken, now.
-      it.each([
-        ['doses.act', (dose) => ['medications.doses.act', { action: 'take', occ_ids: [dose] }]],
-        ['trigger_next_intake', () => ['medications.trigger_next_intake', {}]],
-      ])('voice and MCP take a planned dose three hours ahead: stored with the present time (%s)', async (_name, take) => {
+      // More in cloud.shim-contract.mcp-dispatcher.test.js (bd med-e8y6).
+      it('voice and MCP take a planned dose three hours ahead only with early: stored with the present time', async () => {
         allowConsoleNoise(); // no relay here to cancel the reminder at
         const { records, call } = await setup({ account: 'Europe/Berlin', device: 'UTC', at: '2026-12-24T16:00:00Z' });
         const { id } = (await call('medications.create', { name: 'A', dosage: '1', schedule: '{"type":"daily","times":["20:00"]}' })).result;
         const dose = `intake-${id}-${Date.parse('2026-12-24T19:00:00Z') / 1000}`;
-        await call(...take(dose));
+        const take = { action: 'take', occ_ids: [dose] };
+        await expect(call('medications.doses.act', take)).rejects.toThrow(/^Nothing was stored/);
+        expect((await records.list('intake')).filter((r) => r.status === 'TAKEN')).toEqual([]);
+        const answer = await call('medications.doses.act', { ...take, early: true });
+        expect(answer.result.tell_user).toMatch(/^✅ A: today's 20:00 dose is marked as taken\. You won't be reminded of it\./);
         expect((await records.list('intake')).filter((r) => r.status === 'TAKEN')).toMatchObject([{ recordId: dose, taken_at: '2026-12-24T16:00:00.000Z' }]);
+      });
+
+      // A model that sees the field sends it unasked (RE8Y6 B1): the refusal tells it.
+      it('no schema of a take names `early`', () => {
+        for (const id of ['medications.doses.act', 'medications.confirm_schedule', 'medications.intake.update']) {
+          const op = CATALOG.find((o) => o.id === id);
+          expect(JSON.stringify(op.body_schema)).toContain('taken_at');
+          expect(JSON.stringify(op)).not.toMatch(/\bearly\b/i);
+        }
       });
 
       it('a said_at that a caller sends is ignored: only the Telegram assistant has one', async () => {
@@ -2472,6 +2481,8 @@ describe('cloud MCP response_example conformance', () => {
       case 'workouts.rotation.state': return { params: { group_id: ids.groupID } };
       case 'workouts.exercise_library.merge': return { params: { id: ids.swingsDupID, into_id: ids.swingsID } };
       case 'medications.restocks.list': return { path_params: { id: String(ids.medID) } };
+      // Tomorrow's 20:00 dose.
+      case 'medications.intake.delete': return { params: { intake_ids: [`intake-${ids.medID}-${Date.parse('2026-07-07T20:00:00.000Z') / 1000}`] } };
       // Now, an hour before the seeded 13:00 dose, still open: carries open_planned_dose (med-qwkt).
       case 'medications.log_past': return { params: { medication_id: ids.medID, taken_at: '2026-07-06T12:00:00.000Z', extra: true } };
       case 'trackers.history': return { params: { days: 2 }, path_params: { id: ids.trackerID } };

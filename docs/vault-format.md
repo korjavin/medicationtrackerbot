@@ -260,7 +260,8 @@ is called out as unix-seconds or milliseconds, it is an **RFC3339 string**.
   `source` is `tz_step` — such a dose that loses its plan link is permanently invisible
   to every medication read. Cloud merge fields (bd med-wi09.11, all optional — a row
   without `rev` is legacy): `rev` (number), `acted_at` (RFC3339), `via`
-  (`app`|`mcp`|`telegram`|`native`), `tz` (IANA zone of the action), `merged_tz`
+  (`app`|`mcp`|`telegram`|`native`, or `mcp-remove` on a coming dose the assistant took
+  off the plan, bd med-kjl9), `tz` (IANA zone of the action), `merged_tz`
   (the same, on a dose a merge brought in from another zone; `tz` is then absent and
   names no zone for its day, bd med-1kro), `snoozed_at` (RFC3339), and on occasion `note` (str), `undone_at`
   (RFC3339, when a take of this dose was last undone or set to skipped; never cleared, read by

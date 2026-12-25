@@ -680,7 +680,8 @@ function argsButDay(o, c, allNow) {
 //   failed — it threw, or resolved with `failed` items (doses/act and a meal
 //            parse report a refused dose or food that way instead of throwing)
 //   already — it asked to take or skip doses that all were in that state (never
-//            concluded from a read: that cannot tell which dose was meant)
+//            concluded from a read: that cannot tell which dose was meant), or
+//            to remove doses that were all taken: the model says which and when
 //   unsure — it resolved but stored nothing or fewer rows than it was asked
 //            for, it was a refused meal dry run (an estimate, not a lost save),
 //            its arguments were unreadable, or it guessed an operation without
@@ -706,14 +707,15 @@ function noteTGEvent(event) {
   const named = Math.max(0, ...[input.occ_ids, input.intake_ids, input.medication_ids, input.updates].map((l) => (l ? l.length : 0)));
   const takeOrSkip = op === 'medications.confirm_schedule'
     || (op === 'medications.doses.act' && ['take', 'skip'].includes(input.action));
-  const already = takeOrSkip && result.unchanged > 0;
+  const already = (takeOrSkip && result.unchanged > 0)
+    || (op === 'medications.intake.delete' && !!result.requested_count && (result.doses || []).length === result.requested_count);
   const conflict = (takeOrSkip && result.failed > 0 && (result.failures || []).every((f) => f.reason === 'not_pending'))
     || (op === 'medications.skip' && !!error && error.code === 'not_pending');
   let outcome = 'saved';
   if (!op || guessed || (error && error.message === DRY_RUN_REFUSED)) outcome = 'unsure';
   else if (error || result.failed > 0) outcome = 'failed';
   else if (!stored) outcome = already ? 'already' : 'unsure';
-  else if (result.requested_count > (result.cancelled_count ?? result.deleted_count)) outcome = 'unsure';
+  else if (result.requested_count > (result.cancelled_count ?? result.skipped_count)) outcome = 'unsure';
   // A medication call that resolved with fewer failed doses than it named: the
   // others are in the app, taken now or before, whether or not this call wrote.
   const inApp = !error && OP_RISK.has(op) && op.startsWith('medications.') && (result.failed || 0) < Math.max(1, named);

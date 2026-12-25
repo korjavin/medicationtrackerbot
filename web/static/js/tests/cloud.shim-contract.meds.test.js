@@ -16,7 +16,7 @@ import { holdTapPause } from './helpers/frontend-harness.js';
 import { mergeTzFloor } from '../../../domain/settings.js';
 import { mergeRecords, recordsToVault, vaultToRecords } from '../../../domain/vault.js';
 import { createApiRouter, materializationSettled } from '../../../cloud/js/apishim.js';
-import { createIntakeDomain, foldAdherence, mergeIntake } from '../../../domain/medintake.js';
+import { createIntakeDomain, foldAdherence, mergeIntake, REMOVAL_VIA } from '../../../domain/medintake.js';
 import { createMedicationsDomain } from '../../../domain/medications.js';
 import { createEMACatalogue } from '../../../domain/ema-catalogue.js';
 import { planDoses, sortByEffective } from '../../../domain/medschedule.js';
@@ -1308,7 +1308,8 @@ describe('ledger v2 — doses regenerated from the cut (bd med-wi09.12)', () => 
             intake: [pending(slot(SLOT_MS), SLOT_MS)]
         });
         const domain = createIntakeDomain({ records, now: () => day(18, 9), timeZone: TZ });
-        await createIntakeDomain({ records, now: () => SLOT_MS - HOUR, timeZone: TZ }).triggerNextIntake();
+        await createIntakeDomain({ records, now: () => SLOT_MS - HOUR, timeZone: TZ })
+            .confirmSchedule({ scheduledAt: new Date(SLOT_MS).toISOString(), medicationIds: [7] });
         const rows = await records.list('intake');
         expect(rows).toHaveLength(1);
         expect(rows[0].status).toBe('TAKEN');
@@ -1329,13 +1330,54 @@ describe('ledger v2 — doses regenerated from the cut (bd med-wi09.12)', () => 
         expect(horizon(await records.listRaw('intake'))).toHaveLength(0);
     });
 
+    it.each(['app', 'mcp', 'telegram', 'native'])('a take via %s beats the assistant\'s removal at the same rev, whichever came first (bd med-kjl9)', (via) => {
+        const row = (over) => ({ ...pending(slot(day(19, 8)), day(19, 8)), rev: 1, ...over });
+        for (const [takenAt, removedAt] of [[day(18, 8), day(18, 9)], [day(18, 9), day(18, 8)]]) {
+            const take = row({ status: 'TAKEN', taken_at: iso(takenAt), acted_at: iso(takenAt), clientTs: takenAt, via });
+            const removal = row({ status: 'SKIPPED', acted_at: iso(removedAt), clientTs: removedAt, via: REMOVAL_VIA });
+            expect(mergeIntake(take, removal)).toEqual(take);
+            expect(mergeIntake(removal, take)).toEqual(take);
+        }
+    });
+
+    it('medications.intake.delete: skips the planned doses it names, names a taken one, writes nothing else (bd med-kjl9)', async () => {
+        const at = day(18, 9);
+        const [past, next, orphan, snoozed, taken] = [slot(day(18, 8)), slot(day(19, 8)), slot(day(19, 15)), slot(day(20, 8)), slot(day(21, 8))];
+        const records = createInMemoryRecordsPort({
+            medication: [med()], ledgercut: [cutRow(day(18, 0))],
+            intake: [
+                pending(orphan, day(19, 15)),
+                pending(snoozed, day(20, 8), { snoozed_until: iso(day(20, 9)) }),
+                pending('intake-manual-1-1', day(19, 10), { status: 'UNTAKEN', rev: 2, via: 'app' }),
+                pending(taken, day(21, 8), { status: 'TAKEN', taken_at: iso(day(18, 7)), rev: 1, via: 'app' }),
+            ],
+        });
+        const domain = createIntakeDomain({ records, now: () => at, timeZone: TZ, via: 'mcp' });
+        const stored = new Map((await records.listRaw('intake')).map((r) => [r.recordId, { ...r }]));
+        const ids = [past, next, orphan, snoozed, taken, slot(day(19, 16)), next, 'intake-manual-1-1'];
+        expect(await domain.deleteFutureIntakes(ids)).toEqual({
+            status: 'skipped', skipped_count: 2, requested_count: 8,
+            doses: [
+                ...[day(19, 8), day(20, 8)].map((ms) => ({ medication: 'Metformin', scheduled_at: iso(ms), status: 'SKIPPED' })),
+                { medication: 'Metformin', scheduled_at: iso(day(21, 8)), status: 'TAKEN', taken_at: iso(day(18, 7)) },
+            ],
+        });
+        const rows = new Map((await records.listRaw('intake')).map((r) => [r.recordId, r]));
+        expect(rows.get(next)).toMatchObject({ status: 'SKIPPED', rev: 1, via: 'mcp-remove' });
+        for (const id of [orphan, taken, 'intake-manual-1-1']) expect(rows.get(id)).toEqual(stored.get(id));
+        expect([...rows.keys()].sort()).toEqual([next, orphan, snoozed, taken, 'intake-manual-1-1'].sort());
+        expect((await domain.occurrences({ fromMs: day(19, 0), toMs: day(19, 9) })).map((r) => [r.state, r.via])).toEqual([['skipped', 'mcp']]);
+        // Asked again: nothing left to do.
+        expect(await domain.deleteFutureIntakes(ids)).toMatchObject({ status: 'unchanged', skipped_count: 0, doses: [{ status: 'TAKEN' }] });
+    });
+
     it('a deleted dose stays deleted once it comes due: the tombstone hides the regenerated slot', async () => {
         const SLOT_MS = day(18, 8);
         const records = createInMemoryRecordsPort({ medication: [med()], ledgercut: [cutRow(day(18, 0))] });
         let at = day(18, 7); // an hour before the slot
         const domain = createIntakeDomain({ records, now: () => at, timeZone: TZ });
-        // A forecast dose with no row: delete writes the tombstone at its id.
-        expect((await domain.deleteFutureIntakes([slot(SLOT_MS)])).deleted_count).toBe(1);
+        // What medications.intake.delete left at a planned slot before bd med-kjl9.
+        await records.del('intake', slot(SLOT_MS));
 
         at = day(18, 9);
         expect(await domain.occurrences({ fromMs: day(18, 0), toMs: at })).toEqual([]);
@@ -2091,21 +2133,16 @@ describe('one occurrence projection — every reader agrees (bd med-wi09.1)', ()
         expect(atAct.groups.flatMap((g) => g.intakeIds).length).toBe(badge - 1);
     });
 
-    // bd med-wi09.18 — trigger-next-intake (MCP op, voice) writes the cluster
-    // the Home card shows, read off the same projection rows; the raw planner
-    // disagrees with them whenever a stored row keeps or cancels a dose.
-    describe('trigger-next-intake confirms the cluster next-intake shows (bd med-wi09.18)', () => {
+    // The cluster the Home card shows is read off the projection rows; the raw
+    // planner disagrees whenever a stored row keeps or cancels a dose.
+    describe('next-intake reads the projection (bd med-wi09.18)', () => {
         const EARLY = at(6);
         const reload = (seed) => {
             env.cleanup();
             env = loadCloudShimFrontendEnv({ seedRecords: seed, now: () => EARLY, timeZone: TZ });
         };
-        const trigger = () => env.window.apiCall('/api/medications/trigger-next-intake', 'POST', {});
-        const intakeRows = async () => (await env.records.list('intake'))
-            .map((i) => [i.recordId, i.medication_id, i.scheduled_at, i.status, i.source])
-            .sort((a, b) => a[0].localeCompare(b[0]));
 
-        it('a kept 08:00 is written, not the edited 09:00; cancelled and archived doses are not', async () => {
+        it('a kept 08:00 is shown, not the edited 09:00; cancelled and archived doses are not', async () => {
             reload({
                 medication: [
                     // Edited 08:00 → 09:00 after today's 08:00 row was stored untaken.
@@ -2128,18 +2165,9 @@ describe('one occurrence projection — every reader agrees (bd med-wi09.1)', ()
             expect(next).toEqual({
                 scheduled_at: iso(at(8)), medication_ids: [1], medication_names: ['Metformin'], medication_scheduled_at: [iso(at(8))]
             });
-
-            const res = await trigger();
-            expect(res).toMatchObject({
-                status: 'confirmed', scheduled_at: next.scheduled_at, medication_count: 1, medication_names: ['Metformin']
-            });
-            expect(await intakeRows()).toEqual([
-                [slotId(1, at(8)), 1, iso(at(8)), 'TAKEN', 'schedule'],
-                [slotId(3, at(8)), 3, iso(at(8)), 'PENDING', 'schedule']
-            ]);
         });
 
-        it('a two-med cluster 5 min apart: each confirmed at its own instant, tz_step kept', async () => {
+        it('a two-med cluster 5 min apart: each at its own instant, also a tz_step', async () => {
             const step = at(8) + 5 * 60_000;
             reload({
                 medication: [
@@ -2158,13 +2186,6 @@ describe('one occurrence projection — every reader agrees (bd med-wi09.1)', ()
             expect(next).toMatchObject({
                 scheduled_at: iso(at(8)), medication_ids: [1, 2], medication_scheduled_at: [iso(at(8)), iso(step)]
             });
-
-            const res = await trigger();
-            expect(res).toMatchObject({ scheduled_at: iso(at(8)), medication_count: 2 });
-            expect(await intakeRows()).toEqual([
-                [slotId(1, at(8)), 1, iso(at(8)), 'TAKEN', 'schedule'],
-                [slotId(2, step), 2, iso(step), 'TAKEN', 'tz_step']
-            ]);
         });
     });
 });
