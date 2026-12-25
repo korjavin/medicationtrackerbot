@@ -2802,6 +2802,7 @@ describe('inbox-apply.js — the assistant says Done only when it saved (med-w6g
         ['another emoji after it', 'Hi. Updated in the app 👍', 'Hi. 👍'],
         ['one line inside another', 'Hi. ✅ Updated ✅ Updated in the app. in the app.', 'Hi.'],
         ['a quoted text stays', 'The bot says "Not saved. Try again, or log it in the app." then.', 'The bot says "Not saved. Try again, or log it in the app." then.'],
+        ['a quoted line with its emoji stays', 'The bot says "✅ Updated in the app." then.', 'The bot says "✅ Updated in the app." then.'],
         ['the text for a part', `Hm. Not everything was saved. Check the app before you send it again.`, 'Hm.'],
         ['the text for a failure', `Hm. ${NOT_SAVED_TEXT}`, 'Hm.'],
         ['the text for a doubt', `Hm.\n${UNSURE_TEXT}`, 'Hm.'],

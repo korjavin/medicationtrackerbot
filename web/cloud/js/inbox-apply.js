@@ -625,11 +625,17 @@ const APP_LINES = [TG_ALREADY_TEXT, TG_ONCE, TG_SAVED_LINE, TG_NOTHING_LINE, TG_
 // anywhere else it can be the real answer, "Morning pill: ✅ Done".
 APP_LINES.push(/^[\s*_]*✅[\s\u200B*_]*Done(?:[*_]*[.!][.!*_]*(?![.!*_])|[*_\s]*$)/giu);
 function withoutAppLines(answer) {
+  // Quoted right after the mark it stays: the answer may be about that text.
+  const cut = (match, ...args) => {
+    const [at, whole] = args.slice(-2);
+    if (/["“„«'‘]/.test(whole.charAt(at - 1))) return match;
+    return typeof args[0] === 'string' ? args[0] : '';
+  };
   let text = answer.replace(/(?:[^\S\n]|\u200B){9,}/g, ' ').trim();
   // Again while it changes: a line can stand inside another one.
   for (let before = null, n = 0; before !== text && n < 5; n += 1) {
     before = text;
-    text = APP_LINES.reduce((t, re) => t.replace(re, (_m, start) => (typeof start === 'string' ? start : '')), text).trim();
+    text = APP_LINES.reduce((t, re) => t.replace(re, cut), text).trim();
   }
   return text.replace(/\n{3,}/g, '\n\n');
 }
