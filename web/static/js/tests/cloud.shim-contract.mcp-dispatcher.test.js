@@ -133,7 +133,22 @@ describe.each(['voice', 'MCP'])('an assistant logs a dose of a planned medicine 
         it('a new dosage keeps the dates, the archive, the time-zone policy and the stock, and the answer names it', async () => {
             const answer = await change({ dosage: '20mg' });
             expect(await stored()).toMatchObject({ ...before, clientTs: nowMs, dosage: '20mg' });
-            expect(answer).toEqual({ status: 'updated', changed: [{ field: 'dosage', old: '10mg', new: '20mg' }] });
+            expect(answer).toEqual({ status: 'updated', changed: [{ field: 'dosage', old: '10mg', new: '20mg' }], inventory_count: 10 });
+        });
+
+        // What real models sent in 5 of 44 conversations: it ended the stock tracking.
+        it('every field but inventory_count: the stock is still counted', async () => {
+            const { name, schedule, archived, supplement, start_date, end_date, pack_size, tz_shift_policy } = before;
+            const answer = await change({ id: 1, name, dosage: '20mg', schedule, archived, supplement, start_date, end_date, pack_size, tz_shift_policy });
+            expect(await stored()).toMatchObject({ ...before, clientTs: nowMs, dosage: '20mg' });
+            expect(await stock()).toBe(10);
+            expect(answer).toEqual({ status: 'updated', changed: [{ field: 'dosage', old: '10mg', new: '20mg' }], inventory_count: 10 });
+        });
+
+        it('a new box for an archived medicine adds to its stock and leaves it archived', async () => {
+            const { result } = await handleRequest(dispatcher, { jsonrpc: '2.0', id: 1, method: 'mcp_call', params: { op: 'medications.restock', mode: 'write', intent: 'a new box', path_params: { id: 1 }, params: { quantity: 30 } } });
+            expect(result.result).toEqual({ status: 'restocked', quantity_added: 30, inventory_count: 40 });
+            expect(await stored()).toMatchObject({ ...before, clientTs: expect.any(Number), inventory_count: 40 });
         });
 
         it('null clears the dates, the pack size and the stock tracking, and nothing else', async () => {
@@ -147,7 +162,7 @@ describe.each(['voice', 'MCP'])('an assistant logs a dose of a planned medicine 
         });
 
         it('the value it already has: the answer says nothing changed', async () => {
-            expect(await change({ dosage: '10mg' })).toEqual({ status: 'updated', changed: [] });
+            expect(await change({ dosage: '10mg' })).toEqual({ status: 'updated', changed: [], inventory_count: 10 });
         });
     });
 

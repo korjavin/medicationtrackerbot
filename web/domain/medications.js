@@ -382,7 +382,8 @@ export function createMedicationsDomain({
   // must not end a course's end date). null clears start_date, end_date and
   // pack_size; for the other fields it is the same as left out, and so are an
   // empty name and schedule. An empty dosage is stored: the editor may clear it.
-  // The answer names what changed, from the stored row to the new one.
+  // The answer names what changed, from the stored row to the new one, and has
+  // the stock (null = not tracked).
   // inventory_count is tracking, not a count (bd med-wi09.13): null
   // stops tracking; a number on an untracked med starts it at that count (an
   // audit); on a tracked med the number is ignored — the stock moves only
@@ -394,6 +395,7 @@ export function createMedicationsDomain({
     const existing = all.find((m) => String(m.recordId) === String(id) && !m.deleted);
     if (!existing) throw notFound('medication not found');
 
+    if (input.schedule && typeof input.schedule !== 'string') throw Object.assign(new Error('Nothing was saved: schedule must be a JSON-encoded string'), { code: 'bad_request', status: 400 });
     const name = String(input.name || '').trim() || existing.name || '';
     const dosage = String(input.dosage ?? existing.dosage ?? '');
     const schedule = String(input.schedule || existing.schedule || '');
@@ -491,7 +493,7 @@ export function createMedicationsDomain({
       await records.put(MEDSCHED_RECORD_TYPE, { ...medschedRecord(existing.recordId, updated, new Date(nowMs).toISOString(), nowMs, undefined), archived });
     }
 
-    return { status: 'updated', changed };
+    return { status: 'updated', changed, inventory_count: is.inventory_count ?? null };
   }
 
   // remove mirrors handleDeleteMedication: only archived medications can be

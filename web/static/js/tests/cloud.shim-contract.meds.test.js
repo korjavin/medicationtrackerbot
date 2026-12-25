@@ -380,7 +380,7 @@ describe('cloud medication identity through the real RxNorm port', () => {
         const [before] = await env.records.list('medication');
         expect(await window.apiCall('/api/medications/1', 'POST', {
             name: 'Lipitor', dosage: '20mg', schedule: saved.schedule, supplement: true, tz_shift_policy: 'strict',
-        })).toEqual({ status: 'updated', changed: [{ field: 'dosage', old: '10mg', new: '20mg' }] });
+        })).toEqual({ status: 'updated', changed: [{ field: 'dosage', old: '10mg', new: '20mg' }], inventory_count: null });
         const [after] = await env.records.list('medication');
         expect(JSON.stringify({ ...after, clientTs: 1, dosage: '10mg' })).toBe(JSON.stringify(before));
     });
@@ -2523,7 +2523,7 @@ describe('stock ledger (bd med-wi09.13)', () => {
             ['null where null has no meaning', { name: null, dosage: null, schedule: null, archived: null, supplement: null, tz_shift_policy: null }],
         ])('%s keeps every field and writes no history', async (_name, body) => {
             const rows = await history();
-            expect(await post(body)).toEqual({ status: 'updated', changed: [] });
+            expect(await post(body)).toEqual({ status: 'updated', changed: [], inventory_count: 10 });
             expect(await stored()).toEqual({ ...before, clientTs: clock });
             expect(await history()).toBe(rows);
         });
@@ -2540,8 +2540,13 @@ describe('stock ledger (bd med-wi09.13)', () => {
         it('a number starts the stock of an untracked medicine, and the answer has it', async () => {
             await post({ inventory_count: null });
             clock += 1000;
-            expect((await post({ inventory_count: 30 })).changed).toEqual([{ field: 'inventory_count', old: null, new: 30 }]);
+            expect(await post({ inventory_count: 30 })).toMatchObject({ changed: [{ field: 'inventory_count', old: null, new: 30 }], inventory_count: 30 });
             expect((await env.window.apiCall('/api/medications')).find((m) => m.id === 1).inventory_count).toBe(30);
+        });
+
+        it('a schedule that is not a string is refused', async () => {
+            await expect(update({ dosage: '1g', schedule: { type: 'daily', times: ['08:00'] } })).rejects.toMatchObject({ status: 400 });
+            expect(await stored()).toEqual(before);
         });
 
         it('the duplicate check reads the row as it would be stored', async () => {

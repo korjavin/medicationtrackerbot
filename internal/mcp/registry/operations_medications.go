@@ -165,7 +165,7 @@ output(result)`,
     "name":            {"type": "string"},
     "dosage":          {"type": "string"},
     "schedule":        {"type": "string", "description": "JSON-encoded ScheduleConfig (see medications.create for the shape)"},
-    "archived":        {"type": "boolean", "description": "true archives the medication (also clears pending intakes); false brings an archived one back"},
+    "archived":        {"type": "boolean", "description": "true archives the medication (also clears pending intakes); false brings an archived one back, only when the person clearly wants to take it again"},
     "supplement":      {"type": ["boolean", "null"]},
     "start_date":      {"type": ["string", "null"], "description": "null clears the date"},
     "end_date":        {"type": ["string", "null"], "description": "null clears the date: the course has no end"},
@@ -174,9 +174,9 @@ output(result)`,
     "tz_shift_policy": {"type": "string", "enum": ["flexible", "medium", "strict"]}
   }
 }`),
-			Description:     "Change a medication: dosage, schedule, name, course dates, archive (archived=true). Send only what the user asked to change: only the fields you send change; null clears a course date, the pack size or the stock tracking. The id comes from medications.list. The answer's changed lists each changed field with its old and new value: tell the user what changed from it. An empty changed means nothing changed: say so.",
-			ResponseSummary: "Object {status:\"updated\", changed:[{field, old, new}]}; changed is empty when nothing changed.",
-			ResponseExample: `{"status":"updated","changed":[{"field":"dosage","old":"5 mg","new":"7.5 mg"}]}`,
+			Description:     "Change a medication: dosage, schedule, name, course dates, archive (archived=true). Send only what the user asked to change: only the fields you send change; null clears a course date, the pack size or the stock tracking. The id comes from medications.list. The answer's changed lists each changed field with its old and new value: tell the user what changed from it. An empty changed means nothing changed: say so. A new box is never an update: use medications.restock.",
+			ResponseSummary: "Object {status:\"updated\", changed:[{field, old, new}], inventory_count}; changed is empty when nothing changed, inventory_count is the stock now (null = not tracked).",
+			ResponseExample: `{"status":"updated","changed":[{"field":"dosage","old":"5 mg","new":"7.5 mg"}],"inventory_count":20}`,
 			Example: `# Raise the dose: send the id and the one field that changes.
 api.call("medications.update", path_params={"id": 12}, body={"dosage": "7.5 mg"})`,
 		},
@@ -429,7 +429,7 @@ output({"rejected": 12})`,
     "note":     {"type": "string", "description": "Optional free-form note (e.g. pharmacy, batch)"}
   }
 }`),
-			Description:     "Record pills added to a medication (a refill in its stock ledger), increasing its inventory_count. inventory_count is derived: the last count + refills since − doses taken since.",
+			Description:     "Record pills added to a medication (a refill in its stock ledger), increasing its inventory_count. Every new box goes here, also for an archived medication, which stays archived. inventory_count is derived: the last count + refills since − doses taken since.",
 			ResponseSummary: "Object {status:\"restocked\", quantity_added, inventory_count}.",
 			Example: `api.call(
     "medications.restock",

@@ -1379,7 +1379,7 @@ export const CATALOG = [
       "id"
     ],
     "risk": "write",
-    "description": "Record pills added to a medication (a refill in its stock ledger), increasing its inventory_count. inventory_count is derived: the last count + refills since − doses taken since.",
+    "description": "Record pills added to a medication (a refill in its stock ledger), increasing its inventory_count. Every new box goes here, also for an archived medication, which stays archived. inventory_count is derived: the last count + refills since − doses taken since.",
     "response_summary": "Object {status:\"restocked\", quantity_added, inventory_count}.",
     "required": [
       "id",
@@ -1556,8 +1556,8 @@ export const CATALOG = [
       "id"
     ],
     "risk": "write",
-    "description": "Change a medication: dosage, schedule, name, course dates, archive (archived=true). Send only what the user asked to change: only the fields you send change; null clears a course date, the pack size or the stock tracking. The id comes from medications.list. The answer's changed lists each changed field with its old and new value: tell the user what changed from it. An empty changed means nothing changed: say so.",
-    "response_summary": "Object {status:\"updated\", changed:[{field, old, new}]}; changed is empty when nothing changed.",
+    "description": "Change a medication: dosage, schedule, name, course dates, archive (archived=true). Send only what the user asked to change: only the fields you send change; null clears a course date, the pack size or the stock tracking. The id comes from medications.list. The answer's changed lists each changed field with its old and new value: tell the user what changed from it. An empty changed means nothing changed: say so. A new box is never an update: use medications.restock.",
+    "response_summary": "Object {status:\"updated\", changed:[{field, old, new}], inventory_count}; changed is empty when nothing changed, inventory_count is the stock now (null = not tracked).",
     "required": [
       "id"
     ],
@@ -1576,7 +1576,7 @@ export const CATALOG = [
         },
         "archived": {
           "type": "boolean",
-          "description": "true archives the medication (also clears pending intakes); false brings an archived one back"
+          "description": "true archives the medication (also clears pending intakes); false brings an archived one back, only when the person clearly wants to take it again"
         },
         "supplement": {
           "type": [
@@ -1622,7 +1622,7 @@ export const CATALOG = [
         }
       }
     },
-    "response_example": "{\"status\":\"updated\",\"changed\":[{\"field\":\"dosage\",\"old\":\"5 mg\",\"new\":\"7.5 mg\"}]}"
+    "response_example": "{\"status\":\"updated\",\"changed\":[{\"field\":\"dosage\",\"old\":\"5 mg\",\"new\":\"7.5 mg\"}],\"inventory_count\":20}"
   },
   {
     "id": "trackers.history",

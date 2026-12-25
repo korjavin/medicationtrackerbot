@@ -1980,11 +1980,10 @@ async function _archiveMedById(id, opts) {
 }
 
 // The FULL update body for POST /api/medications/:id, built from the med row
-// (bd med-h1wk). The domain update replaces the record: an omitted
-// start_date/end_date clears it, an omitted tz_shift_policy resets to
-// "flexible", an omitted inventory_count stops stock tracking
-// (web/domain/medications.js update). So a write that changes one field
-// sends every field saveMedication sends, with `overrides` on top. A tracked
+// (bd med-h1wk). The domain update keeps a field that is left out and clears
+// one sent as null (web/domain/medications.js update, bd med-f840). A write
+// that changes one field sends every field saveMedication sends, with
+// `overrides` on top. A tracked
 // count is ignored by the domain (stock moves only through the ledger).
 function _medUpdatePayload(med, overrides = {}) {
     return {
