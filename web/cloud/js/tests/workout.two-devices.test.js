@@ -230,17 +230,18 @@ describe('own saves under the same rule', () => {
     expect(await b.logs()).toEqual(['Bench']);
   });
 
-  // The Telegram drain (inbox-apply.js 'workout') delivers at least once.
+  // The Telegram drain (inbox-apply.js 'workout') delivers at least once, each
+  // time at the message's own time.
   it('/workout delivered twice stays the one finished workout, under its first id', async () => {
     const { a } = await setup();
-    const deliver = (ms) => a.at(ms, async (w) => {
+    const deliver = () => a.at(100, async (w) => {
       const s = await w.createAdHocSession({ recordId: 'tg-14', notes: 'legs' });
       await w.setSessionStatus(s.id, 'completed');
     });
     const stored = async () => (await a.records.list('workoutsession')).filter((s) => s.recordId === 'tg-14');
-    await deliver(100);
+    await deliver();
     const [first] = await stored();
-    await deliver(200);
+    await deliver();
     expect(await stored()).toEqual([first]);
     expect(first).toMatchObject({ status: 'completed', notes: 'legs' });
   });
