@@ -44,6 +44,13 @@ describe('tg-agent.js — free-text tool loop', () => {
     expect(secondTurn.some((m) => m.role === 'tool' && m.tool_call_id === 'c1')).toBe(true);
   });
 
+  it('tells the model to pass clock times as the user said them (bd med-ls9g)', async () => {
+    const chat = scriptedChat([{ role: 'assistant', content: 'ok' }]);
+    await createTGAgent({ chat, dispatcher: { handle: vi.fn() } }).run('I took it at 12:00');
+    const system = chat.mock.calls[0][0].messages.find((m) => m.role === 'system').content;
+    expect(system).toContain('Clock times the user writes are in their own time zone, not UTC. Pass them as said, without Z or offset');
+  });
+
   it('replies without calling any tool for plain chatter', async () => {
     const handle = vi.fn();
     const chat = scriptedChat([{ role: 'assistant', content: 'Hi! How can I help?' }]);
