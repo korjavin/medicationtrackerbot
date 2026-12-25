@@ -1214,6 +1214,7 @@ describe('cloud-boot inbox wake (med-5fo)', () => {
     let streamCtx = null;
     let streamOpts = null;
     const syncDrains = [];
+    let settled = null;
     // Reminder-horizon bookkeeping (med-9y9): recomputes counts the UN-debounced
     // recomputeAndPush calls, debounced counts anything still going through the
     // 2s scheduler — which, on the boot + drain paths, must stay at zero.
@@ -1228,7 +1229,7 @@ describe('cloud-boot inbox wake (med-5fo)', () => {
         'apishim.js': { installApiShim: () => () => Promise.resolve(null) },
         'sync.js': {
           pullOnOpen: async () => {},
-          startReconnectAutoDrain: () => () => {},
+          startReconnectAutoDrain: (_c, opts) => { settled = opts.onSettled; return () => {}; },
           requestDrain: (c, opts) => { syncDrains.push({ c, opts }); },
           getSyncStatus: async () => ({ authExpired: false }),
           readAllLiveRecords: async () => [],
@@ -1265,6 +1266,7 @@ describe('cloud-boot inbox wake (med-5fo)', () => {
       streamCtx: () => streamCtx,
       streamOpts: () => streamOpts,
       syncDrains,
+      settle: (info) => settled(info),
       recomputes: () => recomputes,
       recomputeOpts,
       debounced: () => debounced,
@@ -1342,6 +1344,18 @@ describe('cloud-boot inbox wake (med-5fo)', () => {
     await flush();
     expect(acks).toEqual(['ack']); // the wake listener is live too
     expect(drains).toBe(2);
+  });
+
+  // bd med-rm4d: the key waits for a complete copy of the account and for its
+  // own upload, so the boot's try can come too early.
+  it('asks for the mailbox key again after every later sync', async () => {
+    let asked = 0;
+    const { settle } = await bootInbox({ ensureInboxKey: async () => { asked += 1; if (asked < 3) throw new Error('key publish 500'); return null; } });
+    expect(asked).toBe(1);
+    await settle({ arrived: false, tail: false });
+    await settle({ arrived: false, tail: true });
+    await flush();
+    expect(asked).toBe(3);
   });
 
   // med-9y9 — the horizon is computed HERE and nowhere else, so a recompute the
@@ -1659,6 +1673,9 @@ describe('CloudVault.importAll on a store that lacks another device\'s changes',
     ['the account is full', async (server) => {
       vi.stubGlobal('fetch', async (url, init) => (init?.body?.includes('importbump:') ? new Response('', { status: 413 }) : server.fetch(url, init)));
     }, 'An earlier restore may not be in your account yet because your account is full.'],
+    ['the server refuses it for another reason', async (server) => {
+      vi.stubGlobal('fetch', async (url, init) => (init?.body?.includes('importbump:') ? new Response('', { status: 400 }) : server.fetch(url, init)));
+    }, 'An earlier restore may not be in your account yet.'],
     ['the session ended', async (server) => {
       vi.stubGlobal('fetch', async (url, init) => (init?.body?.includes('importbump:') ? new Response('', { status: 401 }) : server.fetch(url, init)));
     }, 'An earlier restore may not be in your account yet.'],

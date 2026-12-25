@@ -33,6 +33,8 @@ object LocalOrigin {
         "leave.take", "leave.clear",
         // Local mode's invite request + attested feedback through the shell (BasePost.kt, bd med-ta2n.27).
         "base.post",
+        // The app's own log of the records (bd med-4kmt.14.1, LocalLog.kt), behind its release gate.
+        "log.info", "log.begin", "log.append", "log.complete", "log.read", "log.erase",
     )
 
     /**
@@ -82,14 +84,15 @@ object LocalOrigin {
     )
 
     /** The bridge op shell.ops (bd med-nt9p.32.13): what this shell answers in this mode, for the page's capability probe. */
-    fun ops(local: Boolean): List<String> = (SHARED_OPS + if (local) LOCAL_OPS else ACCOUNT_OPS).sorted()
+    fun ops(local: Boolean): List<String> = (SHARED_OPS + if (local) LOCAL_OPS else ACCOUNT_OPS).filter { opAllowed(it, local) }.sorted()
 
     /** The bridge's caller gate: only the open vault's own top-level https page (the account host, or HOST in local mode). */
     fun bridgeCaller(isMainFrame: Boolean, scheme: String?, host: String?, vault: String?): Boolean =
         isMainFrame && scheme == "https" && vault != null && host?.lowercase() == vault
 
     /** A local-only op answers only in local mode, an account-only op only in account mode; every other op in both. */
-    fun opAllowed(op: String, local: Boolean) = op !in (if (local) ACCOUNT_OPS else LOCAL_OPS)
+    fun opAllowed(op: String, local: Boolean) =
+        op !in (if (local) ACCOUNT_OPS else LOCAL_OPS) && (LocalLog.on || !LocalLog.isOp(op))
 
     /**
      * Visual QA scene start page (debug launch extra wgQAScene, DebugHooks), twin of iOS
