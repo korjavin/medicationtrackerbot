@@ -3,8 +3,10 @@
 // 1. app open, back by 10 minutes and by 5 hours: B, added after the change, rings at its time; A, when its time
 //    comes again: quiet after 10 minutes, rings after 5 hours;
 // 2. app closed, the clock 5 hours ahead for a while, then right again: B, passed over meanwhile, rings at its time;
-// 3. a correction by 3 seconds right after the ring: A does not ring twice;
-// 4. back by 5 hours: B snoozed in the app rings at the snooze end, its hourly repeat rings, and the next repeat,
+// 3. back by 5 hours, the process killed right after it lowered its mark and the old mark on the disk again (a full
+//    phone): the next start lowers it again and B rings;
+// 4. a correction by 3 seconds right after the ring: A does not ring twice;
+// 5. back by 5 hours: B snoozed in the app rings at the snooze end, its hourly repeat rings, and the next repeat,
 //    silenced by a Take on the widget, rings right after Undo. After 10 minutes back, A's hourly repeat rings too.
 // The clock is moved over the waits in between; each ring itself is reached by the running clock.
 // results.clockSetBack has every case with the shell's own lines, and `gap`: seconds from the clock change to the
@@ -153,6 +155,39 @@ export default async function clockSetBack(ctx) {
     const t = { name, a, b, gap: gap(log, to), aRang: rings(ahead, a), bAhead: rings(ahead, b), bRang: rings(log, b), bInShade: await inShade(b), aAtOnce: rings(log, a), ahead, log };
     t.aAgain = await comesAgain(a, `${name}-again`, true);
     done(t, { aRang: 1, bRang: 1, bInShade: true, aAtOnce: 0, aAgain: 1 });
+  });
+
+  await ctx.step('the process killed right after the mark was lowered, the lowered mark not on the disk', async () => {
+    const name = 'killed-5h';
+    const page = await start();
+    const b = (await nextMinute()) + 240;
+    const a = b + 5 * HOUR - 180;
+    await newDose(page, b);
+    await newDose(page, a);
+    await close();
+    await mark(`${name}-a`);
+    await setClock(a - 20);
+    await until(a + 10);
+    const aRang = rings(await lines(`${name}-a`), a);
+    await mark(`${name}-kill`);
+    await setClock((await deviceNow()) - 5 * HOUR);
+    for (const end = Date.now() + 10_000; !(await lines(`${name}-kill`)).some((l) => l.includes(': clock set back')); await sleep(200)) {
+      expect(Date.now() < end, 'the mark was not lowered');
+    }
+    await shell(`kill -9 $(pidof ${pkg})`);
+    await sleep(1000);
+    expect(!(await shell(`pidof ${pkg}`).catch(() => '')).trim(), 'the process still runs');
+    // What a full phone's disk would still hold: the old mark, put back by hand.
+    await shell(`run-as ${pkg} sed -i 's/\\(name="postedThrough" value="\\)[0-9]*/\\1${a}/' ${DE_PREFS}`);
+    expect((await shell(`run-as ${pkg} cat ${DE_PREFS}`)).includes(`name="postedThrough" value="${a}"`), 'the old mark is not back');
+    await mark(`${name}-b`);
+    await open();
+    expect((await deviceNow()) < b - 5, 'the app opened too late for B');
+    const lowered = (await lines(`${name}-b`)).filter((l) => l.includes(`: clock set back: mark ${a} lowered`)).length;
+    await until(b + 20);
+    const log = await lines(`${name}-b`);
+    done({ name, a, b, aRang, lowered, bRang: rings(log, b), bInShade: await inShade(b), aAtOnce: rings(log, a), log },
+      { aRang: 1, lowered: 1, bRang: 1, bInShade: true, aAtOnce: 0 });
   });
 
   await ctx.step('a correction by 3 s right after the ring', async () => {

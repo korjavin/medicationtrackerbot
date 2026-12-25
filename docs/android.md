@@ -1494,7 +1494,7 @@ again (`results.reminderDueStart.tries`).
 
 **`clock-set-back`** (bd med-wxc5; dispatch alone): a dose rings, then the clock goes back by 10
 minutes, by 5 hours, or by 3 seconds. The next open dose rings at its new time, with the app open or
-closed; the first one rings again only after the 5 hours. A snooze, an hourly repeat and an Undo on
+closed, or killed before the change was on the disk; the first one rings again only after the 5 hours. A snooze, an hourly repeat and an Undo on
 the widget ring too. `results.clockSetBack.cases[].gap`: seconds until the shell knew of the change.
 
 **`update-reminders`** (bd med-7o4h; dispatch alone): real updates with a dose reminder in the
