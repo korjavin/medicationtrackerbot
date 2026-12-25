@@ -121,13 +121,34 @@ export default async function localLostLive(ctx) {
       await device.tap({ text: 'Unlock' });
     }
   };
+  let page;
+  // Where the open app meets the damage it ends its process and starts a new one (app.restart, bd med-4kmt.20),
+  // behind the lock too, and is locked again then. Not started again if it was not in front: opened here.
+  const newPage = async () => {
+    await sleep(3000); // the dead process's devtools socket must go before attaching
+    if (!(await shell(`pidof ${pkg}; true`))) await phone.start();
+    if (locked) await credential().catch((e) => ctx.log('no PIN asked after the restart', e.message)); // the caller judges the page
+    page = await ctx.attachPage();
+    expect(page, 'no page after the app\'s own restart');
+  };
+  /** `fn` on the page, once more on the next one when a reload or that restart took it away. */
+  const onPage = async (fn) => {
+    for (let i = 1; ; i++) {
+      try { return await fn(page); } catch (e) { if (i === 4 || !/closed|destroyed/.test(String(e))) throw e; }
+      if (page.isClosed()) await newPage();
+      else await sleep(1000);
+    }
+  };
+  /** When the app ended itself, on the device's clock; null: not since `since`. */
+  const endedAt = async (since) => (await shell('logcat -d -v epoch -s AppRestart:I')).split('\n')
+    .filter((l) => l.includes('reminders ms=')).map((l) => Math.round(parseFloat(l) * 1000)).find((t) => t >= since) ?? null;
   /** The undamaged store back in place and the app open on it. */
-  const fresh = async (page) => {
-    if (page && locked && (await call(page, 'local.state')).error === 'locked') { // a failed part left it so
+  const fresh = async () => {
+    if (locked && (await onPage((p) => call(p, 'local.state'))).error === 'locked') { // a failed part left it so
       await credential();
       await sleep(3000); // the page reloads itself
     }
-    if (page) await phone.state(page, { set: 'has-data' }); // the loss screen's page still has the bridge
+    await onPage((p) => phone.state(p, { set: 'has-data' })); // the loss screen's page still has the bridge
     await phone.stop();
     await sleep(1000);
     await as(`rm -rf ${phone.leveldb}; cp -r ${kept} ${phone.leveldb}`);
@@ -139,10 +160,9 @@ export default async function localLostLive(ctx) {
       expect(page && (await phone.outcome(page)) === 'app', 'the kept store does not open behind the lock');
     } else page = await phone.openTo('app', 'the kept store');
     await sleep(4000); // the app's own writers after a start
-    return page;
   };
 
-  let page = await ctx.step('seed; table files hold the records; a copy kept', async () => {
+  page = await ctx.step('seed; table files hold the records; a copy kept', async () => {
     const p = await phone.seed();
     // Past LevelDB's 4 MB buffer, so that the records move from its log into table files.
     await p.evaluate(async () => {
@@ -179,7 +199,7 @@ export default async function localLostLive(ctx) {
   const readUntilMet = async (row) => {
     await readAll();
     await sleep(3000);
-    if (row.metAt !== null || !row.damaged) return;
+    if (row.metAt !== null || page.isClosed() || !row.damaged) return;
     row.metBy = 'the test\'s read';
     await readFiller();
     await sleep(3000);
@@ -201,9 +221,11 @@ export default async function localLostLive(ctx) {
     'saves while a read meets the damage': async (row) => { await save([0, 10, 50][row.i]); await sleep(5000); },
   };
 
+  const held = (timeout) => onPage((p) => p.waitForFunction(() => document.querySelector('.wg-held h1')?.textContent, null, { timeout }).then((h) => h.jsonValue()))
+    .catch((e) => `no loss screen: ${String(e).split('\n')[0]}`);
   const usual = new Set(); // empty states the undamaged store shows too
   const attempt = async (name, damaged, i) => {
-    page = await fresh(page);
+    await fresh();
     const seen = [];
     const row = { action: name, damaged, i, metAt: null };
     const listen = (m) => {
@@ -211,19 +233,23 @@ export default async function localLostLive(ctx) {
       if (t.startsWith('qa-closed ')) row.metAt ??= Number(t.split(' ')[1]);
       if (t.startsWith('qa-seen ')) seen.push({ at: Number(t.split(' ')[1]), ...JSON.parse(t.slice(t.indexOf('{'))) });
     };
-    page.on('console', listen);
+    const first = page;
+    first.on('console', listen);
     await page.evaluate(watch);
     await sleep(500);
     if (damaged) await damage();
     const before = Date.now();
     await actions[name](row);
     r.tries.push(row);
-    row.outcome = damaged ? await page.waitForFunction(() => document.querySelector('.wg-held h1')?.textContent, null, { timeout: 45_000 }).then((h) => h.jsonValue(), () => 'no loss screen') : await phone.outcome(page);
+    row.outcome = damaged ? await held(45_000) : await phone.outcome(page);
     row.afterMs = Date.now() - before;
-    page.off('console', listen);
+    first.off('console', listen);
+    row.restarted = page !== first;
+    // The process can end before the page's own line about it is out; it ends only because the store closed.
+    if (row.restarted) row.metAt ??= await endedAt(seen[0]?.at ?? Infinity);
     row.seen = seen;
     row.state = await phone.onDisk();
-    const stored = await phone.stored(page).catch((e) => { row.readError = String(e).split('\n')[0]; return []; });
+    const stored = await onPage(phone.stored).catch((e) => { row.readError = String(e).split('\n')[0]; return []; });
     row.stored = stored.length;
     row.entryStored = stored.some((s) => s.includes('QA after the damage'));
     // The sheet opened and closed again without an error: that is what "saved" looks like.
@@ -269,7 +295,7 @@ export default async function localLostLive(ctx) {
   let pinSet = false;
   try {
     await ctx.step('app lock on, through Settings and the phone\'s own PIN check', async () => {
-      page = await fresh(page);
+      await fresh();
       pinSet = true;
       await shell(`locksettings set-pin ${PIN}`);
       const status = async () => (await call(page, 'lock.status')).result || {};
@@ -289,7 +315,7 @@ export default async function localLostLive(ctx) {
     r.lock = [];
     /** The app on the kept store, left and opened again: behind the lock. Returns the stored reminder rows. */
     const lockUp = async () => {
-      page = await fresh(page);
+      await fresh();
       const rows = await phone.rows();
       await shell('input keyevent KEYCODE_HOME');
       await sleep(3000);
@@ -299,7 +325,6 @@ export default async function localLostLive(ctx) {
       expect(op.error === 'locked', `the lock does not hold: ${JSON.stringify(op)}`);
       return rows;
     };
-    const held = (timeout) => page.waitForFunction(() => document.querySelector('.wg-held h1')?.textContent, null, { timeout }).then((h) => h.jsonValue(), (e) => `no loss screen: ${String(e).split('\n')[0]}`);
     for (const [name, act] of Object.entries(behind)) {
       await part(`damaged behind the app lock, ${name}: nothing changes until the unlock, then the loss screen`, async () => {
         const rows = await lockUp();
@@ -308,22 +333,27 @@ export default async function localLostLive(ctx) {
         const damaged = await files();
         await act();
         await sleep(12_000); // over two of the page's own 5 s questions
-        const row = { act: name, stillLocked: (await call(page, 'local.state')).error, filesUntouched: (await files()) === damaged,
+        // Restarted behind the lock: no page before the unlock, so the PIN prompt is what shows the lock.
+        const restarted = page.isClosed();
+        if (restarted && !(await shell(`pidof ${pkg}; true`))) await phone.start();
+        const row = { act: name, restarted, stillLocked: restarted ? await prompt().then(() => 'locked') : (await call(page, 'local.state')).error, filesUntouched: (await files()) === damaged,
           state: await phone.onDisk(), rowsUnchanged: (await phone.rows()) === rows,
-          screenBehindLock: await page.locator('.wg-held').count() };
+          screenBehindLock: restarted ? null : await page.locator('.wg-held').count() };
         r.lock.push(row);
-        // The first read may meet the damage; the second one then sees the new store.
-        row.written = (await phone.stored(page).catch(() => phone.stored(page))).filter((s) => !before.has(s));
+        // The first read may meet the damage; the second one then sees the new store, unless the app restarts at that.
+        row.written = restarted ? [] : (await phone.stored(page).catch(() => phone.stored(page))
+          .catch((e) => { if (!page.isClosed()) throw e; return []; })).filter((s) => !before.has(s));
         await ctx.shot(`locked-${r.lock.length}`); // black: FLAG_SECURE
-        await credential();
+        if (page.isClosed()) await newPage();
+        else await credential();
         row.outcome = await held(20_000);
         if (!phone.isLost(row.outcome)) { // the app may be up on what it had in memory: make a read meet the damage
           row.metBy = 'the test\'s read';
-          await page.evaluate(watch);
+          await onPage((p) => p.evaluate(watch));
           await readFiller();
           row.outcome = await held(45_000);
         }
-        row.stored = (await phone.stored(page)).length;
+        row.stored = (await onPage(phone.stored)).length;
         row.stateAfter = await phone.onDisk();
         row.rowsAfter = (await phone.rows()) === rows;
         await ctx.stableShot(`unlocked-${r.lock.length}`);
@@ -356,7 +386,7 @@ export default async function localLostLive(ctx) {
       r.lock.push(row);
       await credential();
       row.outcome = await held(45_000);
-      row.storedAfter = await phone.stored(page);
+      row.storedAfter = await onPage(phone.stored);
       row.notAllowed = [...row.writtenBehindLock, ...row.storedAfter].filter((s) => !late || !OWN_ROWS.has(JSON.parse(s).recordType));
       row.stateAfter = await phone.onDisk();
       row.rowsAfter = (await phone.rows()) === rows;

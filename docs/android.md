@@ -1318,7 +1318,8 @@ med-4kmt.5; dispatch each alone, on API 34 = WebView 113 and API 35 = WebView
 - `local-lost-restore`: the app force-stopped as soon as Restore finished (10
   tries), and at set times around that moment (10 tries).
 - `local-lost-live`: table files overwritten under the running app, open and
-  behind the app lock; also with the lock's refusal reaching the page only
+  behind the app lock (where a read meets it the app restarts itself, and the
+  loss screen is the new process's); also with the lock's refusal reaching the page only
   after 3.5 s (an init script of the test holds it back). Where the PIN prompt
   is missing after a return from Home (med-5yht) it presses Unlock; each press
   is a warning on the run's page and in `results.localLostLive.unlockPressed`.
