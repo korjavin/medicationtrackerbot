@@ -864,6 +864,21 @@ class TodayWidgetTest {
         fire()
         assertEquals(listOf("s:$noon"), shade)
         assertEquals("the Undo rang for it: only the repeat", 4200L, nextAfterBack(second))
+
+        Notifications.clear(c)
+        schedule()
+        silenced()
+        undo()
+        val put = JSONArray(rows()).let { it.getJSONObject(it.length() - 1) }
+        assertTrue(put.has("again"))
+        fire()
+        val end = system + 5 // the snooze's: after the Undo's ring, within the 5 s Fire looks ahead
+        assertTrue(Notifications.press(c, "a.test", "snooze", put, end - Notifications.SNOOZE))
+        assertEquals(emptyList<String>(), shade)
+        fire()
+        assertEquals("the snooze ends", listOf("s:$noon"), shade)
+        prefs.edit().remove("actions@a.test").commit() // the page has the Snooze
+        assertEquals("a Snooze of the Undo's ring rang at its own time: only the repeat", 4200L, nextAfterBack(end))
     }
 
     /** Neither may lose the reminder: the note on the press, or the reminders' own mark, refused by a full phone. */
