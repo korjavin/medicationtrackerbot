@@ -1220,7 +1220,6 @@ export function createApiRouter(ctx, {
       // Literal action paths under /api/medications/ — checked before the
       // {id} regexes below so an action name is never mistaken for an id.
       const intakeActions = {
-        '/api/medications/trigger-next-intake': () => intake.triggerNextIntake(),
         '/api/medications/log-past': async () => {
           const medId = body && body.medication_id;
           const takenMs = Date.parse(body && body.taken_at);

@@ -735,6 +735,7 @@ export function createDispatcher({ router, now = Date.now, saidAt }) {
       // windowed read while the agent reported success). Mirrors call.go:128 —
       // type mismatches above stay warn-only, only missing-required blocks, and
       // only for writes.
+      let ahead = []; // the doses a take named with `early`
       if (op.risk === MODE_WRITE) {
         // Same for a time nobody can read ("today 1pm"): the BP and weight rows
         // would keep the words, a meal would silently get the present time.
@@ -744,18 +745,18 @@ export function createDispatcher({ router, now = Date.now, saidAt }) {
         }
         // Shortly after midnight a model that takes the UTC date for the person's
         // sends last evening's dose as "today 23:00".
-        const ahead = timesAhead(op, input, clock(), timeZone);
-        if (ahead.length) {
-          throw Object.assign(new MCPError(-32602, `write op "${op.id}" rejected, nothing was stored: ${[...new Set(ahead.map((a) => a.name))].join(', ')} is still ahead for the user. `
-            + 'If they mean the evening that has just passed, send "yesterday HH:MM"; if it happened just now, send "now".'), { ahead });
+        const later = timesAhead(op, input, clock(), timeZone);
+        if (later.length) {
+          throw Object.assign(new MCPError(-32602, `write op "${op.id}" rejected, nothing was stored: ${[...new Set(later.map((a) => a.name))].join(', ')} is still ahead for the user. `
+            + 'If they mean the evening that has just passed, send "yesterday HH:MM"; if it happened just now, send "now".'), { ahead: later });
         }
         const missing = requiredMissing(op, input);
         if (missing.length) {
           throw new MCPError(-32602, `write op "${op.id}" rejected: required field missing: ${missing.join(', ')}`);
         }
         if (op.topic === 'medications') {
-          if (saidAt) await router.ensureTimeZone(); // openDue reads the person's day
-          await router.domains.intake.refuseUnclearDose(op.id, input, saidAt && saidAt());
+          await router.ensureTimeZone(); // openDue reads the person's day
+          ahead = await router.domains.intake.refuseUnclearDose(op.id, input, saidAt && saidAt());
         }
         fillSaidTime(op.id, input, saidAt && saidAt(), timeZone);
       }
@@ -769,6 +770,12 @@ export function createDispatcher({ router, now = Date.now, saidAt }) {
       // happened to trip a warning. `warnings` is omitted when empty, matching
       // Go's `json:"omitempty"`.
       const resp = { status: 'ok', result, api_calls: 1 };
+      // The Telegram reply says it itself (inbox-apply.js). The dose is stored: a
+      // look-up that fails only leaves the sentence out.
+      if (ahead.length && !saidAt) {
+        const text = await router.domains.intake.earlyTakenText(ahead).catch(() => '');
+        if (text) resp.result = { ...result, tell_user: text };
+      }
       if (warnings.length) resp.warnings = warnings;
       return resp;
     }

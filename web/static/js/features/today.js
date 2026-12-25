@@ -20,8 +20,8 @@
     const SLEEP_RECENT_MS = 2 * 24 * 60 * 60 * 1000; // sleep entry older than ~2d is stale
     const OVERDUE_GRACE_MS = 5 * 60 * 1000; // next med treated as overdue after 5 min
     const NEXT_INTAKE_WINDOW_MS = 12 * 60 * 60 * 1000; // GET /api/medications/next-intake looks this far ahead
-    // The card groups doses within this of its earliest slot — the server's
-    // forecastClusterWindow / triggerNextIntakeClusterWindow (10 minutes).
+    // The card groups doses within this of its earliest slot, like
+    // CLUSTER_WINDOW_MS in web/domain/medintake.js (10 minutes).
     const NEXT_INTAKE_CLUSTER_MS = 10 * 60 * 1000;
     const MED_LOOKAHEAD_MS = 2 * 60 * 60 * 1000; // Next up shows a future dose only within 2h; earlier it lives on Meds
     const MED_TAKE_WINDOW_MS = 60 * 60 * 1000; // one-tap Take window, = meds.js MEDS_NEXT_TAKE_WINDOW_MS (kit TD1)
@@ -1818,28 +1818,44 @@
 
     // ---- "Sync has stopped" (kit SP1, bd med-ggsf) ---------------------------
     //
-    // The same words for every cause, no close button: it goes when syncing works
-    // again. CloudVault.syncStopped() (cloud only) is asked once per page and
+    // The same words for every cause but a restore the server refused (bd
+    // med-pzc6), CloudVault.restoreRefused(): then either only its records are
+    // missing elsewhere, or nothing goes either way. No close button: it goes
+    // when syncing works again. Both are asked once per page (cloud only) and
     // again on cloud-boot's 'sync:status'; the answer outlives a redraw.
     let syncStopped; // undefined: not read yet
+    let syncStoppedReads = 0; // only the latest read paints
 
     async function readSyncStopped() {
+        const read = ++syncStoppedReads;
         await window.MedTrackerCloudReady;
-        syncStopped = (await window.CloudVault?.syncStopped?.()) || null;
-        doc().querySelector('[data-section="sync-stopped"]')?.classList.toggle('hidden', !syncStopped);
+        const restore = await window.CloudVault?.restoreRefused?.();
+        const cause = await window.CloudVault?.syncStopped?.();
+        if (read !== syncStoppedReads) return;
+        syncStopped = restore?.paused ? 'both-ways' : cause || (restore ? 'restore' : null);
+        const note = doc().querySelector('[data-section="sync-stopped"]');
+        if (note) paintSyncStopped(note);
+    }
+
+    function paintSyncStopped(note) {
+        note.classList.toggle('hidden', !syncStopped);
+        const [title, text] = syncStopped === 'restore'
+            ? ['The backup you restored is only on this device.', 'Your other devices don’t have those records.']
+            : ['Sync has stopped.', syncStopped === 'both-ways'
+                ? 'What you log here doesn’t reach your other devices, and what you log there doesn’t show here. Telegram may remind you of doses you’ve already taken here. Doses you confirmed in Telegram, from a notification or on another device may still look due here, so check before you take one.'
+                : 'What you log now is only on this device. Your other devices and Telegram may remind you of doses you’ve already taken here. Doses you confirmed in Telegram may still look due here, so check your chat before you take one.'];
+        note.querySelector('.wg-note__body > span').replaceChildren(el('b', '', title), ` ${text}`);
     }
 
     function renderSyncStopped() {
         if (isLocalVault()) return null;
         const note = el('div', 'wg-note wg-note--warn');
-        note.classList.toggle('hidden', !syncStopped);
         note.setAttribute('data-section', 'sync-stopped');
         note.setAttribute('role', 'status');
-        const text = el('span');
-        text.append(el('b', '', 'Sync has stopped.'), ' What you log now is only on this device. Your other devices and Telegram may remind you of doses you’ve already taken here. Doses you confirmed in Telegram may still look due here, so check your chat before you take one.');
         const body = el('div', 'wg-note__body');
-        body.append(text, btn('What to do', { sm: true, action: 'sync-stopped-open', onClick: openBackupPage }));
+        body.append(el('span'), btn('What to do', { sm: true, action: 'sync-stopped-open', onClick: openBackupPage }));
         note.append(ico('alert'), body);
+        paintSyncStopped(note);
         if (syncStopped === undefined) {
             syncStopped = null;
             const read = () => { readSyncStopped().catch((e) => console.error('[today] sync status failed', e)); };

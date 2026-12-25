@@ -319,11 +319,16 @@ output(result)`,
 			Method:          "POST",
 			Path:            "/api/medications/trigger-next-intake",
 			Risk:            RiskWrite,
-			Description:     "Confirm the user's next upcoming dose immediately (within a 12-hour window). Useful for \"I'm taking it now, mark it taken early\". Returns 404 if nothing is scheduled in the next 12 hours.",
-			ResponseSummary: "Object {status:\"confirmed\", scheduled_at, taken_at, medication_count, medication_names[]}.",
-			Example: `result = api.call("medications.trigger_next_intake")
-output(result)`,
+			Description:     "Do not use: stores nothing. Always answers with an error that names the open doses. To record a dose that was taken, also one taken early, find its occId with medications.doses.list and call medications.doses.act with action \"take\".",
+			ResponseSummary: "Always an error naming the doses that are due and the next ones ahead; nothing is stored.",
+			Example: `doses = api.call("medications.doses.list", params={"from": "2026-07-06T00:00:00Z", "to": "2026-07-06T23:59:59Z"})
+api.call("medications.doses.act", body={"occ_ids": [doses[0]["occId"]], "action": "take"})
+output({"taken": doses[0]["occId"]})`,
 		},
+		// confirm_schedule, intake.update and doses.act (mcp-catalog.cloud-extra.js)
+		// also read `early`: take a dose more than an hour ahead. Keep it out of the
+		// schemas: a model that sees it sends it unasked. The refusal tells it
+		// (refuseEarlyDose in web/domain/medintake.js; bd med-e8y6).
 		{
 			ID:     "medications.confirm_schedule",
 			Topic:  "medications",

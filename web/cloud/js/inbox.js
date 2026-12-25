@@ -391,6 +391,8 @@ export async function drainInbox(ctx, { apply, records, fetchImpl = fetch, flush
       }
       if (waiting && !PASSES_HELD.has(event?.kind)) continue;
       if (await stopAfterReset(id)) break; // the one before may have run for a minute
+      // Paused since the check above, by another tab too: the rest waits (bd med-pzc6).
+      if (await wedged(ctx)) { stalled = true; break; }
       try {
         // The event id is passed so appliers can derive a DETERMINISTIC record
         // id from it (drain rule 2): a crash between flush and ack re-applies
