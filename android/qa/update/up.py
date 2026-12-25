@@ -48,9 +48,14 @@ def nodes():
                 r.append({'t': e.get('text', ''), 'd': e.get('content-desc', ''), 'id': e.get('resource-id', ''),
                           'c': e.get('class', '').split('.')[-1], 'b': b, 'on': e.get('checked') == 'true',
                           'click': e.get('clickable') == 'true', 'pkg': e.get('package'), 'en': e.get('enabled') == 'true', 'h': e.get('hint', '')})
+            w = [x for x in r if x['id'] == 'android:id/aerr_wait']
+            if w and i < 11:  # the emulator's own launcher hangs at times and its dialog covers us; a hang of OUR app stays red
+                t = [x['t'] for x in r if x['id'] == 'android:id/alertTitle']; log('SYSTEM DIALOG', t)
+                if any('Med Tracker' in y for y in t): check(False, 'our app hangs', t); raise Red('our app hangs')
+                tapat(w[0]); time.sleep(3); continue
             return r
         except Exception as ex:
-            if i == 11: raise
+            if i == 11 or isinstance(ex, Red): raise
             time.sleep(1)
 
 
@@ -125,11 +130,17 @@ def tapat(x): sh(f"input tap {(x['b'][0] + x['b'][2]) // 2} {(x['b'][1] + x['b']
 H = 2400
 
 
+def free(r, ns):
+    """Not under the bottom nav: WebView 124 reports the page's buttons there too, and a tap would hit the nav. A sheet comes after the nav."""
+    at = [i for i, x in enumerate(ns) if match(x, any='Primary') and vis(x)]
+    return [x for x in r if not at or (x['b'][1] + x['b'][3]) // 2 < ns[at[-1]]['b'][1] - 10 or any(x is y for y in ns[at[-1]:])]
+
+
 def tap(which=-1, timeout=40, after=1.0, scroll=True, **s):
     """The last match = the one on top (sheets come last in the document)."""
     end = time.time() + timeout; k = 0
     while True:
-        r = [x for x in find(**s) if x['b'][1] >= 60 and x['b'][3] <= H - 60 and x['b'][3] - x['b'][1] > 20]
+        ns = nodes(); r = [x for x in free(find(ns, **s), ns) if x['b'][1] >= 60 and x['b'][3] <= H - 60 and x['b'][3] - x['b'][1] > 20]
         if r:
             # still at the same place: a closing keyboard moves the page under the tap
             again = [x for x in find(**s) if x['b'] == r[which]['b']]
@@ -403,6 +414,9 @@ def opened(locked, must=False):
     return web()
 
 
+BEFORE = []
+
+
 def backup(tag, locked=False):
     """Settings → Backup → Save to device → read the saved file. (counts, vault)"""
     before = set(sh('ls /sdcard/Download').split('\n'))
@@ -416,6 +430,7 @@ def backup(tag, locked=False):
     raw = adb('exec-out', 'cat', f"/sdcard/Download/{new[0]}", raw=True)
     open(f'{OUT}/{ROW[0]}-{tag}.json.gz', 'wb').write(raw)
     v = json.loads(gzip.decompress(raw)); shot('backup-' + tag)
+    if tag == 'before': open('/tmp/old-backup.json.gz', 'wb').write(raw); BEFORE[:] = [new[0], v]
     for _ in range(4):
         if there(1, any='Meds( \\d+)?', c='Button') and there(1, any='Today( \\d+)?', c='Button'): break
         sh('input keyevent KEYCODE_BACK'); time.sleep(1.2)
@@ -457,7 +472,11 @@ def seed(lock):
     allow_reminders()
     addmed('Cipro', '500mg', '09:45', end='2026-12-22')
     take('Cipro')
-    bp('128', '82'); weight('81.2'); food('Oatmeal', '200', '54', '300'); workout()
+    bp('128', '82')
+    for f, a in ((weight, ('81.2',)), (food, ('Oatmeal', '200', '54', '300')), (workout, ())):
+        try: f(*a)
+        except Red as e:  # these kinds are then missing from this row's before/after; the rest still counts
+            log('NOT ENTERED', f.__name__, e); check(False, f'by hand in the old build: {f.__name__} (left out of this row)', e); sh(f'am force-stop {PKG}'); start(); web()
     clock('2026-12-25 09:35:00'); sh(f'am force-stop {PKG}'); start(); web(); shot('day2')
     addmed('Aspirin', '100mg', '10:02', stock='30')
     addmed('Zinc', '5mg', '10:03'); addmed('Magnesium', '200mg', '10:30', stock='20'); addmed('Doxy', '100mg', '21:00', end='2026-12-25')
@@ -550,12 +569,12 @@ def row_plain():
     v3, _, _ = backup('again'); compare(v1, v3, 'after a force-stop and second start')
     sh('input keyevent KEYCODE_HOME'); clock('2026-12-25 20:59:00'); waitring('Doxy', '21:00 on its last day'); check(True, 'the course ending today still rings today')
     log('alarms evening', alarms())
-    adb('pull', f'/sdcard/Download/{f1}', '/tmp/old-backup.json.gz')
-    # the old file in a fresh install of the new build
-    ROW[0] = 'fresh'; fresh(); ROW[0] = 'oldfile'; oldfile(f1, v1)
 
 
-def fresh():
+def row_seed(): seed(False); takeaspirin(); backup('before')
+
+
+def row_fresh():
     adb('uninstall', PKG); clock('2026-12-25 09:00:00'); mark = len(catlines()); install(NEW); start(); firstrun(); shot('today'); allow_reminders()
     addmed('Iron', '14mg', '09:20'); bp('121', '79'); sh('input keyevent KEYCODE_HOME'); clock('2026-12-25 09:19:00')
     waitring('Iron', '09:20'); check(True, 'fresh install: reminder rings'); shadebtn('Iron', 'Take'); collapse()
@@ -565,8 +584,11 @@ def fresh():
     check(counts(v).get('bp.readings') == 1, 'fresh install: entry kept after a restart', counts(v))
 
 
-def oldfile(f1, v1):
-    adb('push', '/tmp/old-backup.json.gz', f'/sdcard/Download/{f1}'); clock('2026-12-25 11:00:00'); start(); web()
+def row_oldfile():
+    """The old build's backup file (of an earlier row, else made here) in a fresh install of the new build."""
+    if not BEFORE: row_seed()
+    f1, v1 = BEFORE; adb('uninstall', PKG); clock('2026-12-25 11:00:00'); install(NEW); start(); firstrun()
+    adb('push', '/tmp/old-backup.json.gz', f'/sdcard/Download/{f1}')
     settings(); tap(any='Sync & backup.*'); tap(any='Choose', after=3); log('picker', texts()); shot('picker')
     if not there(3, any=re.escape(f1)): log('open Downloads'); tap(any='Show roots', scroll=False); tap(any='Downloads', scroll=False)
     tap(any=re.escape(f1), after=3); shot('chosen'); tap(id='importexport-import-btn', after=2); log('confirm', texts()); shot('replace')
@@ -613,7 +635,9 @@ def main():
     sh('input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard')
     for r in ROWS.split(','):
         ROW[0] = r
-        try: globals()['row_' + r]()
+        try:
+            sh('locksettings clear --old 1234; dumpsys deviceidle unforce; dumpsys battery reset; cmd statusbar collapse; input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard')
+            globals()['row_' + r]()
         except Exception as e:
             results.append({'row': ROW[0], 'ok': False, 'what': f'STOPPED: {e}', 'detail': traceback.format_exc()[-900:]}); log('STOPPED', traceback.format_exc())
             try: shot('stopped')
