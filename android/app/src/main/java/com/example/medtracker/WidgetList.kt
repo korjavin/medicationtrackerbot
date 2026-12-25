@@ -134,7 +134,11 @@ object WidgetList {
      * [takes]: this vault's Takes the list does not know yet. [full]: no room in the queue, Take becomes Log.
      */
     fun frame(plan: Plan?, listHost: String?, host: String?, now: Long, phone: ZoneId, takes: List<Take> = emptyList(), full: Boolean = false): Frame {
-        if (host == null) return Frame(Kind.SIGNED_OUT, "Open Med Tracker", "No doses on this phone")
+        // A list without a day: the vault has no medicines. A Take saved before still ends its minute.
+        if (host == null || (listHost == host && plan?.days?.isEmpty() == true)) {
+            return Frame(Kind.SIGNED_OUT, "Open Med Tracker", "No doses on this phone",
+                next = takes.filter { it.state == TakeState.UNDO }.minOfOrNull { it.at + UNDO_FOR })
+        }
         if (plan == null || listHost != host) return Frame(Kind.NO_LIST, "Open the app to see today's doses")
         val own = if (plan.fixedZone) runCatching { ZoneId.of(plan.timeZone) }.getOrNull() else phone.takeIf { sameZone(plan.timeZone, it) }
         val zone = own ?: phone

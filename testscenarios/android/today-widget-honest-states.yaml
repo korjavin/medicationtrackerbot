@@ -8,6 +8,7 @@ steps:
   - Look at the widget more than two hours before 20:00, at 20:00, and at 20:05 without opening the app
   - Change the phone's time zone, then change it back; once with a list that follows the phone's zone, once with a vault that has its own zone
   - Erase the data on this phone, sign out or switch account
+  - After the erase, open the app again and leave it without a medicine; then add an as-needed medicine
   - Put the widget back and hand over a list, then remove the last widget from the home screen
 invariants:
   - More than two hours ahead it names the next time but no medicine
@@ -15,9 +16,11 @@ invariants:
   - A vault with its own time zone reads the same whatever zone the phone is in, "Updated" included
   - When the list does not cover today, or follows the phone and is for another time zone, it says so, with no medicine name and no count, never "All done"
   - After erase, sign-out or an account switch every widget reads "Open Med Tracker" and the phone keeps no list
-  - After signing in it reads "Open Med Tracker" until the app has set up this phone's reminders, then "Open the app to see today's doses" until the first list comes, never "Nothing planned today"
+  - A phone without any medicine (erased and opened again, a new install, the last one deleted) reads "Open Med Tracker", "No doses on this phone"; with only as-needed, archived or later-starting medicines it reads "Nothing planned today"
+  - A dose taken on the widget just before the last medicine is deleted is still handed to the app
+  - After signing in it reads "Open Med Tracker" until the app has set up this phone's reminders, then "Open the app to see today's doses" until the first list comes, never "Nothing planned today" before that
   - Without a widget on the home screen the phone keeps no list
   - A full phone that cannot store a new list, but can delete, shows "Open the app to see today's doses", also after a restart, never the old list and never "No doses on this phone"
 covered_by:
-  android: manual  # partial: android/qa/scenarios/today-widget.mjs (emulator) does the redraws, both kinds of list in another time zone, erase and removing the last widget; TodayWidgetTest and WidgetListTest cover the exact minutes, every way out of a vault, a list a full phone cannot store and what an out-of-date list shows; by hand: sign-out and account switch on a device, Due at exactly 20:00, no name and no count on screen in another time zone
-source: [med-3p2h.2, med-3p2h.3]
+  android: manual  # partial: android/qa/scenarios/today-widget.mjs (emulator) does the redraws, both kinds of list in another time zone, erase, a vault without medicines and removing the last widget; reminders.local-notifications.test.js covers when the page says there are none; TodayWidgetTest and WidgetListTest cover the exact minutes, every way out of a vault, a list a full phone cannot store and what an out-of-date list shows; by hand: sign-out and account switch on a device, Due at exactly 20:00, no name and no count on screen in another time zone
+source: [med-3p2h.2, med-3p2h.3, med-3p2h.12]
