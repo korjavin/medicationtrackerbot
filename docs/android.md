@@ -39,8 +39,9 @@ call newer than minSdk without a version check.
 - **Triggers:** PRs/pushes touching `android/**` or `android.yml` build a
   debug APK, run the unit tests and upload the APK as the
   `medtracker-debug-apk` workflow artifact. `workflow_dispatch` (any branch)
-  also builds a release AAB signed with the upload key and uploads it to the
-  Play **internal testing** track. Web and Go changes never start it.
+  also builds a release AAB signed with the upload key; with *upload_to_play*
+  ticked (off by default) it uploads that AAB to the Play **internal testing**
+  track. Web and Go changes never start it.
 - `deploy.yml` ignores `android/**` and `android.yml`, so an Android-only
   merge does not redeploy production.
 - versionCode = the workflow run number, so every upload is unique.
@@ -116,12 +117,15 @@ steps, never job-wide.
   unknown apps* for the browser/files app). A debug APK and a Play install share
   the package but not the signature — uninstall one to switch to the other.
 - **Play internal testing:** Actions → **Android** → Run workflow → pick the
-  branch. Google requires the **first** AAB of a new app to be uploaded by hand
+  branch → tick *upload_to_play*. Without the tick the run signs the AAB and APK,
+  keeps them as run artifacts and no build goes to Google. (A branch whose
+  `android.yml` predates this input still uploads on every dispatch.) Google
+  requires the **first** AAB of a new app to be uploaded by hand
   in Play Console: dispatch once the upload-key secrets exist (the service
   account is not needed yet), download the run's `medtracker-release-aab`
   artifact and upload it in Test and release → Internal testing. After that,
-  with `ANDROID_PLAY_SERVICE_ACCOUNT_JSON` set, every green dispatch lands there
-  by itself. While the app has never passed review, Play only accepts
+  with `ANDROID_PLAY_SERVICE_ACCOUNT_JSON` set, every green dispatch with
+  *upload_to_play* lands there. While the app has never passed review, Play only accepts
   draft releases — dispatch with `release_status: draft` and roll the draft
   out in the Console.
 

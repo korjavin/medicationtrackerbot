@@ -26,11 +26,16 @@ on:
       - 'web/cloud/**'
       - 'web/domain/**'
       - '.github/workflows/android.yml'
-  # Any branch: spike branches ship to Play internal testing from here.
+  # Any branch: spike branches ship to Play internal testing from here, but only
+  # with upload_to_play ticked; otherwise the signed build stays a run artifact.
   workflow_dispatch:
     inputs:
+      upload_to_play:
+        description: "Upload the AAB to Play internal testing (sends the build to Google)"
+        type: boolean
+        default: false
       release_status:
-        description: "Play release status (draft until the app's first review clears)"
+        description: "With upload_to_play: Play release status (draft until the app's first review clears)"
         type: choice
         options: [completed, draft]
         default: completed
@@ -204,9 +209,9 @@ jobs:
 
       # Release only on a manual dispatch, and only once its inputs exist —
       # until the owner adds them, the run stays green on the build above.
-      # Signing needs the keystore; the Play upload also needs the service
-      # account, so the first AAB (uploaded by hand in Play Console) can be
-      # built before the API access exists.
+      # Signing needs the keystore; the Play upload also needs upload_to_play and
+      # the service account, so the first AAB (uploaded by hand in Play Console)
+      # can be built before the API access exists.
       - name: Check release inputs
         id: release
         if: github.event_name == 'workflow_dispatch'
@@ -215,7 +220,8 @@ jobs:
           ANDROID_UPLOAD_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_PASSWORD }}
           ANDROID_UPLOAD_KEY_ALIAS: ${{ secrets.ANDROID_UPLOAD_KEY_ALIAS }}
           ANDROID_UPLOAD_KEY_PASSWORD: ${{ secrets.ANDROID_UPLOAD_KEY_PASSWORD }}
-          ANDROID_PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.ANDROID_PLAY_SERVICE_ACCOUNT_JSON }}
+          UPLOAD_TO_PLAY: ${{ inputs.upload_to_play }}
+          ANDROID_PLAY_SERVICE_ACCOUNT_JSON: ${{ inputs.upload_to_play && secrets.ANDROID_PLAY_SERVICE_ACCOUNT_JSON || '' }}
         run: |
           missing=""
           for v in ANDROID_PACKAGE ANDROID_UPLOAD_KEYSTORE_BASE64 ANDROID_UPLOAD_KEYSTORE_PASSWORD ANDROID_UPLOAD_KEY_ALIAS ANDROID_UPLOAD_KEY_PASSWORD; do
@@ -228,7 +234,10 @@ jobs:
             exit 0
           fi
           echo "sign=true" >> "$GITHUB_OUTPUT"
-          if [ -z "$ANDROID_PLAY_SERVICE_ACCOUNT_JSON" ]; then
+          if [ "$UPLOAD_TO_PLAY" != true ]; then
+            echo "::notice::Not uploaded to Play: upload_to_play is off (the signed AAB and APK are run artifacts)"
+            echo "upload=false" >> "$GITHUB_OUTPUT"
+          elif [ -z "$ANDROID_PLAY_SERVICE_ACCOUNT_JSON" ]; then
             echo "::notice::Play upload skipped — missing: ANDROID_PLAY_SERVICE_ACCOUNT_JSON (the signed AAB is still a run artifact; see docs/android.md)"
             echo "upload=false" >> "$GITHUB_OUTPUT"
           else
@@ -281,7 +290,7 @@ jobs:
           retention-days: 7
 
       - name: Upload to Play internal testing
-        if: github.event_name == 'workflow_dispatch' && steps.release.outputs.upload == 'true'
+        if: github.event_name == 'workflow_dispatch' && inputs.upload_to_play && steps.release.outputs.upload == 'true'
         uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1.1.5
         with:
           serviceAccountJsonPlainText: ${{ secrets.ANDROID_PLAY_SERVICE_ACCOUNT_JSON }}
