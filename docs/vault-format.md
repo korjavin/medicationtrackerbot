@@ -305,8 +305,8 @@ is called out as unix-seconds or milliseconds, it is an **RFC3339 string**.
   own `boundary`; when the merge also added the medicine, `regen_floor` (RFC3339):
   no dose before it is recomputed, and from it on this row's schedule holds. A later
   merge leaves a `merged` row out for a medicine the receiver holds. A repair (bd
-  med-2cxg, id suffix `repair<hash>`) is an ordinary row with a `boundary`; its
-  store-only field `card_ts` is not exported. Exported in effective
+  med-2cxg, id suffix `repair<hash>`) is an ordinary row with a `boundary`. The
+  store-only field `card_ts`, on any row, is not exported. Exported in effective
   order (`from`, then `id`). Import keeps the id; an id without the
   `medsched-` prefix fails the import before the wipe.
 
