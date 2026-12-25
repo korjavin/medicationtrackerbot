@@ -140,13 +140,16 @@ export const changedAt = async (shell, paths) => {
 const BEGAN = -50;
 /**
  * One try behind the lock, ended without an unlock and read afterwards. `unseen`: a part of the time was not watched.
+ * `starts`: the processes the phone began for the app, read after the end. Only they say whether it restarted; what
+ * was watched is `first` (its page reports the writes) and `last`, the process of the last look before the end.
  * `openedBehindLock`, `openedAfter`: ms from the start of the process behind the lock, or of the one unlocked later,
  * to the last opening of the database.
  */
 export const judgeLocked = (row, hooks) => ({
-  unseen: !(row.hooked >= hooks) || !(row.openedAfter >= BEGAN) || (row.restarted && !(row.starts === 1 && Number.isFinite(row.openedBehindLock))),
+  unseen: !(row.hooked >= hooks) || !(row.openedAfter >= BEGAN) || !Number.isFinite(row.openedBehindLock)
+    || String(row.starts) !== (row.last === row.first ? '' : row.last),
   changed: row.stillLocked !== 'locked' || row.state !== 'has-data' || !row.rowsUnchanged || row.changed.length > 0 || row.written.length > 0
-    || (row.restarted && row.openedBehindLock >= BEGAN),
+    || (row.starts.includes(row.last) && row.openedBehindLock >= BEGAN),
 });
 
 export default async function localLostLive(ctx) {
@@ -395,9 +398,9 @@ export default async function localLostLive(ctx) {
     // The engine begins its own text file LOG at every opening, and the shell's log cut, at each process start, never
     // touches it. Without one (the engine deleted a damaged database) the directory's own time tells the same.
     const openedAt = () => changedAt(shell, [`${phone.leveldb}/LOG`, phone.leveldb, phone.leveldb.replace(/\/[^/]*$/, '')]);
-    /** How many processes of the app began since. */
+    /** The processes of the app that began since: their pids. */
     const starts = async (since) => (await shell('logcat -d -v epoch -s ActivityManager:I')).split('\n')
-      .filter((l) => l.includes(`:${pkg}/`) && /Start proc \d+:/.test(l) && parseFloat(l) * 1000 >= since).length;
+      .filter((l) => l.includes(`:${pkg}/`) && parseFloat(l) * 1000 >= since).map((l) => /Start proc (\d+):/.exec(l)?.[1]).filter(Boolean);
     await part('a file a process writes as its first act counts as its own, one from just before does not', async () => {
       const dir = '/data/local/tmp';
       // `exec` keeps the pid: the process that wrote `early` is the one asked about.
@@ -445,18 +448,18 @@ export default async function localLostLive(ctx) {
         row.screenBehindLock = row.restarted ? null : await page.locator('.wg-held').count();
         await ctx.shot(`locked-${r.lock.length}`); // black: FLAG_SECURE
         if (!unlock) {
+          Object.assign(row, { first: pid, last: now });
           const began = await beganAt(shell, now);
-          expect((await pidof()) === now, 'the app restarted once more behind the lock');
           await phone.stop();
           for (let i = 0; await pidof(); i++) { expect(i < 20, 'the app does not end'); await sleep(250); }
           // The process is gone: from here on nothing below can change any more.
           const lines = await events(since);
           row.hooked = lines.filter((e) => e.kind === 'hooked').length;
           row.written = lines.filter((e) => e.kind === 'write').map((e) => e.text);
-          row.starts = await starts(since);
-          if (row.restarted) row.openedBehindLock = (await openedAt()) - began;
+          row.openedBehindLock = (await openedAt()) - began;
           row.state = await phone.onDisk();
           row.rowsUnchanged = (await phone.rows()) === rows;
+          row.starts = await starts(since); // last: one that began during these reads counts too
           await newPage();
         } else if (row.restarted) await newPage();
         else await credential();
