@@ -402,6 +402,78 @@ describe('inbox.js — one mailbox key per account', () => {
         expect(server.requests).toHaveLength(posts); // each refused try counts towards pausing sync
     });
 
+    // bd med-ggsf: three refusals stop sync until somebody taps Try again.
+    describe('on a device whose sync has stopped', () => {
+        const stop = async (d) => {
+            d.use();
+            mailbox.uploads = false;
+            mailbox.refusal = 413;
+            await writeWeights(d, 1);
+            for (let i = 0; i < 3; i += 1) await d.sync.flushConfirmed(ctx);
+            expect((await d.sync.getSyncStatus(ctx)).wedged).toBe(true);
+        };
+        const tryAgain = async (d) => {
+            d.use();
+            mailbox.uploads = true;
+            expect(await d.sync.retryStoppedSync(ctx)).toMatchObject({ wedged: false, pendingCount: 0 });
+            await d.sync.requestFreshDrain(ctx);
+        };
+
+        it('a key made there waits with the entries; Try again uploads that one, then it is published', async () => {
+            const a = await open();
+            await a.pull();
+            mailbox.uploads = false; // 503: the key is made, but not uploaded
+            expect(await a.ensure()).toBeNull();
+            const key = await a.key();
+            await stop(a);
+            expect([await a.ensure(), mailbox.puts]).toEqual([null, 0]);
+            await tryAgain(a);
+            await a.ensure();
+            expect([await a.key(), mailbox.publicKey, mailbox.puts]).toEqual([key, await publicOf(key), 1]);
+        });
+
+        it('a key change it could not read stays unknown after Try again: no new key, no saved state without it', async () => {
+            const key = await accountWithKey();
+            const readable = garbleKeyChanges();
+            const b = await open();
+            await b.pull();
+            await stop(b);
+            expect(await b.ensure()).toBeNull();
+            const states = server.snapshots.length;
+            await tryAgain(b);
+            await writeWeights(b, 600, 1); // enough for a saved state otherwise
+            expect(await b.sync.flushConfirmed(ctx)).toBe(true);
+            expect([await b.ensure(), await b.key(), mailbox.puts, server.snapshots.length]).toEqual([null, null, 0, states]);
+            readable();
+            const c = await open(); // the key is still in the account
+            await c.pull();
+            expect([await c.key(), (await c.ids(/^w-/)).length]).toEqual([key, 601]);
+        }, 30000);
+
+        it('after a reload whose first pull broke off: nothing is fetched while stopped; after Try again the drain pulls and applies the tap once', async () => {
+            const key = await accountWithKey();
+            const first = await open();
+            server.opsDown = true;
+            await first.pull(); // the saved state, not the key change
+            await stop(first);
+            const b = await open(first.idb);
+            await b.pull();
+            const apply = vi.fn(async () => {});
+            server.requests.length = 0;
+            expect(await b.drain(apply)).toEqual({ applied: 0, failed: 0, wedged: true });
+            expect(server.requests).toEqual([]);
+            expect(await b.key()).toBeNull();
+            server.opsDown = false;
+            mailbox.uploads = true;
+            expect(await b.sync.retryStoppedSync(ctx)).toMatchObject({ wedged: false, pendingCount: 0 });
+            expect(await b.drain(apply)).toEqual({ applied: 1, failed: 0 });
+            expect(await b.drain(apply)).toEqual({ applied: 0, failed: 0 });
+            expect(apply).toHaveBeenCalledTimes(1);
+            await b.ensure();
+            expect([await b.key(), mailbox.publicKey]).toEqual([key, await publicOf(key)]);
+        });
+    });
+
     it.each([['right', 0], ['an hour fast', 3600_000]])('a key that waited on one device loses to the one in use since (its clock is %s)', async (_what, fast) => {
         const now = vi.spyOn(Date, 'now');
         let time = Date.parse('2026-12-01T08:00:00Z');
