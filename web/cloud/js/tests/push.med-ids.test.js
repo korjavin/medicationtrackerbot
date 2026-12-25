@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { recomputeAndPush, cancelMedRefire, rearmMedRefire } from '../reminders.js';
 import { requestFreshDrain, markUpdateRequired } from '../sync.js';
 import { createApiRouter } from '../apishim.js';
+import { createInMemoryRecordsPort } from '../../../static/js/tests/helpers/cloud-shim-harness.js';
 
 // Only the drain is stubbed (relay fencing, bd med-wi09.14): a test drives what
 // "the pull landed" means for its fake records port. The NK too, so a webpush
@@ -638,5 +639,72 @@ describe('the uploaded schedule cuts off at the server time (med-zhrx)', () => {
     expect((await upload(-5_000, skewMs, { skewMs })).raw).toBe(right.raw);
     const after = await upload(5_000, 0);
     expect((await upload(5_000, skewMs, { skewMs })).raw).toBe(after.raw);
+  });
+});
+
+// bd med-qlvo: the next weekly dose can be more than 7 x 24 h away when this one
+// is taken: a few minutes early, or on time before the clocks go back. With
+// nothing planned and the app not opened again, it never rang again.
+describe('a weekly dose taken: the next one is planned without opening the app again (med-qlvo)', () => {
+  const ctx = { accountId: 'acct-weekly' };
+  const MIN = 60_000;
+  const JUNE = Date.UTC(2026, 5, 3, 9); // a Wednesday, 09:00 UTC
+  const NEXT = Date.UTC(2026, 5, 10, 9);
+  const BERLIN = Date.UTC(2026, 9, 19, 7); // Monday 09:00 in summer time
+  const LA = Date.UTC(2026, 9, 26, 16);
+  const DAILY = { recordId: 3, deleted: false, name: 'Daily', dosage: '1mg', schedule: '{"type":"daily","times":["12:00"]}' };
+  let entries;
+  let phone;
+  beforeEach(() => {
+    vi.useFakeTimers();
+    entries = phone = null;
+    globalThis.fetch = vi.fn(async (url, init) => {
+      if (String(url) === '/api/push/schedule') entries = JSON.parse(init.body).entries;
+      return { ok: true, status: 200, json: async () => ({}) };
+    });
+    globalThis.LocalNotifications = { isSupported: () => true, schedule: async (items) => { phone = items; return items.length; } };
+  });
+  afterEach(() => {
+    vi.clearAllTimers();
+    vi.useRealTimers();
+    delete globalThis.fetch;
+    delete globalThis.LocalNotifications;
+  });
+
+  // [name, zone, slot, taken (minutes after it), snooze minutes, next slot]
+  const cases = [
+    ['5 minutes early', 'UTC', JUNE, -5, 0, NEXT],
+    ['30 minutes early', 'UTC', JUNE, -30, 0, NEXT],
+    ['12 hours early', 'UTC', JUNE, -720, 0, NEXT],
+    ['on time', 'UTC', JUNE, 1, 0, NEXT],
+    ['on time, Berlin, clocks go back', 'Europe/Berlin', BERLIN, 1, 0, Date.UTC(2026, 9, 26, 8)],
+    ['on time, Los Angeles, clocks go back', 'America/Los_Angeles', LA, 1, 0, Date.UTC(2026, 10, 2, 17)],
+    ['30 minutes early, Berlin, clocks go back', 'Europe/Berlin', BERLIN, -30, 0, Date.UTC(2026, 9, 26, 8)],
+    ['12 hours early, Berlin, clocks go back', 'Europe/Berlin', BERLIN, -720, 0, Date.UTC(2026, 9, 26, 8)],
+    ['12 hours early, Los Angeles, clocks go back', 'America/Los_Angeles', LA, -720, 0, Date.UTC(2026, 10, 2, 17)],
+    ['snoozed 30 minutes, Berlin, clocks go back', 'Europe/Berlin', BERLIN, 31, 30, Date.UTC(2026, 9, 26, 8)],
+  ];
+  it.each(cases.flatMap((c) => [[...c, false], [...c, true]]))('%s (%s): phone, web push and Telegram', async (_name, timeZone, slot, takenMin, snoozeMin, next, daily) => {
+    const weekly = { recordId: 2, deleted: false, name: 'Weekly', dosage: '1mg', schedule: JSON.stringify({ type: 'weekly', days: [new Date(slot).getUTCDay()], times: ['09:00'] }) };
+    const records = createInMemoryRecordsPort({
+      medication: daily ? [weekly, DAILY] : [weekly],
+      reminderdeliverypref: [{ recordId: 'reminderdeliverypref', deleted: false, delivery: 'both', verbosity: 'detailed' }],
+    });
+    const api = createApiRouter(ctx, { records, timeZone });
+    if (snoozeMin) {
+      vi.setSystemTime(slot + MIN);
+      await api('/api/medications/snooze', 'POST', { intake_id: `intake-2-${slot / 1000}`, duration_minutes: snoozeMin });
+    }
+    vi.setSystemTime(slot + takenMin * MIN);
+    expect(await api('/api/medications/confirm-schedule', 'POST', { scheduled_at: new Date(slot).toISOString(), medication_ids: [2] })).toEqual({ status: 'confirmed' });
+    await recomputeAndPush(ctx, { records, timeZone });
+
+    const at = (list) => list.map((e) => (e.fire_at_unix || e.fireAtUnix) * 1000);
+    const sealed = (e) => new TextDecoder().decode(Uint8Array.from(atob(e.ct), (c) => c.charCodeAt(0)));
+    expect(at(phone.filter((i) => i.body.includes('Weekly')))).toEqual([next]);
+    expect(at(entries.filter((e) => sealed(e).includes('Weekly')))).toEqual([next]);
+    expect(at(entries.filter((e) => e.tg_text.includes('Weekly')))).toEqual([next]);
+    // The phone says "Open the app" after the last reminder it holds.
+    expect(phone.at(-1).body).toBe('Open the app to keep reminders running');
   });
 });

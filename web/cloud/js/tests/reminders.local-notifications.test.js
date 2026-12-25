@@ -11,6 +11,7 @@ import { recomputeAndPush, recomputeOnArrival, recomputeOnReturn, localNotificat
 import { createApiRouter } from '../apishim.js';
 import { refuseReason } from '../notification-actions.js';
 import { createIntakeDomain, foldAdherence } from '../../../domain/medintake.js';
+import { computeReminderHorizon, computeReminderRepeats } from '../../../domain/reminders.js';
 import { createInMemoryRecordsPort } from '../../../static/js/tests/helpers/cloud-shim-harness.js';
 
 vi.mock('../push.js', () => ({ pushSchedule: vi.fn(async () => {}), sendTestPush: vi.fn() }));
@@ -805,6 +806,29 @@ describe('pushSchedule is unchanged by device repeats (med-inf4.1)', () => {
             2,
           ],
           "slotUnix": 1767859200,
+          "text": "💊 Time to take (2 medications): Strict (1), Flex (2)",
+        },
+        {
+          "callback": "s:1767902400",
+          "fireAtUnix": 1767902400,
+          "genericText": "💊 Medication time",
+          "kind": "medication",
+          "medicationIds": [
+            1,
+          ],
+          "slotUnix": 1767902400,
+          "text": "💊 Time to take: Strict (1)",
+        },
+        {
+          "callback": "s:1767945600",
+          "fireAtUnix": 1767945600,
+          "genericText": "💊 Medication time",
+          "kind": "medication",
+          "medicationIds": [
+            1,
+            2,
+          ],
+          "slotUnix": 1767945600,
           "text": "💊 Time to take (2 medications): Strict (1), Flex (2)",
         },
       ]
@@ -2273,6 +2297,33 @@ describe('localNotificationItems', () => {
     expect(some[63]).toMatchObject({ body: 'Open the app to keep reminders running', fireAtUnix: Math.max(...times.slice(0, 63)) + 60 });
     expect(some[0]).toMatchObject({ tag: 'bp:r0' });
     expect(some[1]).toMatchObject({ tag: 'bp:0' });
+  });
+
+  // bd med-qlvo: doses are planned 8 days ahead. The phone's room is short with
+  // many daily medicines, so the 8th day only gets what the first 7 leave.
+  it.each([1, 5, 7, 8, 9, 10, 12])('iPhone limit of 64, %i dose times a day: the 8th day pushes out no reminder or repeat of the first 7', (times) => {
+    const now = NOW_MS + 10 * 60_000; // the 00:00 dose is due and open: it repeats
+    const input = {
+      medications: Array.from({ length: times }, (_, i) => ({
+        recordId: i + 1, name: `M${i}`, inventory_count: 1000, schedule: JSON.stringify({ type: 'daily', times: [`${String(i * 2).padStart(2, '0')}:00`] }),
+      })),
+      intakes: [], timeZone: 'UTC', now,
+    };
+    const all = computeReminderHorizon(input);
+    const week = all.filter((e) => e.fireAtUnix <= now / 1000 + 7 * 86400);
+    expect(week).toHaveLength(7 * times);
+    expect(all).toHaveLength(8 * times);
+    const { repeats, adhocTags } = computeReminderRepeats(input);
+    expect(repeats.length).toBeGreaterThan(0);
+    for (const device of [null, { cap: 64, repeats, adhocTags }]) {
+      const phone = (entries) => localNotificationItems(entries, { delivery: 'webpush' }, now / 1000, { device });
+      const before = phone(week).slice(0, -1); // the list as it was with 7 days, without its lapse notice
+      const after = phone(all);
+      expect(after.length).toBeLessThanOrEqual(64);
+      expect(after.slice(0, before.length)).toEqual(before);
+      expect(after).toHaveLength(Math.min(64, before.length + times + 1));
+      expect(after.at(-1)).toMatchObject({ body: 'Open the app to keep reminders running', fireAtUnix: after.at(-2).fireAtUnix + 60 });
+    }
   });
 
   it('two ad-hoc workouts at the same minute keep one session tag each', () => {

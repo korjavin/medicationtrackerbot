@@ -1346,7 +1346,7 @@ describe('mergeRecords (merge import: union by recordId, receiver wins, bd med-o
       medications: await records.list('medication'), intakes: await records.listRaw('intake'), bps: [], weights: [], timeZone, tzPlan: null,
     });
     expect(entries.filter((e) => e.kind === 'medication').map((e) => new Date(e.fireAtUnix * 1000).toISOString().slice(5, 16)))
-      .toEqual(['10', '11', '12', '13', '14', '15'].map((d) => `07-${d}T07:00`));
+      .toEqual(['10', '11', '12', '13', '14', '15', '16'].map((d) => `07-${d}T07:00`));
   });
 
   // bd med-zpkl: the same file merged again and again, as importAll does it.

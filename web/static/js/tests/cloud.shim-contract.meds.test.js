@@ -1986,7 +1986,10 @@ describe('one occurrence projection — every reader agrees (bd med-wi09.1)', ()
         }).filter((e) => e.kind === 'medication');
         // The running snooze fires first, at its end, on its own 09:00 slot's
         // callback (bd med-4j49).
-        const upcomingSlots = [...new Set(upcomingRows.map((d) => Date.parse(d.plannedAt) / 1000))];
+        // The horizon looks one day further than the week above (bd med-qlvo).
+        const horizonRows = (await call(range(NOW, NOW + 8 * 24 * HOUR))).filter((d) => d.state === 'upcoming');
+        expect(horizonRows.slice(0, upcomingRows.length)).toEqual(upcomingRows);
+        const upcomingSlots = [...new Set(horizonRows.map((d) => Date.parse(d.plannedAt) / 1000))];
         expect(entries.map((e) => e.fireAtUnix)).toEqual([(NOW + 5 * 60_000) / 1000, ...upcomingSlots]);
         expect(entries[0]).toMatchObject({ callback: `s:${at(9) / 1000}`, medicationIds: [2] });
         expect(entries[1].medicationIds).toEqual([2]);
