@@ -158,13 +158,7 @@ class Attest(private val context: Context) {
             val ks = keyStore()
             val key = ks.getKey(alias, null) as? PrivateKey ?: throw Failure("no_key")
             val spki = ks.getCertificate(alias).publicKey.encoded
-            // Stored before signing: a crash after it costs one number, never a reused one. Locked:
-            // overlapping requests (food search while typing) each get their own number.
-            val counter = synchronized(counterLock) {
-                val next = AttestWire.nextCounter(prefs.getLong(COUNTER, 0)) ?: throw Failure("no_key")
-                if (!prefs.edit().putLong(COUNTER, next).commit()) throw Failure("prefs")
-                next
-            }
+            val counter = counter()
             val sig = Signature.getInstance("SHA256withECDSA").run {
                 initSign(key)
                 update(AttestWire.signedMessage(AttestWire.clientDataHash(challenge, digest), counter))
@@ -173,6 +167,16 @@ class Attest(private val context: Context) {
             JSONObject().put("keyId", AttestWire.keyId(spki))
                 .put("assertion", Base64.getEncoder().encodeToString(AttestWire.assertion(counter, sig)))
         }
+    }
+
+    /**
+     * Stored before signing: a crash after it costs one number, never a reused one. Locked:
+     * overlapping requests (food search while typing) each get their own number.
+     */
+    internal fun counter(): Long = synchronized(counterLock) {
+        val next = AttestWire.nextCounter(prefs.getLong(COUNTER, 0)) ?: throw Failure("no_key")
+        if (!prefs.edit().putLong(COUNTER, next).commit()) throw Failure("prefs")
+        next
     }
 
     private suspend fun integrityToken(requestHash: String): String {

@@ -169,6 +169,19 @@ class AttestFullPhoneTest {
         }
     }
 
+    /** Each signed request has its own number, stored before it is used: the server refuses one it has seen. */
+    @Test
+    fun aFullPhoneStillCountsTheRequestsAndNeverReusesANumber() {
+        assertEquals("with room, as before", 1L, Attest(c).counter())
+        for (n in 2L..3L) { // each refused once, each in a process of its own
+            full(true) { assertEquals(n, Attest(c).counter()) }
+            assertEquals("on the disk", n, disk()["counter"])
+        }
+        full(false) { assertEquals("no number is given out", "prefs", error { Attest(c).counter() }) }
+        assertEquals(3L, disk()["counter"])
+        assertEquals("with room again", 4L, Attest(c).counter())
+    }
+
     @Test
     fun aDroppedKeyStaysGone() {
         trial.edit().putString("alias", "k").putString("attested", "k").putLong("counter", 7).putInt("keyN", 1).putString("pass", "p").commit()
