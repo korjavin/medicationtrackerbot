@@ -1472,6 +1472,16 @@ describe('ledger v2 — doses regenerated from the cut (bd med-wi09.12)', () => 
             expect(await seen()).toEqual([]);
         });
 
+        it('a snooze another device made after the archive is no action: the dose stays cancelled', async () => {
+            const here = createInMemoryRecordsPort(seed());
+            const there = createInMemoryRecordsPort(seed());
+            await save(here, day(20, 10), { archived: true });
+            await doseAt(there, day(20, 10, 30)).act({ occIds: [SLOT], action: 'snooze', minutes: 60 });
+            await here.put('intake', (await there.listRaw('intake'))[0]);
+            await save(here, day(20, 11), { archived: false });
+            expect(await doseAt(here, day(20, 13)).occurrences({ fromMs: day(20, 0), toMs: day(20, 13) })).toEqual([]);
+        });
+
         it('a medicine archived before archive rows existed: the archived flag hides its stored open dose', async () => {
             const records = createInMemoryRecordsPort({
                 medication: [{ ...med(), archived: true }], ledgercut: [cutRow(day(18, 0))], intake: [pending(SLOT, day(20, 8), { status: 'UNTAKEN', rev: 2, via: 'app', acted_at: iso(day(20, 9)) })],

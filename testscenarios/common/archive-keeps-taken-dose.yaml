@@ -12,7 +12,7 @@ steps:
 invariants:
   - The dose is taken on both devices, and the stock went down once
   - While the medicine is archived, none of its open doses is shown as due or reminded, on any device or in Telegram
-  - After un-archiving, an open dose from before the archive does not come back; the next planned dose does
+  - After un-archiving, an open dose from before the archive does not come back, not even one snoozed after it; the next planned dose does
   - A taken dose set back to not taken after the archive is open again once the medicine is un-archived
   - An archived medicine with no taken or skipped dose can be deleted, and its open doses do not show up afterwards
 # Known limits:

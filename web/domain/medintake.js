@@ -513,8 +513,8 @@ export function adherencePct(counts, empty = null) {
 // counts at its own instant. cutMs null = no cut yet, stored rows only.
 // An archive cancels the open doses, stored ones too (bd med-2ss1): a stored
 // open row shows neither while its med is archived or gone, nor later, unless
-// it was acted on after the archive or its slot came after the un-archive. The
-// row stays stored, so a Take from another device still lands on it.
+// it was acted on after the archive (a snooze is no action, see mergeIntake) or
+// its slot came after the un-archive. The row stays stored, so a Take from another device still lands on it.
 // ponytail: `from` and `acted_at` may come from two devices' clocks; a wrong
 // one can hide or show such a dose after un-archiving.
 // No `missed` state and no threshold (epic med-wi09): a due dose stays due
