@@ -395,7 +395,7 @@ export function createMedicationsDomain({
     const existing = all.find((m) => String(m.recordId) === String(id) && !m.deleted);
     if (!existing) throw notFound('medication not found');
 
-    if (input.schedule && typeof input.schedule !== 'string') throw Object.assign(new Error('Nothing was saved: schedule must be a JSON-encoded string'), { code: 'bad_request', status: 400 });
+    if (typeof (input.schedule ?? '') !== 'string') throw Object.assign(new Error('Nothing was saved: schedule must be a JSON-encoded string'), { code: 'bad_request', status: 400 });
     const name = String(input.name || '').trim() || existing.name || '';
     const dosage = String(input.dosage ?? existing.dosage ?? '');
     const schedule = String(input.schedule || existing.schedule || '');
@@ -457,12 +457,11 @@ export function createMedicationsDomain({
     if (input.pack_size !== undefined) updated.pack_size = normalizePackSize(input.pack_size);
     const src = await stock.sources();
     const [was, is] = [existing, updated].map((m) => toResponse(m, src.intakes, src));
-    if (startTracking) is.inventory_count = wantCount; // its count is not in the ledger yet
+    await records.put(MEDICATION_RECORD_TYPE, updated);
+    if (startTracking) is.inventory_count = (await stock.audit(existing.recordId, wantCount)).inventory_count;
     const said = (v) => (v === '' ? null : v ?? null); // an empty text and a missing one are the same
     const changed = UPDATE_FIELDS.map((field) => ({ field, old: said(was[field]), new: said(is[field]) }))
       .filter((c) => c.old !== c.new);
-    await records.put(MEDICATION_RECORD_TYPE, updated);
-    if (startTracking) await stock.audit(existing.recordId, wantCount);
     if ((existing.schedule || '') !== schedule || (existing.tz_shift_policy || 'flexible') !== tzShiftPolicy) {
       // Floored backfill of the pre-history generation (no-op when the base
       // row already exists), then the edit itself at a real stamp.

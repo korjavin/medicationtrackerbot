@@ -2544,8 +2544,17 @@ describe('stock ledger (bd med-wi09.13)', () => {
             expect((await env.window.apiCall('/api/medications')).find((m) => m.id === 1).inventory_count).toBe(30);
         });
 
-        it('a schedule that is not a string is refused', async () => {
-            await expect(update({ dosage: '1g', schedule: { type: 'daily', times: ['08:00'] } })).rejects.toMatchObject({ status: 400 });
+        it('a started stock is answered as the app shows it, a dose stamped a little ahead included', async () => {
+            await post({ inventory_count: null });
+            await env.records.put('intake', takenRow(clock + 120_000));
+            clock += 1000;
+            const answer = await post({ inventory_count: 30 });
+            expect(answer.inventory_count).toBe(29);
+            expect((await env.window.apiCall('/api/medications')).find((m) => m.id === 1).inventory_count).toBe(29);
+        });
+
+        it.each([[{ type: 'daily', times: ['08:00'] }], [false], [0]])('a schedule that is not a string is refused: %j', async (schedule) => {
+            await expect(update({ dosage: '1g', schedule })).rejects.toMatchObject({ status: 400 });
             expect(await stored()).toEqual(before);
         });
 
