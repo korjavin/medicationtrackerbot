@@ -314,6 +314,23 @@ class LogCutTest {
         assertTrue(lines().last(), Regex(" shell log cut behind size=\\d+ aside bytes=\\d+ ms=\\d+$").containsMatchIn(lines().last()))
     }
 
+    /** bd med-4kmt.28: the end of the one folder that was set aside for the engine's own "this save is undone". */
+    @Test
+    fun aMarkThatASaveIsUndoneIsNoSave() {
+        val real = res("real-log-unfinished-clean-ups-1.bin")
+        put("000007.log", real)
+        start()
+        assertArrayEquals(real.copyOf(12_066), File(dir, "000007.log").readBytes())
+        assertTrue(lines().last(), " shell log cut cut bytes=283 size=12349 ms=" in lines().last())
+        // From this version on an unfinished end is the engine's to pass over.
+        put("000007.log", real)
+        webView("161.0.8215.0")
+        start()
+        assertArrayEquals(real, File(dir, "000007.log").readBytes())
+        assertTrue(lines().last(), " shell log cut unfinished size=12349 ms=" in lines().last())
+        assertEquals(emptySet<String>(), setAside())
+    }
+
     @Test
     fun aSecondDamagedDatabaseGetsItsOwnPlace() {
         for (n in 1..3) {

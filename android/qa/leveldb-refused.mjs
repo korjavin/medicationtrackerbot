@@ -6,7 +6,7 @@
 import assert from 'node:assert';
 import { createHash } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { batch, crc32c, decide, entriesBehind, mask, noteKey, parseLog, repairSize } from './leveldb-log.mjs';
+import { batch, crc32c, decide, entriesBehind, markKey, mask, noteKey, parseLog, repairSize, UNDONE } from './leveldb-log.mjs';
 
 const BLOCK = 32768;
 let seed = 7;
@@ -134,8 +134,10 @@ if (process.argv[1]?.endsWith('leveldb-refused.mjs')) {
 
   {
     const done = { repaired: 0, behind: 0, unfinished: 0, clean: 0, bad: 0 }; const almost = {}; let secondParts = 0;
-    const clean = () => batch(...Array.from({ length: below(30) ? below(7) : below(200) }, (_, i) => [noteKey(below(128), i)]));
-    const save = () => batch(...Array.from({ length: 1 + below(3) }, () => [bytes(5 + below(30)), bytes(below(12) ? below(400) : below(9000))]));
+    // Also the mark that a save is undone (L2r, med-4kmt.28), and what only looks like it: a commit's mark, or with an undo write.
+    const mark = () => markKey(128 + below(16_000));
+    const clean = () => (below(6) ? batch(...Array.from({ length: below(30) ? below(7) : below(200) }, (_, i) => [noteKey(below(128), i)])) : batch([mark(), UNDONE]));
+    const save = () => (below(6) ? null : [batch([mark(), Buffer.alloc(0)]), batch([bytes(9), bytes(30)], [mark(), UNDONE])][below(2)]) ?? batch(...Array.from({ length: 1 + below(3) }, () => [bytes(5 + below(30)), bytes(below(12) ? below(400) : below(9000))]));
     /** The zeros a block's end needs before an entry that is in one piece; null when it is split. */
     const pad = (x) => [0, 1, 2, 3, 4, 5, 6].find((k) => x.subarray(0, k).every((y) => !y) && x[k + 6] === 1 && k + 7 + x.readUInt16LE(k + 4) === x.length) ?? null;
     for (let i = 0; i < N; i++) {
