@@ -441,7 +441,7 @@ output(result)`,
 			Description:     "List Mi Band workouts (running, cycling, etc. imported from the wearable).",
 			ResponseSummary: "JSON array of Mi Band workouts with activity_name, source_start_ms, source_end_ms, duration_sec, distance_m, steps, calories, heart_rate_avg.",
 			ResponseExample: `[
-  {"id": 88, "activity_name": "Outdoor Running", "source_start_ms": 1777612200000, "source_end_ms": 1777614600000, "duration_sec": 2400, "distance_m": 5200, "steps": 5400, "calories": 320, "heart_rate_avg": 148}
+  {"id": 88, "activity_name": "Outdoor Running", "source_start_ms": "2026-05-01T05:10:00Z", "source_end_ms": "2026-05-01T05:50:00Z", "duration_sec": 2400, "distance_m": 5200, "steps": 5400, "calories": 320, "heart_rate_avg": 148}
 ]`,
 			Example: `result = api.call("workouts.miband.list", params={"limit": 30})
 output(result)`,

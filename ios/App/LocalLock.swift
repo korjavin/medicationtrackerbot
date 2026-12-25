@@ -19,8 +19,9 @@ struct LocalLock {
 
     private(set) var on: Bool
     private(set) var state: State
-    /// Armed at launch and on going to the background: the next activation
-    /// prompts once. Never re-armed by the prompt's own inactive → active
+    /// Armed at launch, on going to the background, and by an activation that
+    /// finds Lock newly switched on in iPhone Settings (`apply`): the next
+    /// activation, there the same one, prompts once. Never re-armed by the prompt's own inactive → active
     /// round trip, so a cancel leaves the app locked with no prompt loop.
     private(set) var promptDue: Bool
     /// Bumped by every prompt and every background, also with the lock off (a

@@ -218,8 +218,8 @@ export default async function coreLocal(ctx) {
       await page.locator('#med-confirm-modal').waitFor({ state: 'visible' });
       const other = page.locator('.med-confirm-check').filter({ hasText: scheduleMeds[false].name });
       r.otherInScheduleSheet = await other.count();
-      if (r.otherInScheduleSheet && await other.getAttribute('aria-pressed') === 'true') await other.click();
-      const chosen = page.locator('.med-confirm-check[aria-pressed="true"]');
+      if (r.otherInScheduleSheet && await other.getAttribute('aria-checked') === 'true') await other.click();
+      const chosen = page.locator('.med-confirm-check[aria-checked="true"]');
       if (await chosen.count() !== 1 || !(await chosen.innerText()).includes(med.name)) throw new Error('wrong grouped dose selection');
       await ctx.shot('schedule-take-only-selected-med');
       await page.click('#med-confirm-action-btn');

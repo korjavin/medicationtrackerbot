@@ -827,7 +827,7 @@ export const CATALOG = [
     "method": "GET",
     "path": "/api/health/overview",
     "risk": "read",
-    "description": "Aggregate dashboard read over a 7d/30d window. This is the source for device-imported sleep and vitals. Returns per-night sleep with phase breakdown (light/deep/REM/awake minutes + avg heart rate), continuous heart-rate / SpO2 histories, and daily step aggregates — plus their 7d/30d averages. Use this for any sleep-recovery, sleep-phase, or vitals-trend analysis. For manual sleep journaling instead, see health.notes.*.",
+    "description": "Aggregate dashboard read over a 7d/30d window. This is the source for device-imported sleep and vitals. Returns per-night sleep with phase breakdown (light/deep/REM/awake minutes + avg heart rate), heart rate (pulse) and blood oxygen (SpO2) readings by the hour with their times (so also when the last one was), and daily step aggregates — plus their 7d/30d averages. Use this for any sleep-recovery, sleep-phase, or vitals-trend analysis. For manual sleep journaling instead, see health.notes.*.",
     "response_summary": "Object with sleep_stats_7d/sleep_stats_30d (per-night {date, light_mins, deep_mins, rem_mins, awake_mins, total_mins, heart_rate_avg}), average_sleep_hours_7d/30d, heart_rate_history_7d/30d, spo2_history_7d/30d (each [{timestamp, min, max, avg}]), step_stats_7d/30d, and average_heart_rate/spo2/steps_7d/30d.",
     "response_example": "{\n  \"sleep_stats_7d\": [\n    {\"date\": \"2026-04-29\", \"light_mins\": 240, \"deep_mins\": 90, \"rem_mins\": 70, \"awake_mins\": 20, \"total_mins\": 420, \"heart_rate_avg\": 56}\n  ],\n  \"average_sleep_hours_7d\": 7.1,\n  \"average_sleep_hours_30d\": 6.8,\n  \"heart_rate_history_7d\": [{\"timestamp\": \"2026-04-29T03:00:00Z\", \"min\": 52, \"max\": 61, \"avg\": 56}],\n  \"spo2_history_7d\": [{\"timestamp\": \"2026-04-29T03:00:00Z\", \"min\": 95, \"max\": 99, \"avg\": 97}],\n  \"step_stats_7d\": [{\"date\": \"2026-04-29\", \"steps\": 8421}],\n  \"average_heart_rate_7d\": 62, \"average_spo2_7d\": 97, \"average_steps_7d\": 7800\n}"
   },
@@ -2352,7 +2352,7 @@ export const CATALOG = [
         }
       }
     },
-    "response_example": "[\n  {\"id\": 88, \"activity_name\": \"Outdoor Running\", \"source_start_ms\": 1777612200000, \"source_end_ms\": 1777614600000, \"duration_sec\": 2400, \"distance_m\": 5200, \"steps\": 5400, \"calories\": 320, \"heart_rate_avg\": 148}\n]"
+    "response_example": "[\n  {\"id\": 88, \"activity_name\": \"Outdoor Running\", \"source_start_ms\": \"2026-05-01T05:10:00Z\", \"source_end_ms\": \"2026-05-01T05:50:00Z\", \"duration_sec\": 2400, \"distance_m\": 5200, \"steps\": 5400, \"calories\": 320, \"heart_rate_avg\": 148}\n]"
   },
   {
     "id": "workouts.miband.update",

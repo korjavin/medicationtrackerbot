@@ -121,8 +121,8 @@ describe('features/meds.js + app.js — optimistic write conversion', () => {
 
         window.showMedicationConfirmModal([1, 2], ['Aspirin', 'Aspirin'], '2026-05-17T08:00:00.000Z', 'confirm', [101, 102]);
         const checks = document.querySelectorAll('.med-confirm-check');
-        checks[0].setAttribute('aria-pressed', 'true');   // confirm id=1 only
-        checks[1].setAttribute('aria-pressed', 'false');
+        checks[0].setAttribute('aria-checked', 'true');   // confirm id=1 only
+        checks[1].setAttribute('aria-checked', 'false');
 
         window.loadMeds = vi.fn();
         window.loadTimeline = vi.fn();
@@ -229,7 +229,7 @@ describe('features/meds.js + app.js — optimistic write conversion', () => {
 
         window.showMedicationConfirmModal([7, 8], ['Med G', 'Med H'], '2026-05-17T10:05:00.000Z', 'edit', [301, 302], ['taken', 'taken']);
         const checks = document.querySelectorAll('.med-confirm-check');
-        checks[0].setAttribute('aria-pressed', 'false');  // 301 left as it was
+        checks[0].setAttribute('aria-checked', 'false');  // 301 left as it was
         document.querySelector('#med-confirm-state [data-dose-state="pending"]').click(); // 302 → Not taken
 
         window.loadMeds = vi.fn();

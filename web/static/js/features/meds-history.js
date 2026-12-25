@@ -971,7 +971,7 @@ async function _actOnDoses(action, occIds, takenAt, extra = {}, onResult = null,
 }
 
 async function confirmSelectedMedications() {
-    const checks = document.querySelectorAll('#med-confirm-list .med-confirm-check[aria-pressed="true"]');
+    const checks = document.querySelectorAll('#med-confirm-list .med-confirm-check[aria-checked="true"]');
     const selectedIndices = Array.from(checks).map(c => parseInt(c.dataset.index, 10));
     const ids = window.PushModalState.getMedConfirmIds();
     const selectedIds = selectedIndices.map(idx => Number(ids[idx]));
@@ -1037,7 +1037,7 @@ function _medConfirmDoses(indices, scheduled) {
 }
 
 async function skipSelectedMedications() {
-    const checks = document.querySelectorAll('#med-confirm-list .med-confirm-check[aria-pressed="true"]');
+    const checks = document.querySelectorAll('#med-confirm-list .med-confirm-check[aria-checked="true"]');
     const selectedIndices = Array.from(checks).map(c => parseInt(c.dataset.index, 10));
 
     if (selectedIndices.length === 0) {
@@ -1127,7 +1127,7 @@ async function updateIntakeHistory() {
 
     const plan = { undo: [], take: [], skip: [], edit_time: [] };
     const patches = new Map();
-    document.querySelectorAll('#med-confirm-list .med-confirm-check[aria-pressed="true"]').forEach((c) => {
+    document.querySelectorAll('#med-confirm-list .med-confirm-check[aria-checked="true"]').forEach((c) => {
         const id = intakeIds[parseInt(c.dataset.index, 10)];
         if (id == null) return;
         const raw = c.dataset.state || 'taken';
@@ -1402,7 +1402,7 @@ function repairUnlogMirrors() {
 // until the snooze ends (the dose clock repaints it then).
 const MED_SNOOZE_MINUTES = 10;
 async function snoozeMedicationConfirm() {
-    const checks = document.querySelectorAll('#med-confirm-list .med-confirm-check[aria-pressed="true"]');
+    const checks = document.querySelectorAll('#med-confirm-list .med-confirm-check[aria-checked="true"]');
     const occIds = _medConfirmOccIds(Array.from(checks).map(c => parseInt(c.dataset.index, 10)));
     if (occIds.length === 0) {
         closeMedicationConfirmModal();

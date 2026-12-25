@@ -662,6 +662,16 @@ function localMoment(iso, timeZone) {
   return `${wall}${min < 0 ? '-' : '+'}${new Date(Math.abs(min) * 60000).toISOString().slice(11, 16)}`;
 }
 
+// Times the domains give as epoch milliseconds: hourly heart rate and SpO2, a watch
+// workout, a measurement reminder's pause. A model works the clock time out of them
+// wrongly (bd med-pl36). Named, not guessed: an id can hold the same digits. 0 is
+// "no pause", which the catalog calls null.
+const MS_FIELDS = new Set(['timestamp', 'source_start_ms', 'source_end_ms', 'snoozed_until', 'dont_remind_until']);
+const msToIso = (key, at) => {
+  if (!MS_FIELDS.has(key) || typeof at !== 'number' || !(at >= 0 && at <= 8.64e15)) return at;
+  return at ? new Date(at).toISOString() : null;
+};
+
 const localTimesInText = (text, timeZone) => text.replace(UTC_IN_TEXT, (iso) => localMoment(iso, timeZone));
 
 // The account's zone by name, which the app's pages read. An answer to an
@@ -700,7 +710,7 @@ function forAssistant(op, value, timeZone, nowMs) {
     if (Array.isArray(v)) return v.map(copy);
     if (!isPlainObject(v)) return v;
     return Object.fromEntries(Object.entries(v).filter(([key]) => !ZONE_FIELDS.has(key)).flatMap(([key, at]) => {
-      const field = [key, isDayField(op, key) ? at : copy(at)];
+      const field = [key, isDayField(op, key) ? at : copy(msToIso(key, at))];
       const ago = has(AGO_FIELDS, key) && !has(v, AGO_FIELDS[key]) && MOMENT.test(at) ? nowMs - Date.parse(at) : NaN;
       if (!(ago >= 0)) return [field]; // still ahead, or no readable moment
       return [field, [AGO_FIELDS[key], timeAgo(ago)]];

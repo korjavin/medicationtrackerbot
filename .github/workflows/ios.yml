@@ -16,8 +16,8 @@ name: iOS
 # today Lock + Navigation), update (A/B banner), degraded (boot recovery),
 # eu (EU register), move (local-to-cloud account half), health and health-denied (separate Health permission states),
 # held (open-session refresh), reminders and reminders-denied, pull-delete
-# (account pull and deletion), swipe (session exercises) and local-state (the
-# lost database, bd med-4kmt.6), joined by the `qa` gate. Lists: env QA_PARTS.
+# (account pull and deletion), swipe (session exercises), local-state (the
+# lost database, bd med-4kmt.6) and join-erase (bd med-4kmt.26), joined by the `qa` gate. Lists: env QA_PARTS.
 on:
   push:
     branches: [master]
@@ -64,7 +64,7 @@ on:
         type: boolean
         default: false
       qa_parts:
-        description: Flow QA of only these comma-separated parts (account,core,data,update,degraded,eu,move,health,health-denied,held,reminders,reminders-denied,ios-settings,pull-delete,swipe,local-state,food-swipe,food-entries,food-entries-timer,rest; implies qa, never the qa gate); empty with qa = all + the gate
+        description: Flow QA of only these comma-separated parts (account,core,data,update,degraded,eu,move,health,health-denied,held,reminders,reminders-denied,ios-settings,pull-delete,swipe,local-state,join-erase,food-swipe,food-entries,food-entries-timer,rest; implies qa, never the qa gate); empty with qa = all + the gate
         type: string
         default: ''
 
@@ -90,6 +90,7 @@ env:
      "pull-delete": ["FlowQAPullDeleteTests"],
      "swipe": ["FlowQAWorkoutSwipeTests"],
      "local-state": ["FlowQALocalStateTests"],
+     "join-erase": ["FlowQAJoinEraseTests"],
      "food-swipe": ["FlowQAFoodSwipeTests"],
      "food-entries": ["FlowQAFoodEntriesTests/testFoodEntriesAfterSwipe"],
      "food-entries-timer": ["FlowQAFoodEntriesTests/testFoodEntriesAfterSwipeWithoutScrollend"]}
@@ -774,8 +775,8 @@ jobs:
           sampler=$!
           # The invites fake-server.sh minted, for FlowQACeremonyExitTests and
           # FlowQAOfflineAccountTests; FlowQAEURegisterTests, FlowQARemindersTests,
-          # FlowQARemindersDeniedTests, FlowQAHeldRefreshTests and
-          # FlowQAMoveAccountTests also consume the offline invite. Keep these
+          # FlowQARemindersDeniedTests, FlowQAHeldRefreshTests,
+          # FlowQAJoinEraseTests and FlowQAMoveAccountTests also consume the offline invite. Keep these
           # consumers in separate parts. FlowQAPullDeleteTests claims its own
           # (QA_PULL_DELETE_CLAIM_URL); the move part's QA_MOVE_FAIL_CLAIM_URL is
           # one-shot too (TEST_RUNNER_ → the runner's env).
