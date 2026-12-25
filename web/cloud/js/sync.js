@@ -891,8 +891,7 @@ async function deleteDeviceValue(key) {
 // its own ops: the server assigned them right after `from`, and the cursor is
 // still there (a re-bootstrap in another flight may have lowered it meanwhile).
 // Anything else must pull. Every caller must check first that
-// assigned[0] === from + 1; `moved` says whether the cursor went forward, and
-// `patch` is meta written with it.
+// assigned[0] === from + 1; `patch` is meta written with the cursor.
 function ackPushIfEpoch(epoch, from, assigned, { sent = new Map(), patch = {} } = {}) {
   if (assigned[0] !== from + 1) throw new Error('sync: ack of a push that is not next to the cursor');
   return withTx(['records', 'pending', 'sync_meta'], (tx) => {
@@ -910,7 +909,6 @@ function ackPushIfEpoch(epoch, from, assigned, { sent = new Map(), patch = {} } 
       const cursor = meta.get('localLastSeq');
       cursor.onsuccess = () => {
         if (cursor.result !== from) return;
-        held.moved = true;
         meta.put(assigned[assigned.length - 1], 'localLastSeq');
         for (const [key, value] of Object.entries(patch)) meta.put(value, key);
       };
@@ -1889,10 +1887,9 @@ async function uploadImport(ctx) {
   // wiping drop (bd med-w4nq): the wipe took the import and its marker with it,
   // and a cursor in the emptied store would skip the re-bootstrap.
   const ack = await ackPushIfEpoch(epoch, meta.localLastSeq, assigned, { patch: { importSent: snapshotSeq } });
+  // A flush of an entry made meanwhile may have pulled past the bump first. Then
+  // importSent is not noted, and importBumpSeq from that pull does its work.
   if (!ack.ok) return false;
-  // A flush of an entry made meanwhile pulled past the bump first, so
-  // importSent was not noted: go round once more rather than upload without it.
-  if (!ack.moved) return true;
   // The bump tombstone rides in the snapshot (and every later one, as a peer
   // that pulled the op already holds it): a peer bootstrapping from it whose
   // store lacks this bump knows the snapshot carries an import it never saw,
