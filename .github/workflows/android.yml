@@ -211,7 +211,6 @@ jobs:
           ANDROID_UPLOAD_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_PASSWORD }}
           ANDROID_UPLOAD_KEY_ALIAS: ${{ secrets.ANDROID_UPLOAD_KEY_ALIAS }}
           ANDROID_UPLOAD_KEY_PASSWORD: ${{ secrets.ANDROID_UPLOAD_KEY_PASSWORD }}
-          ANDROID_PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.ANDROID_PLAY_SERVICE_ACCOUNT_JSON }}
         run: |
           missing=""
           for v in ANDROID_PACKAGE ANDROID_UPLOAD_KEYSTORE_BASE64 ANDROID_UPLOAD_KEYSTORE_PASSWORD ANDROID_UPLOAD_KEY_ALIAS ANDROID_UPLOAD_KEY_PASSWORD; do
@@ -220,16 +219,9 @@ jobs:
           if [ -n "$missing" ]; then
             echo "::notice::Release AAB and Play upload skipped — missing:$missing (see docs/android.md)"
             echo "sign=false" >> "$GITHUB_OUTPUT"
-            echo "upload=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           echo "sign=true" >> "$GITHUB_OUTPUT"
-          if [ -z "$ANDROID_PLAY_SERVICE_ACCOUNT_JSON" ]; then
-            echo "::notice::Play upload skipped — missing: ANDROID_PLAY_SERVICE_ACCOUNT_JSON (the signed AAB is still a run artifact; see docs/android.md)"
-            echo "upload=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "upload=true" >> "$GITHUB_OUTPUT"
-          fi
 
       - name: Build signed release AAB
         if: github.event_name == 'workflow_dispatch' && steps.release.outputs.sign == 'true'
@@ -275,37 +267,3 @@ jobs:
           path: android/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 7
-
-      - name: Upload to Play internal testing
-        if: github.event_name == 'workflow_dispatch' && steps.release.outputs.upload == 'true'
-        uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1.1.5
-        with:
-          serviceAccountJsonPlainText: ${{ secrets.ANDROID_PLAY_SERVICE_ACCOUNT_JSON }}
-          packageName: ${{ vars.ANDROID_PACKAGE }}
-          releaseFiles: android/app/build/outputs/bundle/release/app-release.aab
-          track: internal
-          status: ${{ inputs.release_status }}
-
-  # Friends' sideload link. Separate job so only this one gets contents: write,
-  # and only on a dispatch that asked for it; PR/push runs never reach it.
-  release-apk:
-    needs: build
-    # !cancelled(): a Play upload failure later in build must not block the sideload link.
-    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.publish_apk_release && needs.build.outputs.sign == 'true' }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: medtracker-release-apk
-      - name: Publish GitHub pre-release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: android-v0.1.${{ github.run_number }}
-        run: |
-          gh release create "$TAG" app-release.apk#medtracker.apk \
-            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease \
-            --title "Android $TAG (sideload)" \
-            --notes "Sideload build, not from Play. Install steps: docs/android.md (Friends: install the APK)."
