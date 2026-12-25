@@ -352,9 +352,22 @@ final class ZoneProbeTests: XCTestCase {
             Thread.sleep(forTimeInterval: 5)
             shot("5-after-take")
             helper("store", "-", step: "5-after-take")
-            if ended { // iOS has to start the app for the press: read once more, later
-                Thread.sleep(forTimeInterval: 45)
-                helper("store", "-", step: "5-after-take-late")
+            if ended, pressed { // iOS has to start the app for the press: read on, the app stays closed
+                let press = Date().addingTimeInterval(-6)
+                var answer = ""
+                for s in [20, 50, 120] {
+                    Thread.sleep(forTimeInterval: max(0, press.addingTimeInterval(Double(s)).timeIntervalSinceNow))
+                    answer = helper("store", "\(ring)", step: "5-after-take-\(s)s")
+                    record("5-after-take-\(s)s", nil)
+                }
+                if !answer.contains("waits=0") { // the taken dose's next repeat: does it ring?
+                    let next = Double(rings + 3600) - Date().timeIntervalSince1970
+                    Thread.sleep(forTimeInterval: max(0, next - 30))
+                    let again = reminder().waitForExistence(timeout: 120)
+                    record("5-repeat-hour", nil, want: again ? "rang: \(reminder().label)" : "nothing rang")
+                    shot("5-repeat-hour")
+                    helper("store", "\(ring)", step: "5-repeat-hour")
+                }
             }
         } else {
             put("5 Take on the reminder", "not part of this case")
@@ -618,22 +631,24 @@ final class ZoneProbeTests: XCTestCase {
     }
 
     /// One request to ios/qa/zone-helper.sh and its answer.
-    private func helper(_ verb: String, _ arg: String, step: String = "start") {
+    @discardableResult
+    private func helper(_ verb: String, _ arg: String, step: String = "start") -> String {
         asked += 1
         let id = "\(flow)-\(asked)-\(step)", dir = "/tmp/zone-probe"
         do {
             try "\(id) \(verb) \(arg)\n".write(toFile: "\(dir)/req.tmp", atomically: false, encoding: .utf8)
             try FileManager.default.moveItem(atPath: "\(dir)/req.tmp", toPath: "\(dir)/req")
-        } catch { return XCTFail("no helper: \(error)") }
+        } catch { XCTFail("no helper: \(error)"); return "" }
         let end = ProcessInfo.processInfo.systemUptime + 90
         while ProcessInfo.processInfo.systemUptime < end {
             if let answer = try? String(contentsOfFile: "\(dir)/ans-\(id)", encoding: .utf8) {
                 print("ZONE \(flow) \(step) helper \(verb) \(arg): \(answer.replacingOccurrences(of: "\n", with: " | ")) runner \(QA.json(native()))")
-                return
+                return answer
             }
             Thread.sleep(forTimeInterval: 0.2)
         }
         XCTFail("the helper did not answer \(id)")
+        return ""
     }
 
     /// The app's process ids on this Mac (FlowQALocalStateTests.processes).

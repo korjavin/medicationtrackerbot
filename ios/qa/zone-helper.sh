@@ -1,7 +1,7 @@
 #!/bin/bash
 # THROWAWAY (bd med-lqu0): changes the CI Mac's time zone while the app runs in
 # the Simulator, on a request file from ios/UITests/ZoneProbeTests.swift:
-#   /tmp/zone-probe/req = "<id> set|flip <zone>" | "<id> store -" | "<id> notify -"
+#   /tmp/zone-probe/req = "<id> set|flip <zone>" | "<id> store -|<dose>" | "<id> notify -"
 # The answer is /tmp/zone-probe/ans-<id>. Usage: zone-helper.sh <udid> <out dir>
 # "<id> clock <epoch>" moves the Mac's clock (the part zone-clock only);
 # "zone-helper.sh restore" puts the real time back. python's monotonic clock
@@ -51,6 +51,17 @@ while :; do
         # The Simulator's own store of waiting notifications, without the app.
         mkdir -p "$out/store-$id"
         cp -R "$data/Library/UserNotifications" "$out/store-$id/" 2>&1
+        # How many reminders still wait for one dose (its moment, unix seconds).
+        [ "$verb" = store ] && [ "$arg" != - ] && python3 - "$out/store-$id" "s:$arg" <<'PY'
+import glob, plistlib, sys
+n = 0
+for p in glob.glob(sys.argv[1] + '/UserNotifications/*/PendingNotifications.plist'):
+    o = plistlib.load(open(p, 'rb')).get('$objects') or []
+    for d in o:
+        if isinstance(d, dict) and 'NS.keys' in d:
+            n += any(o[k.data] == 'tag' and o[v.data] == sys.argv[2] for k, v in zip(d['NS.keys'], d['NS.objects']))
+print(f'waits={n}')
+PY
         ps -axo pid=,stat=,command= | awk '/MedTracker.app\/MedTracker|WebKit\.WebContent/ && !/awk/ {print "process:", $1, $2, substr($3, length($3) - 40)}'
       fi
     } > "$dir/ans.tmp" 2>&1

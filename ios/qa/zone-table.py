@@ -223,7 +223,8 @@ def table(flow):
         at = datetime.datetime.fromisoformat(json.load(open(path))['ios']['utc'].replace('Z', '+00:00')).timestamp() + 5
         after_take(flow, '5 Take pressed, app not opened', ring, at, store(flow, '5-after-take'), before)
         if 'ended' in flow:
-            after_take(flow, '5 Take pressed 50 s ago, app not opened', ring, at + 45, store(flow, '5-after-take-late'), before)
+            for s in (20, 50, 120):
+                after_take(flow, f'5 Take pressed {s} s ago, app not opened', ring, at + s - 5, store(flow, f'5-after-take-{s}s'), before)
     for what, page in (('6 opened, at once', first), ('6 opened, after 10 s', last)):
         doses = page.get('doses') if page else None
         state = next((d[4] for d in doses if d[0] == 'QA Ring' and iso(d[5]) == ring), 'not in the list') if doses else None

@@ -686,7 +686,7 @@ jobs:
     runs-on: xcode-27
     # Green parts have run up to 29m39 on a slow runner (bd med-5yr8, Archie
     # 19273): a 30 min cap would cancel a part that was going to pass.
-    timeout-minutes: 60
+    timeout-minutes: ${{ matrix.part == 'zone-ended' && 130 || 60 }}
     env:
       # The Settings page as shipped (bd med-w6gx.40); the other parts need the Debug-only QA hooks.
       QA_CONFIGURATION: ${{ matrix.part == 'ios-settings' && 'Release' || 'Debug' }}
