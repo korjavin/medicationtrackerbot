@@ -465,9 +465,7 @@ section, url}`, the last one the "Open the app to keep reminders running" notice
   minutes ago, has not rung and whose tag the page still names, in `openTags` or
   among its items (bd med-9chj): Android fires an alarm set again some 5 s later
   at the earliest, or once a starting app's main thread is free, and a list in
-  between used to drop the dose. Limits: a full
-  phone that refused the "has rung" mark rings the dose again at each start
-  within those 5 minutes; tracker reminders are not in `openTags`; a dose snoozed, or a
+  between used to drop the dose. Limits: tracker reminders are not in `openTags`; a dose snoozed, or a
   workout moved to later the same day, in those seconds still rings for its old time;
   a dose taken within about 2 s before the late ring rings briefly and clears itself
   (med-ldz3); a page that gets no `shell.ops` answer within 3 s sends no `openTags`:
@@ -491,6 +489,16 @@ section, url}`, the last one the "Open the app to keep reminders running" notice
   bring back one swiped away, and misses one whose row a later list from the page has dropped. Notifications post on the high-importance
   **Reminders** channel; switching that channel off counts as `denied`, and
   Enable opens its settings.
+- **Full phone (bd med-ehnp, med-sph6):** Android writes a settings file beside the old one;
+  without room the new list is only in memory and the next process reads the old one: a taken
+  dose, or the vault that was left. So the app keeps a 1 MB spare file (`no_backup/spare`, made while more than
+  32 MB are free): when the list, the "has rung" mark, the shown reminders or `clear` is refused, the spare is
+  deleted, Android writes again its own safe way, and the spare takes the room back
+  ([`FullDisk.kt`](../android/app/src/main/java/com/example/medtracker/FullDisk.kt)). `clear` deletes the
+  list's file when even that fails. An account or mode change is stored the same way, else the next
+  start opens the vault that was left. Limit: a phone that was already full when this version came has no spare,
+  and something else can take its room first; then the old list stays on the disk, whole, as before. A button press doesn't
+  use the spare: it is refused and the reminder stays (bd med-5zu8).
 - **Battery use "Restricted" (bd med-nt9p.78):** Android then holds the alarm
   until the user lifts it, exact grant or not. `notifications.restriction` →
   `{restricted, canOpenSettings}`: `restricted` is
@@ -1457,6 +1465,12 @@ The reminder stays and nothing is stored, also after the process ended; with roo
 the same press counts once (Take: one dose, stock down by one, also one open later;
 Snooze: one alarm, 30 min after the second press).
 
+**`reminder-store-full`** (bd med-sph6, med-ehnp; dispatch alone, on API 34 and 35): the
+stored list on a completely full disk, each time with the process ended after it. A dose taken in
+the app, no page loaded: its repeat stays quiet while another dose rings, once. `local.reset`,
+`account.leave` and `local.leave {url}`: the reminder of the vault that was left never rings, its text
+is off the disk, and the disk names the vault the next start opens.
+
 **`reminder-due-start`** (bd med-9chj; dispatch alone): a real medication falls
 due while the app starts. A start sends up to three lists; each sets the alarm
 again, which Android then fires about 5 s later at the earliest, and an alarm also
@@ -2024,6 +2038,12 @@ batch with nothing left over).
 - **A clean-up** only deletes, and only keys that start with `00 00 00 00 32`, the engine's notes for
   undoing a save. An entry without any operation is one too. It confirms nothing to the page, and
   the engine does it again at its next start.
+- **So is the engine's mark that an undo is over** (bd med-4kmt.28), when it is alone in its entry: one put, key `00 00 00 00 32 01`
+  and the save's number (one varint, nothing more), value exactly `10 01`. Losing it costs nothing: the save was refused, and
+  the engine undoes it again. A commit writes the same key with an empty value: that confirms a save and is no
+  clean-up. Nor is the mark in one entry with the undo's own writes (after saves over 1 MB): the folder is still set aside.
+  Behind an unfinished end it counts only if no other piece with a right check number stands there (a first, middle or last
+  one, also alone): that can be part of a confirmed save, so the folder is set aside.
 - **Repaired:** the log is bad, the MANIFEST is not, the half entry has its whole header (a type
   and a length that LevelDB writes) and is cut short, no other piece with a right check number stands in front of the
   first whole entry, that entry starts at a multiple of 4,096, and from there clean-ups
@@ -2037,9 +2057,11 @@ batch with nothing left over).
   is tried once more. After that a bad log is set aside unrepaired, and behind an unfinished end the start goes on as if nothing stood there, with `look error <class>` in the line: our
   own error says nothing bad about the file.
 - **On a phone without any room** the end can't be kept; the log is cut all the same, which needs no room.
+- **Only clean-ups behind an unfinished end** (the half entry claims more bytes than the file still has): nothing is repaired. It
+  is an ordinary unfinished end: cut without keeping it where the WebView's version needs that, otherwise left to the engine.
 - **Behind:** the end is only unfinished, so the engine would open the database, but a whole entry
-  that is no clean-up stands behind the half one: perhaps a confirmed save, which would be missing
-  without a word. The folder is set aside like a bad one.
+  that is no clean-up stands behind the half one, or the mark together with a part of a split entry: perhaps a confirmed
+  save, which would be missing without a word. The folder is set aside like a bad one.
 - **Everything else** is as before: a bad log is set aside, an unfinished end cut where the WebView's version needs it. The look, the repair
   and setting aside run on every version.
 - **Diagnostics:** `repaired bytes=<n> cleanups=<n> size=<n>` (`repaired unkept …` without the kept end), `behind size=<n> aside …`, and `bad size=<n>
@@ -2050,11 +2072,13 @@ batch with nothing left over).
 
 Limits: when the look fails twice behind an unfinished end and a confirmed save did stand there, that save is missing without
 a word. An entry in two pieces, as at a border between two blocks, is no whole entry for the look. Behind a bad end the
-folder is set aside then; behind an unfinished one the entry goes with the end, as today, even if it is a confirmed save. The clean-up of a large restore is
+folder is set aside then; behind an unfinished one with only deletes the entry goes with the end, as in 1.0, even if it is a confirmed save (bd med-4kmt.31). The clean-up of a large restore is
 usually split. On a phone that stays full, the start after a repair can end set aside too, when the
 engine's undo lands behind a refused clean-up; nothing is lost then. Each repair leaves a file until an
 erase, unless it could not be kept: all of the log from the half entry on, about 0.5 KB in the cases seen, more
-where the refused entry or the clean-ups are larger. It is evidence, not a way back.
+where the refused entry or the clean-ups are larger. It is evidence, not a way back. The log is shortened in place, without a
+copy of the folder: if the engine still finds damage somewhere else afterwards, such as in a table file, which the look doesn't read, it
+deletes the database, and only the kept end is left.
 
 ## A damaged database is set aside (bd med-4kmt.22)
 
@@ -2094,8 +2118,8 @@ The person sees the loss screen, and in 1.0 it stays after there is room again, 
 new": nothing opens the folder yet, and 1.0 has no log of its own to rebuild from (later versions with a
 usable one do: [cloud-mode.md](cloud-mode.md), *Rebuild*). Seen once in 75 tries on WebView 161, never in 180 on 113 and 124; every confirmed save was in the
 folder. It survives "Start new" and goes only with an erase (Settings, or "Join and erase"), with
-the app's data cleared in Android's settings, or with uninstalling. Planned for the first update: repair this shape
-(bd med-4kmt.28) and bring the folder back (bd med-4kmt.23).
+the app's data cleared in Android's settings, or with uninstalling. After 1.0 a phone that gets into this shape opens with its
+records (bd med-4kmt.28, above). A folder that 1.0 has already set aside stays aside until bd med-4kmt.23 brings it back.
 
 Limits: each further damage adds a folder of a few MB until an erase, also on a full phone,
 where the engine's deletion used to make room for a restore. A restore that such a phone refuses can
@@ -2104,8 +2128,8 @@ Way out: free room elsewhere on the phone first, then restore again. Only last "
 Settings → Erase: that also deletes what was set aside, perhaps the person's only records.
 **Joining an account after a loss does not delete it:** "Start new" left no records, so the invite
 sheet offers no erase. Way out: back to the app without an account, Settings → Erase.
-**"Join and erase", Try again after more than 10 minutes** can say it is done with the old records still
-there (bd med-4kmt.25).
+**"Join and erase", Try again more than 10 minutes after the last failed try** erases nothing any more and says so
+each time (bd med-4kmt.25). Way out: Not now, back to the app without an account, Settings → Erase.
 **An unfinished erase is forgotten at a restart:** nothing then tells the person that files are left. Erasing again
 deletes them, and with them what was entered since.
 **A phone that locks exactly at `local.reset`** keeps the attest key when the app is closed before the next try. It names
@@ -2173,10 +2197,8 @@ opened it again; Android 15, WebView 124). So the page opens nothing, calls
   is dropped, rather than ringing for a dose already taken. Later repeats still ring; with
   reminders set to ring only once there is none, and only Today shows the dose. Before the end the shell writes the list again, if the disk
   takes it now, and an end without a start sets the alarm again too.
-  Limits, all on a phone that stays full: a later repeat of a dose already taken can ring
-  while no page starts (app lock, "can't be opened"), because the old list still names it;
-  a reminder that rang while the disk refused the mark can ring once more after Android
-  ended the app by itself; one that came due later than 2 minutes after the phone started,
+  On a full phone the list and the mark get the spare file's room (Full phone, above); the old list is left only where that fails too.
+  Limit, on a phone that stays full: a reminder that came due later than 2 minutes after the phone started,
   before Android told the app of the start or while its first alarm was still inexact,
   doesn't ring if the app is opened first and restarts. Today shows the dose. Take on a
   reminder shown twice records one dose.
@@ -2346,7 +2368,7 @@ Twin of iOS `Shell.swift` (bd med-o7zq.5, .9), in
   | `account.leave {then?, forget?}` | replies `true`, then forgets the account host (bd med-nt9p.32.13, iOS twin PR #1179): with `{then: "local"}` straight into local mode (Settings → Account *Use this phone without an account*); with `{then: "local", forget: true}` (bd med-r1j2.19, iOS twin med-r1j2.18) the same plain local home but `leaveHost` removed, so no *Return to account* (`forget` without `then: "local"` is the no-arg leave; `shell.ops` lists the marker `account.leave.forget`, which itself answers `unsupported`); without args local mode with F1 and no way back (`leaveHost` removed; after an account delete, bd med-ta2n.12). Nothing is erased: the account and its origin's WebView data stay. With `{url}` (bd med-ta2n.12.1): as `local.leave {url}`, `then` ignored, and the move stash is **deleted** (a stale one must not land in the next account) |
   | `move.take` | the new account's pickup (bd med-nt9p.32.17): replies `{vault}` (the stashed string) or `null` when there is none; does not delete, so a failed import retries on the next open |
   | `move.clear` | deletes the stash once the page imported it, replies `true` |
-  | `local.erase` | **listed in both modes** (`SHARED_OPS`: the local page's Join-and-erase probe, `invite.js` `join`); in local mode a no-op replying `true`. Account side, "Join and erase" (bd med-r1j2.8; the page calls it from `cloud-boot.js` `finishJoinErase` once the joined account booted unlocked): only when the open account's host is the one `local.leave {url, erase: true}` remembered and that was ≤ 10 minutes ago (`Invite.eraseDue`), it clears `local.reset`'s native share — host mirror, `leaveHost`, move and leave stashes — and wipes the local origin's storage with [`LocalWipe.kt`](../android/app/src/main/java/com/example/medtracker/LocalWipe.kt): a throwaway WebView (no bridge) loads one shell-served page on `https://appassets.androidplatform.net` that clears localStorage, every IndexedDB database, Cache Storage and service workers from inside the origin and reports completion through its title (10 s timeout). Before that the app's own log is deleted (bd med-4kmt.14.1), then `local.state` is set to `none` (bd med-4kmt.5); when either fails, nothing is wiped and the reply is `erase failed` (a log that can't be deleted leaves the state as it was, too). The shell itself deletes every [database set aside](#a-damaged-database-is-set-aside-bd-med-4kmt22); one that stays is `erase failed` too. sessionStorage belongs to each WebView, so the wipe leaves the localStorage marker `wg-shell-session-wipe` (iOS's name and semantics) and a document-start script in the shell's own WebView (`LocalWipe.SESSION_JS`, `addDocumentStartJavaScript` scoped to the asset origin; bd med-r1j2.14) clears that view's sessionStorage — first-run step, leave/pickup keys — and removes the marker at the next local page, before any app script. Only that origin: the joined account's origin shares the profile and is kept. No `WebStorage.deleteOrigin` (bd med-r1j2.12): it leaves localStorage and can't be awaited, so a sweep still pending after the reply could delete what a local page writes next; androidx.webkit's site deletion needs a newer WebView than minSdk guarantees. The reply waits for the wipe: `true` once done (flag spent); an IndexedDB delete error, a still-blocked delete or the timeout answer error `erase failed`, the native share stays and the flag is **kept**, so the next unlocked boot within the 10 minutes retries. Reminders and the invite slot are not touched: `enterAccount` already cleared the local ones, and these now belong to the account. When not due: a no-op replying `true` that spends the flag. Entering local mode again or opening any account also clears the flag, so a later unlock never erases. Only `{enrolled: true}` acts (bd med-r1j2.12, same contract as iOS #1347): a bare `{}` — what an older cached `cloud-boot.js` sends on every unlocked boot, failed joins included — is a no-op replying `true` that keeps the flag. While a wipe runs (`LocalWipe.gate`, process-wide, max 10 s for the wipe page; the log's deletion before it has no limit, bd med-4kmt.14.11) every load of the local origin waits for it (`load()`), so a switch to local mode, its import or restore never writes data the wipe then deletes. A second wipe while one runs answers `erase failed` |
+  | `local.erase` | **listed in both modes** (`SHARED_OPS`: the local page's Join-and-erase probe, `invite.js` `join`); in local mode a no-op replying `true`. Account side, "Join and erase" (bd med-r1j2.8; the page calls it from `cloud-boot.js` `finishJoinErase` once the joined account booted unlocked): only when the open account's host is the one `local.leave {url, erase: true}` remembered and that was ≤ 10 minutes ago (`Invite.eraseDue`), it clears `local.reset`'s native share — host mirror, `leaveHost`, move and leave stashes — and wipes the local origin's storage with [`LocalWipe.kt`](../android/app/src/main/java/com/example/medtracker/LocalWipe.kt): a throwaway WebView (no bridge) loads one shell-served page on `https://appassets.androidplatform.net` that clears localStorage, every IndexedDB database, Cache Storage and service workers from inside the origin and reports completion through its title (10 s timeout). Before that the app's own log is deleted (bd med-4kmt.14.1), then `local.state` is set to `none` (bd med-4kmt.5); when either fails, nothing is wiped and the reply is `erase failed` (a log that can't be deleted leaves the state as it was, too). The shell itself deletes every [database set aside](#a-damaged-database-is-set-aside-bd-med-4kmt22); one that stays is `erase failed` too. sessionStorage belongs to each WebView, so the wipe leaves the localStorage marker `wg-shell-session-wipe` (iOS's name and semantics) and a document-start script in the shell's own WebView (`LocalWipe.SESSION_JS`, `addDocumentStartJavaScript` scoped to the asset origin; bd med-r1j2.14) clears that view's sessionStorage — first-run step, leave/pickup keys — and removes the marker at the next local page, before any app script. Only that origin: the joined account's origin shares the profile and is kept. No `WebStorage.deleteOrigin` (bd med-r1j2.12): it leaves localStorage and can't be awaited, so a sweep still pending after the reply could delete what a local page writes next; androidx.webkit's site deletion needs a newer WebView than minSdk guarantees. The reply waits for the wipe: `true` once done (flag spent); an IndexedDB delete error, a still-blocked delete or the timeout answer error `erase failed`, the native share stays and the flag is **kept** for Try again, its 10 minutes counted again from the failure if they had not run out by then (bd med-4kmt.25). A wipe that succeeds after they ran out still spends the flag and clears the share; a leave stash the account's page wrote since it was opened stays, it belongs to the next local records. Reminders and the invite slot are not touched: `enterAccount` already cleared the local ones, and these now belong to the account. No flag, or another host's: a no-op replying `true` that spends the flag. This host's flag out of time (or the clock set back before it): nothing is wiped, error `erase expired` (iPhone's text too), the flag stays, so a second try is not told "done" either. Host and flag are stored in one write, so a full phone keeps both or neither. Entering local mode again or opening any account also clears the flag, so a later unlock never erases. Only `{enrolled: true}` acts (bd med-r1j2.12, same contract as iOS #1347): a bare `{}` — what an older cached `cloud-boot.js` sends on every unlocked boot, failed joins included — is a no-op replying `true` that keeps the flag. While a wipe runs (`LocalWipe.gate`, process-wide, max 10 s for the wipe page; the log's deletion before it has no limit, bd med-4kmt.14.11) every load of the local origin waits for it (`load()`), so a switch to local mode, its import or restore never writes data the wipe then deletes. A second wipe while one runs answers `erase failed` |
   | `leave.stash {vault}` | account → local (bd med-o7zq.36.3, a second `Move` over `no_backup/leave/vault.json`): same contract and errors as `move.stash` (`invalid vault`, `too large`, `write failed`), but **account mode only** |
 
   **The move stash** (`Move.kt`, `MoveTest`): the two origins share no

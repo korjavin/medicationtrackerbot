@@ -9,7 +9,7 @@ import assert from 'node:assert';
 import { mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
-import { batch, crc32c, decide, mask, noteKey, parseLog, repairSize } from './leveldb-log.mjs';
+import { batch, crc32c, decide, markKey, mask, noteKey, parseLog, repairSize, UNDONE } from './leveldb-log.mjs';
 
 const OUT = new URL('../app/src/test/resources/leveldb-log/', import.meta.url).pathname;
 const BLOCK = 32768;
@@ -137,6 +137,30 @@ almost('whole', 'almost-whole', cat(piece(3700 - 7, FULL), broken(piece(396 - 7,
 almost('gap', 'almost-gap', cat(half371, cleans(5), a.subarray(0, 40)), 'the clean-ups do not run to the last byte');
 almost('other', 'almost-other-save', cat(half371, cleans(5), saved(100)), 'a save behind them');
 almost('other', 'almost-other-key', cat(half371, entry(batch([noteKey(9, 1)], [Buffer.from([0, 1, 1, 1, 5])]))), 'an entry that also deletes a key of the person\'s');
+{ // L2r (bd med-4kmt.28): the engine's "this save is undone", alone in its entry. The same with anything else is none.
+  const mark = markKey(1887); const undone = entry(batch([mark, UNDONE])); const gone = entry(batch([mark]));
+  const key = Buffer.from([0, 1, 1, 1, 5]); const undo = [[key, Buffer.from('before')], [noteKey(9, 1)], [noteKey(9, 2)]];
+  put('refused-undone', cat(half371, undone, gone), 'repaired', 3729, 'the mark that a save is undone, then its delete', { cleanUps: 2 });
+  put('refused-undone-last', cat(half371, undone), 'repaired', 3729, 'the mark is the last entry, its delete never came', { cleanUps: 1 });
+  {
+    const before = cat(entry(batch(...undo)), piece(500, FULL)); const x = cat(before, refused(3729 - before.length, 371, 4096 - before.length), undone);
+    put('refused-undone-undo-before', x, 'repaired', 3729, 'the undo itself went through whole before the half entry', { cleanUps: 1 });
+  }
+  const mixed = entry(batch(...undo, [mark, UNDONE]));
+  for (const [name, x, note] of [
+    ['empty', entry(batch([mark, Buffer.alloc(0)])), 'the mark with an empty value, as a commit writes it'],
+    ['zero', entry(batch([mark, Buffer.from([0x10, 0])])), 'the mark with the value 10 00'],
+    ['longer', entry(batch([mark, Buffer.from([0x10, 1, 0])])), 'the mark with one more byte in the value'],
+    ['second', entry(batch([mark, UNDONE], [noteKey(9, 1)])), 'a second operation in the mark\'s entry'],
+    ['note', entry(batch([noteKey(9, 1), UNDONE])), 'the mark\'s value under a note\'s key'],
+    ['key', entry(batch([cat(mark, Buffer.from([0])), UNDONE])), 'one more byte behind the mark\'s number'],
+    ['undo', mixed, 'the mark in one entry with the undo writes: not this rule, set aside'],
+  ]) almost('other', `almost-other-mark-${name}`, cat(half371, x, gone), note);
+  const half = refused(3729, 2000, 4096); // claims more than the file has, as the real one does
+  put('behind-undone', cat(half, undone, gone), 'unfinished', 3729, 'the mark and its delete behind an unfinished end: cut as any');
+  leave('behind-undone-commit', cat(half, entry(batch([mark, Buffer.alloc(0)])), gone), 'behind', 'a commit\'s mark there');
+  leave('behind-undone-undo', cat(half, mixed, gone), 'behind', 'the mark in one entry with the undo writes there');
+}
 leave('behind-save', cat(refused(3729, 2000, 4096), saved(300), cleans(5)), 'behind', 'the half entry claims more than the file has, so the engine would open it, without the save behind');
 put('behind-clean-ups', cat(refused(3729, 2000, 4096), cleans(5), cleans(3)), 'unfinished', 3729, 'the same with only clean-ups behind: cut as any unfinished end');
 { // The writer counts the refused bytes as written, so its blocks end earlier than the file's: an entry behind can be split anywhere.
@@ -148,6 +172,10 @@ put('behind-clean-ups', cat(refused(3729, 2000, 4096), cleans(5), cleans(3)), 'u
   almost('between', 'almost-between-split-save', cat(half, ...split, chain(15)), 'a save in two pieces between the half entry and the clean-ups');
   almost('between', 'almost-between-one-piece', cat(half, split[0], piece(28672 - 24576 - split[0].length - 7, MIDDLE), chain(15)), 'pieces there that make no whole entry');
   put('behind-split-save', cat(half, ...split, cleans(5)), 'unfinished', 24500, 'the end only unfinished, the save behind it in two pieces: not seen, a named limit');
+  // With the mark there (bd med-4kmt.28) such a piece counts: 1.0 kept these too, taking the mark itself for a save.
+  const undone = entry(batch([markKey(1887), UNDONE]));
+  leave('behind-undone-split-save', cat(half, ...split, undone), 'behind', 'the same save in two pieces, then the mark that another one is undone');
+  leave('behind-undone-last-piece', cat(half, split[1], undone), 'behind', 'only the last piece of a save, its start lost in the half entry, then the mark');
   const type = Buffer.from(half371); type[3729 + 6] = 9;
   almost('header', 'almost-header-type', cat(type, cleans(5)), 'the half entry has a type that LevelDB never writes');
   const long = cat(refused(3729, 371, 4096), ...Array.from({ length: 300 }, () => cleans(5))); long.writeUInt16LE(BLOCK - 3729 - 6, 3729 + 4);
@@ -187,11 +215,11 @@ const tail = (x, blocks, until = x.length) => {
 };
 for (const d of dirs.sort()) for (const n of readdirSync(d).filter((x) => /^\d+\.log$|^MANIFEST/.test(x))) {
   const whole = readFileSync(join(d, n)); const p = parseLog(whole);
-  const { kind } = /MANIFEST/.test(n) ? { kind: p.bad ? 'bad' : p.tail } : decide(whole);
+  const { kind, cleanUps } = /MANIFEST/.test(n) ? { kind: p.bad ? 'bad' : p.tail } : decide(whole);
   let x = tail(whole, 1, p.bad ? p.bad.off : p.good);
   if (p.bad) x = x.subarray(0, Math.min(x.length, 2 * BLOCK));
   const id = idOf(x, p.bad);
-  const what = `${/MANIFEST/.test(n) ? 'manifest' : 'log'}-${kind}`;
+  const what = `${/MANIFEST/.test(n) ? 'manifest' : 'log'}-${kind}${kind === 'unfinished' && cleanUps ? '-clean-ups' : ''}`;
   if (seen.has(id) || x.length > 4 * BLOCK || (count[what] || 0) >= 8) continue;
   // The end of the real file, and with it the answer, must survive the shortening.
   const q = parseLog(x); const now = decide(x);

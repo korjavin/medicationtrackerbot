@@ -587,9 +587,9 @@ const FLOOR_MAX_CLIENT_TS = 1;
 // a fuller row this device already pushed; a local winner is re-stamped and
 // queued as a repair. An import replace never sets it.
 // `newerWins` (bd med-m7ts, snapshot bootstrap only): an unsent edit loses to a
-// snapshot copy with a higher clientTs, as it would to that copy's op. Without
-// it, and under an import this store has not seen, it is laid over the new rows
-// and stays queued.
+// snapshot copy with a higher clientTs, as it would to that copy's op, also when
+// the snapshot carries another device's import. Without it (this device's own
+// import) it is laid over the new rows and stays queued.
 // `epoch` (bootstrap only): replace nothing and return false when syncEpoch
 // moved on since the caller captured it (bd med-7jgk), or, with importGen in it,
 // when an import replaced the store since that was read (inGen).
@@ -625,12 +625,12 @@ export async function replaceAllRecords(input, { reduceAcked = false, newerWins 
   // (med-5vy0, web/domain/reminders.js FLOOR_BODIES): it loses to any newer
   // snapshot row (an explicit pref), and still beats the Detailed floor at 0.
   // A real pending edit (a wall-clock clientTs, never <= FLOOR_MAX_CLIENT_TS)
-  // follows the kind of replace (bd med-m7ts). Under another device's compaction
-  // (`newerWins`) the higher clientTs wins, as in applyIncoming: laid over a
-  // newer copy it stayed on this device alone, because its op, sent later, loses
-  // everywhere else. Under an import it is laid over the new rows and stays
-  // queued whatever its stamp: a file's stamps say nothing about what was typed
-  // here since.
+  // meets another device's snapshot (`newerWins`, bd med-m7ts): the higher
+  // clientTs wins, as in applyIncoming. Laid over a newer copy it stayed on this
+  // device alone, because its op, sent later, loses everywhere else. The same
+  // under another device's import: its rows are stamped with the moment it
+  // began, so an edit below them was typed before it and would have been
+  // replaced with the rest, had it been sent in time.
   const replaced = await withRecordsLock(async () => {
     let records = input;
     let drop = new Set(); // leaves the queue in the replace's own tx, or not at all
@@ -655,7 +655,7 @@ export async function replaceAllRecords(input, { reduceAcked = false, newerWins 
     const losingPending = queued.filter((p) => drop.has(p.recordId)).map((p) => p.recordId);
     const repairs = [];
     const pendingIds = new Set(pending.map((p) => p.recordId));
-    const here = reduceAcked || newerWins ? await readAllRecords() : [];
+    const here = reduceAcked ? await readAllRecords() : [];
     // A snapshot whose import bump this store does not hold carries a peer's
     // full-vault import it never saw (its bump op is compacted away): replace.
     const bumpOf = (rows) => rows.find((r) => r.recordId === IMPORT_BUMP_RECORD_ID);
@@ -724,7 +724,7 @@ export async function replaceAllRecords(input, { reduceAcked = false, newerWins 
       }
       // A user's edit below the snapshot copy (`newerWins`, bd med-m7ts). A
       // journal stays queued: its op carries the fields it added to the others.
-      if (snap && newerWins && !unseenImport && snap.clientTs > r.clientTs) {
+      if (snap && newerWins && snap.clientTs > r.clientTs) {
         return merge ? { lose: false, row: merge(snap, r) } : { lose: true, row: null };
       }
       return { lose: false, row: merge ? merge(r, snap) : r };
@@ -1405,7 +1405,6 @@ async function bootstrap(ctx, { reduceAcked = true, epoch, seen, overtaken = fal
     return null;
   };
   await getKData(ctx); // no keys: fail before the fetch
-  const heldBump = await getRecord(IMPORT_BUMP_RECORD_ID); // before another tab can store the one in this snapshot
   let snapRes;
   try {
     snapRes = await timedFetch('/api/sync/snapshot');
@@ -1438,22 +1437,12 @@ async function bootstrap(ctx, { reduceAcked = true, epoch, seen, overtaken = fal
     localLastSeq: seq, lastSnapshotSeq: seq, importBumpSeq: null, integrityErrors: 0, [SYNC_GEN_KEY]: crypto.randomUUID(),
   });
   let records = null;
-  let importUnseen = false;
   let cursor = cursorAt(0); // 204
   if (snapRes.status === 200) {
     const body = await snapRes.json();
     cursor = cursorAt(body.snapshot_seq);
-    // An import whose bump op this store already holds, but not its rows
-    // (pullTail's importLanded): one from an older build has no `id` to tell by.
-    // Read after the fetch, as another tab may have pulled the bump meanwhile. In
-    // a marked store the snapshot at lastSnapshotSeq is the one it could not read.
-    const now = await readMeta();
-    importUnseen = now.importBumpSeq !== null && body.snapshot_seq >= now.importBumpSeq
-      && (body.snapshot_seq > now.lastSnapshotSeq || now.integrityErrors > 0);
     records = await readSnapshot(ctx, body).catch(() => null);
     if (records) {
-      const bump = records.find((r) => r.recordId === IMPORT_BUMP_RECORD_ID);
-      if (bump && bump.clientTs !== heldBump?.clientTs) importUnseen = true;
       if (own) {
         // This import is in it: it did land and only the answer was lost, so
         // there is nothing to tell. In doubt, tell.
@@ -1472,7 +1461,7 @@ async function bootstrap(ctx, { reduceAcked = true, epoch, seen, overtaken = fal
       // spins in a tight fetch loop that never resolves.
       cursor = {
         localLastSeq: Math.max(meta.localLastSeq ?? 0, body.snapshot_seq), lastSnapshotSeq: body.snapshot_seq,
-        importBumpSeq: importUnseen ? now.importBumpSeq : null, integrityErrors: meta.integrityErrors || 1,
+        importBumpSeq: null, integrityErrors: meta.integrityErrors || 1,
       };
       // What the mark does not say: the bulk is here, from before (readHorizonBasis).
       if (pulled && !meta.integrityErrors) cursor.wasWhole = true;
@@ -1480,7 +1469,7 @@ async function bootstrap(ctx, { reduceAcked = true, epoch, seen, overtaken = fal
     }
   }
   try {
-    const landed = records ? await replaceAllRecords(records, { reduceAcked: reduceAcked && !own, newerWins: !importUnseen, epoch, meta: cursor }) : await writeMetaIfEpoch(epoch, cursor);
+    const landed = records ? await replaceAllRecords(records, { reduceAcked: reduceAcked && !own, newerWins: true, epoch, meta: cursor }) : await writeMetaIfEpoch(epoch, cursor);
     if (!landed) return null;
     if (refused && records && cursor.importOvertaken === undefined && !giveUp) importProofs += 1;
   } catch (err) {
@@ -1709,14 +1698,13 @@ async function pullTailPages(ctx) {
           record = null;
           if (recordType === 'inboxkey' && !(await writeMetaIfEpoch(epoch, { inboxKeyUnreadSeq: op.seq }))) return false;
         }
-        // Noted before its row is stored: a bump in the store that is not noted
-        // says that the import's rows are here too (bootstrap, bd med-m7ts).
-        if (recordType === 'importbump' && !(await writeMetaIfEpoch(epoch, { importBumpSeq: op.seq }))) return false;
         const won = record && await applyIncoming(recordType, record, epoch);
         if (won === EPOCH_MOVED) return false;
         if (won) applied.add(won);
         // A pre-wipe pull stops here (bd med-7jgk).
-        if (!(await writeMetaIfEpoch(epoch, { localLastSeq: op.seq }))) return false;
+        if (!(await writeMetaIfEpoch(epoch, recordType === 'importbump'
+          ? { localLastSeq: op.seq, importBumpSeq: op.seq }
+          : { localLastSeq: op.seq }))) return false;
       }
       // tailCaughtUpAt: only here, on the last page of a successful pull — the
       // one moment the mirror provably holds the whole account. hasCaughtUp()

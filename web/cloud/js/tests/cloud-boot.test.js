@@ -3510,6 +3510,18 @@ describe('cloud-boot local → cloud move pickup (med-nt9p.32.18)', () => {
     expect(window.safeConfirm.mock.calls[0][2]).toMatchObject({ title: "Erase didn't finish", confirmLabel: 'Try again' });
   });
 
+  // bd med-4kmt.25/.26: out of time the shell erases nothing and says so, at every Try again.
+  it('join and erase: an erase that expired is reported at each try, never closed as done', async () => {
+    env.window.sessionStorage.setItem('wg-join-enrolled', '1');
+    let tries = 0;
+    const erase = async () => { if (++tries < 3) throw new Error('erase expired'); return true; };
+    const { window, call } = await boot({ ops: ['shell.ops', 'local.erase'], stash: null, erase });
+    await vi.waitFor(() => expect(call.mock.calls.filter(([op]) => op === 'local.erase')).toHaveLength(3));
+    await settle();
+    expect(window.safeConfirm).toHaveBeenCalledTimes(2);
+    for (const [, , opts] of window.safeConfirm.mock.calls) expect(opts).toMatchObject({ title: "Erase didn't finish", confirmLabel: 'Try again' });
+  });
+
   // A wipe that never answers (hung WebKit) is reported too, never silent.
   it('join and erase: no answer within the time box is reported as not finished', async () => {
     // The 60 s time box (JOIN_ERASE_MS) runs out at once here.

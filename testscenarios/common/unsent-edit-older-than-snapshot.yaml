@@ -8,11 +8,14 @@ steps:
   - Later, on device B, change the dose again and set two times a day; go on using device B until it has sent more than 500 changes
   - Bring device A online and let both devices sync
   - Repeat, but archive and delete the medicine on device B instead
+  - Repeat with a restore. Take device A offline, change the medicine's dose and mark one of its doses taken; then on device B restore a backup with Replace that has another dose for the medicine and that dose still open; bring device A online
 invariants:
   - Both devices show device B's dose and both times
   - The reminders on device A come at the new times with the new dose, none at the old time
   - The deleted medicine is gone on both devices
   - A change on device A that is later than device B's reaches device B
+  - After the restore both devices show the backup's dose; the dose marked taken on device A is taken on both, is off the stock count, and no reminder comes for it
+  - A change made on device A after the restore, and a medicine added there that the backup lacks, are on both devices
 covered_by:
   web: web/cloud/js/tests/snapshot-unsent-edit.test.js
   android: manual  # sync logic shared by every shell: the web test above; the ringing itself is by hand

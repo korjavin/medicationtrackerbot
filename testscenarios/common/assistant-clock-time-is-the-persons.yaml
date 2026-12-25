@@ -1,5 +1,5 @@
 id: assistant-clock-time-is-the-persons
-title: A clock time told to an assistant is stored as that time in the person's own zone
+title: A clock time told to an assistant is stored, and told back, as that time in the person's own zone
 platforms: [web, android, ios]
 preconditions:
   - An account in a zone that is not UTC, e.g. Europe/Berlin
@@ -12,6 +12,9 @@ steps:
   - Shortly after midnight send "blood pressure 120 over 80 yesterday at 23:30"
   - Shortly after midnight say in a voice call "I took it at 11 pm"
   - Ask an assistant to add a medicine at 08:00 and 21:00 with a first and a last day; look at it under My meds without saving the edit form
+  - Ask an assistant "when did I last take it?" and then "how long ago was that?", for a dose of this morning, one shortly after midnight and one of last summer
+  - On the morning after the spring and after the autumn clock change ask "when did I last take it?" about a dose of the evening before, and some minutes later in the same conversation "and how long ago is that now?"
+  - In a voice call ask "how long ago did I last measure my blood pressure?", and the same about the last weight, meal, night and workout
 invariants:
   - The app shows the dose at 12:00, the reading at 08:00 and the meal at 13:00, whatever zone the phone or browser that handled the message is in
   - "\"An hour ago\" is one hour before the message"
@@ -19,8 +22,11 @@ invariants:
   - "The dose told after midnight is on the evening just past; no dose or reading is ever stored for a time still ahead"
   - The medicine shows the first and last day as said; both days have both doses, the day before and the day after have none
   - A record stored before keeps its time
+  - Asked for the last dose, the assistant names the clock time and day the app shows, not the UTC ones, also across a clock change; the time passed is right, also when the assistant adds it unasked
+  - "After a clock change the time passed counts the real hours: 18:00 to 08:00 is 15 hours in autumn and 13 in spring; asked again later, it has grown by the minutes in between"
+  - In a voice call too, the assistant knows today's date and says how long ago a reading, weight, meal, night or workout was; it never moves a time to today's clock (20:05 stays 20:05 on the morning after a clock change)
 covered_by:
-  web: web/cloud/js/tests/mcp-responder.test.js  # what the app does with the time; which form a model sends is not covered
+  web: web/cloud/js/tests/mcp-responder.test.js  # what the app does with the time; which form a model sends, and what it says about an answer, is not covered
   android: manual  # partial: android/qa/scenarios/voice-dose.mjs (emulator) covers a dose "at 12:00" and one still ahead, as the tool calls of a voice call; what the app does with the other times is shared web code: web/cloud/js/tests/mcp-responder.test.js; by hand: a real voice call and the Telegram steps
   ios: web/cloud/js/tests/mcp-responder.test.js  # shared web code, no native part
-source: [med-ls9g]
+source: [med-ls9g, med-detv, med-55kw, med-5dp6]
