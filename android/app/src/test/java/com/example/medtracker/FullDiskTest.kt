@@ -43,18 +43,19 @@ class FullDiskTest {
     @Test
     fun nothingToOverwriteIsReported() {
         c.deleteSharedPreferences("qa")
-        assertTrue(file.mkdirs() && File(file, "x").createNewFile())
+        // Both, or Android moves the one aside and writes.
+        for (f in listOf(file, backup)) assertTrue(f.mkdirs() && File(f, "x").createNewFile())
         assertFalse(FullDisk.save(c, "qa", prefs().edit().putInt("n", 1)))
-        file.deleteRecursively()
+        for (f in listOf(file, backup)) f.deleteRecursively()
     }
 
     /** A disk that takes no more than the old file had: the reminders furthest away go first, only there. */
     @Test
     fun aListTooLongForTheOldFileLosesItsLastReminders() {
-        val f = File(c.cacheDir, "list.xml").apply { writeText("o".repeat(700)) }
+        val f = File(c.cacheDir, "list.xml").apply { writeText("o".repeat(600)) }
         val full = { to: File, bytes: ByteArray ->
-            to.writeBytes(bytes.take(700).toByteArray()) // it stops halfway
-            if (bytes.size > 700) throw IOException("No space left")
+            to.writeBytes(bytes.take(600).toByteArray()) // it stops halfway
+            if (bytes.size > 600) throw IOException("No space left")
         }
         val rows = listOf(500, 100, 400, 300, 200).map { JSONObject().put("fireAtUnix", it).put("body", "b".repeat(80)) }
         assertTrue(FullDisk.overwrite(f, mutableMapOf("host" to "a.test", "rows" to JSONArray(rows).toString()), Notifications::dropLast, full))
@@ -62,8 +63,8 @@ class FullDiskTest {
         assertTrue(left.endsWith("</map>\n") && "a.test" in left)
         assertEquals(listOf("100", "200", "300"), Regex("fireAtUnix&quot;:(\\d+)").findAll(left).map { it.groupValues[1] }.toList())
 
-        f.writeText("o".repeat(700))
+        f.writeText("o".repeat(600))
         assertFalse("nothing to leave out", FullDisk.overwrite(f, mutableMapOf("host" to "h".repeat(800)), { false }, full))
-        assertEquals("the old file is whole again", "o".repeat(700), f.readText())
+        assertEquals("the old file is whole again", "o".repeat(600), f.readText())
     }
 }

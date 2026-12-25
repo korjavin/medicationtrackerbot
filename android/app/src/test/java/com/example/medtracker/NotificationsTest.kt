@@ -762,6 +762,7 @@ class NotificationsTest {
         fun rows() = JSONArray(prefs().getString("rows", "[]"))
         val now = System.currentTimeMillis() / 1000
         Notifications.clear(c)
+        pkg.lastUpdateTime += 1000 // not 0, which is no mark: later updates go by what is in the shade
         Notifications.restore(c)
         nm.cancelAll()
         val other = med(now + 3, tag = "s:200")
