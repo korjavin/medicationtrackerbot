@@ -97,7 +97,8 @@ export default async function cannotOpen(ctx) {
     db.close();
   });
   await sleep(4000);
-  await phone.openTo('app', 'with the filler');
+  const filled = await land();
+  expect(filled.title === 'app', `with the filler: ${filled.title}`);
   await sleep(4000);
   await phone.stop(); await sleep(1000);
   await as(`tar cf files/qa-tables.tar ${KEEP}`);
