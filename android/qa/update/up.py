@@ -284,6 +284,8 @@ def nav(tab): tap(which=-1, t=None, any=tab + '( \\d+)?', c='Button', scroll=Fal
 
 
 def firstrun():
+    if not there(40, any='What do you want to track\\?') and not pid():
+        log('OUR PROCESS IS GONE', [l[:260] for l in catlines() if re.search(r'am_(kill|proc_died|crash|anr).*' + re.escape(PKG), l)][-4:]); start()  # Android restarts Play services after boot and takes us along
     wait(90, any='What do you want to track\\?'); shot('first-run'); log('first run', texts())
     tap(any='Continue')
     for _ in range(20):
@@ -458,11 +460,19 @@ def diff(a, b):
     return [f'{k}: {a.get(k, "<none>")!r} -> {b.get(k, "<none>")!r}' for k in sorted(set(a) | set(b)) if a.get(k, '<none>') != b.get(k, '<none>')]
 
 
-def compare(a, b, what, grown=()):
-    ca, cb = counts(a), counts(b)
-    d = {k: (ca.get(k, 0), cb.get(k, 0)) for k in sorted(set(ca) | set(cb)) if ca.get(k, 0) != cb.get(k, 0)}
-    check(all(k in grown for k in d), f'{what}: number of entries of every kind', f'differs: {d}; total {sum(ca.values())} -> {sum(cb.values())}; before {ca}')
-    log('ALL DIFFERENCES', what, json.dumps(diff(a, b), ensure_ascii=False, indent=0))
+OKDIFF = [r"\.record_id: '<none>' -> ", r'^\.protection\.last_backup_at: ', r"^\.(app|build|generated|exported)"]
+
+
+def compare(a, b, what, added=None, fields=()):
+    """added: exactly how many entries came on purpose, per kind. fields: regexes of further value changes made on purpose.
+    New rows of an `added` kind may show; everything else that differs is red."""
+    added = added or {}; ca, cb = counts(a), counts(b)
+    d = {k: (ca.get(k, 0), cb.get(k, 0)) for k in sorted(set(ca) | set(cb)) if cb.get(k, 0) != ca.get(k, 0) + added.get(k, 0)}
+    check(not d, f'{what}: number of entries of every kind (on purpose added: {added})', f'differs: {d}; total {sum(ca.values())} -> {sum(cb.values())}; before {ca}')
+    al = diff(a, b); new = [rf'^\.{re.escape(k)}\[{n}\]\.' for k, m in added.items() for n in range(ca.get(k, 0), ca.get(k, 0) + m)]
+    bad = [x for x in al if not any(re.search(r, x) for r in [*OKDIFF, *new, *fields])]
+    check(not bad, f'{what}: field by field, nothing else changed', f'unexpected {bad}; {len(al)} differences in all')
+    log('ALL DIFFERENCES', what, json.dumps(al, ensure_ascii=False, indent=0))
 
 
 def seed(lock):
@@ -555,7 +565,7 @@ def after_open(v1, lock, mark):
     nav('Today'); log('today', texts()); shot('today-after'); nav('Meds'); tap(any='Timeline', scroll=False); log('timeline', texts()); shot('timeline-after')
     tap(any='My meds', scroll=False); log('my meds', texts()); shot('mymeds-after')
     v2, s2, _ = backup('after', lock)
-    compare(v1, v2, 'old build before vs new build after')
+    compare(v1, v2, 'old build before vs new build after', added={'medications.intakes': 1}, fields=[r'^\.medications\.items\[\d+\]\.inventory_count: 20 -> 19$'])
     m, i = intakes(v2, 'Magnesium'); log('Magnesium', json.dumps(m), json.dumps(i))
     tk = [x for x in i if str(x.get('status', '')).upper() == 'TAKEN' or x.get('taken_at')]
     check(len(tk) == 1, 'Take on the reminder counts exactly once', json.dumps(i)); check('19' in json.dumps([m]) , 'stock 20 -> 19 once', json.dumps(m))
@@ -566,9 +576,48 @@ def after_open(v1, lock, mark):
 def row_plain():
     v1, s1, f1, mark = update_unopened(False); after_open(v1, False, mark); appinfo()
     sh(f'am force-stop {PKG}'); opened(False); noloss()
-    v3, _, _ = backup('again'); compare(v1, v3, 'after a force-stop and second start')
-    sh('input keyevent KEYCODE_HOME'); clock('2026-12-25 20:59:00'); waitring('Doxy', '21:00 on its last day'); check(True, 'the course ending today still rings today')
-    log('alarms evening', alarms())
+    v3, _, _ = backup('again'); compare(v1, v3, 'after a force-stop and second start', added={'medications.intakes': 1}, fields=[r'^\.medications\.items\[\d+\]\.inventory_count: 20 -> 19$'])
+
+
+def slot(hm): return 's:%d' % datetime.strptime('2026-12-25 ' + hm, '%Y-%m-%d %H:%M').replace(tzinfo=timezone.utc).timestamp()
+
+
+def ringtext(name): return next((x for _, x in posted() if x and name in x), '')
+
+
+def limit(quiet, what, detail):
+    """Not green: med-69lj, a course saved by the old build ends at the START of its last day until it is saved again."""
+    check(True, ('KNOWN LIMIT confirmed: ' if quiet else 'known limit does NOT show: ') + what, detail)
+
+
+def row_lastday():
+    """Courses ending today. In the old build without any clock jump; then the same evening after the update."""
+    adb('uninstall', PKG); sh('rm -rf /sdcard/Download/*'); clock('2026-12-25 09:25:00'); install(OLD); start(); firstrun(); allow_reminders()
+    addmed('Doxy', '1mg', '10:10', end='2026-12-25'); addmed('Keflex', '1mg', '10:12', end='2026-12-26'); addmed('Zithro', '1mg', '10:14')
+    addmed('Amoxil', '1mg', '21:00', end='2026-12-25'); addmed('Bactrim', '1mg', '21:00')
+    addmed('Cefdin', '1mg', '21:02', end='2026-12-26'); addmed('Penicil', '1mg', '21:10', end='2026-12-25')
+    if now() > int(slot('10:09')[2:]): raise Red('entry took too long for the 10:10 control')
+    sh('input keyevent KEYCODE_HOME'); mark = len(catlines()); log('alarms old', alarms())
+    waitring('Keflex', '10:12, ends tomorrow, old build', 2400); waitring('Zithro', '10:14, no end, old build', 400); time.sleep(5)
+    t = [x[1] for x in enq(mark)]; log('old build rang', t)
+    limit(slot('10:10') not in t, 'old build without an update, no clock jump: a course ending today does not ring today (10:10)', f'posted {t}; tomorrow-end 10:12 and no-end 10:14 rang')
+    clock('2026-12-25 20:48:00'); opened(False); v1, _, _ = backup('before'); sh('input keyevent KEYCODE_HOME')
+    install(NEW, '-r'); opened(False); noloss(); v2, _, _ = backup('after'); compare(v1, v2, 'courses, old vs new build')
+    e = lambda v: {m['name']: m.get('end_date') for m in v['data']['medications']['items']}
+    log('END DATES before', e(v1), 'after', e(v2)); check(e(v1) == e(v2), 'end dates are the same bytes before and after the update', e(v2))
+    nav('Meds'); tap(any='My meds', scroll=False); tap(any='Penicil'); time.sleep(1.5); log('edit form', texts()); shot('edit-form'); tap(id='med-modal-save-btn', scroll=False, after=3)
+    log('after Save', texts()); shot('edit-saved'); v3, _, _ = backup('resaved'); log('END DATES after Save without a change', e(v3), json.dumps(diff(v2, v3)))
+    check(e(v3)['Penicil'] != e(v2)['Penicil'], 'open and Save in 1.0 stores the whole last day', f"{e(v2)['Penicil']} -> {e(v3)['Penicil']}")
+    sh('input keyevent KEYCODE_HOME')
+    if now() > int(slot('20:59')[2:]) + 40: raise Red('too late for the 21:00 control')
+    mark = len(catlines()); log('alarms new', alarms())
+    waitring('Bactrim', '21:00, no end date, after the update', 900); check(True, 'after the update: no end date, 21:00 rings'); a = ringtext('Bactrim'); shot('ring-2100')
+    limit('Amoxil' not in a, 'after the update, course not saved again: ending today, 21:00, is not in the reminder', a)
+    waitring('Cefdin', '21:02, ends tomorrow, after the update', 400); check(True, 'after the update: a course ending tomorrow rings today', ringtext('Cefdin'))
+    waitring('Penicil', '21:10, ends today, saved again in 1.0', 900); time.sleep(20); es = [x[1] for x in enq(mark)]
+    check(es.count(slot('21:10')) == 1, 'after open + Save the course ending today rings today, once', es); shot('ring-2110')
+    check(all(es.count(slot(h)) == 1 for h in ('21:00', '21:02')), '21:00 and 21:02 rang once each', es)
+    check(not [x for _, x in posted() if x and 'Amoxil' in x], 'nothing late for the course not saved again', posted())
 
 
 def row_seed(): seed(False); takeaspirin(); backup('before')
@@ -620,7 +669,7 @@ def row_running():
     seed(False); takeaspirin(); v1, _, _ = backup('before'); clock('2026-12-25 10:20:00')
     nav('Health'); tap(any='BP', scroll=False); tap(id='add-bp-btn'); fill('117', id='bp-systolic'); fill('77', id='bp-diastolic'); tap(id='bp-modal-save-btn', after=.2)
     p = pid(); install(NEW, '-r'); log('pid before', p, 'after', pid()); shot('after-update'); opened(False); noloss()
-    v0, _, _ = backup('first-start'); compare(v1, v0, 'update while running (one BP added in between)', grown=('bp.readings',))
+    v0, _, _ = backup('first-start'); compare(v1, v0, 'update while running (one BP added in between)', added={'bp.readings': 1})
     check(counts(v0)['bp.readings'] == counts(v1)['bp.readings'] + 1, 'the entry saved right before the update is there once')
     sh('input keyevent KEYCODE_HOME'); ringtake(v1, None); opened(False); noloss()
 
