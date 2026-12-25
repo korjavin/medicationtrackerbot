@@ -702,7 +702,7 @@ jobs:
           QA_MOVE_PROBE: ${{ matrix.part == 'move' && '1' || '0' }}
           QA_PULL_DELETE_PROBE: ${{ matrix.part == 'pull-delete' && '1' || '0' }}
           QA_HELD_PROBE: ${{ matrix.part == 'held' && '1' || '0' }}
-          ZONE_CASE: ${{ matrix.part == 'zone-screen' && 'screen' || matrix.part == 'zone-changed' && 'changed' || matrix.part == 'zone-clock' && 'clock' || '' }} # THROWAWAY med-lqu0
+          ZONE_CASE: ${{ matrix.part == 'zone-screen' && 'screen' || matrix.part == 'zone-changed' && 'changed' || (matrix.part == 'zone-clock' || matrix.part == 'zone-moved') && 'clock' || '' }} # THROWAWAY med-lqu0
           QA_REMINDER_PROBE: ${{ (matrix.part == 'reminders' || matrix.part == 'reminders-denied') && '1' || '0' }}
         run: QA=1 ios/bundle-web.sh "${{ github.run_number }}"
 
