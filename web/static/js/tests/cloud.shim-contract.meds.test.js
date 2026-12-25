@@ -5140,6 +5140,121 @@ describe('a course\'s first and last day are planned in full', () => {
         });
     });
 
+    // bd med-8tj5: such a row looked like any other, and never rang.
+    describe('a stored schedule the app cannot plan', () => {
+        const json = (type, times, days) => JSON.stringify({ type, times, days });
+        const DAY = 86400000;
+        const day = (n) => new Date(Date.now() + n * DAY).toISOString();
+        let env;
+        const open = async (rows, intake = []) => {
+            env = loadCloudShimFrontendEnv({
+                now: () => Date.now(), timeZone: 'UTC',
+                seedRecords: {
+                    medication: rows.map((row, i) => ({
+                        recordId: i + 1, clientTs: 1, deleted: false, name: `Med ${i + 1}`, dosage: '10 mg', archived: false, inventory_count: 30, created_at: day(-90), ...row,
+                    })),
+                    intake,
+                },
+            });
+            installApiCache(env.window);
+            env.window.safeAlert = vi.fn();
+            await env.window.loadMeds();
+        };
+        afterEach(() => { env.cleanup(); env = null; });
+        const row = (id) => env.document.querySelector(`#med-list .wg-meds-row[data-med-id="${id}"]`);
+        const shown = (id) => [
+            row(id).closest('[data-group]').dataset.group,
+            row(id).querySelector('.wg-meds-row__schedule').textContent,
+            Array.from(row(id).querySelectorAll('.wg-chip--warn, .wg-chip--danger')).map((c) => c.textContent),
+        ];
+
+        it('its row says what rings: nothing, or something else than was meant', async () => {
+            const NOTHING = ['scheduled', 'Set when you take it · 30 left', ['No reminders']];
+            const check = (text) => ['scheduled', `${text} · 30 left`, ['Check schedule']];
+            const cases = [
+                ...['', '08:00, 20:00', '9:00', '09:00:00', 'null', '5', json('daily'), json('daily', []), json('daily', ['9:00', '9pm']), json('daily', '09:00'),
+                    json('weekly', ['09:00']), json('weekly', ['09:00'], ['Mon', '4', 7])].map((s) => [s, NOTHING]),
+                ...['25:00', json('daily', ['25:00']), json('daily', ['09:75'])].map((s) => [s, check('Set when you take it')]),
+                [json('daily', ['09:00', '9pm']), check('09:00')],
+                [json('daily', ['09:00'], [1, 4]), check('Every day 09:00')],
+                [json('monthly', ['09:00']), check('Every day 09:00')],
+                [json(undefined, ['09:00']), check('Every day 09:00')],
+                [json('weekly', ['09:00', '25:00'], [1, 'Thu']), check('Mondays 09:00')],
+                // Nothing wrong with these.
+                ['09:00', ['scheduled', '09:00 · 30 left · lasts 30 days', []]],
+                [json('daily', ['09:00'], [0, 1, 2, 3, 4, 5, 6]), ['scheduled', '09:00 · 30 left · lasts 30 days', []]],
+                [json('weekly', ['09:00'], [1, 4]), ['scheduled', 'Mon, Thu 09:00 · 30 left · lasts 105 days', []]],
+                [json('as_needed', ['09:00']), ['as-needed', '30 left', []]],
+            ];
+            await open(cases.map(([schedule]) => ({ schedule, ...(schedule.includes('as_needed') ? { created_at: day(-1) } : {}) })));
+            expect(cases.map(([schedule], i) => [schedule, shown(i + 1)])).toEqual(cases);
+        });
+
+        it('low or out of stock: before that chip, and Update stays; an ended course and an untracked one', async () => {
+            await open([
+                { schedule: '9:00', inventory_count: 0 },
+                { schedule: json('daily', ['09:00', '9pm']), inventory_count: 2 },
+                { schedule: '9:00', end_date: day(-3) },
+                { schedule: '9:00', inventory_count: null, start_date: day(20) },
+                { schedule: '09:00', start_date: day(20) },
+                { schedule: '9:00', archived: true },
+            ], [{ recordId: 'intake-manual-1', clientTs: 1, deleted: false, medication_id: 3, source: 'manual', status: 'TAKEN', scheduled_at: day(-4), taken_at: day(-4) }]);
+            expect(shown(1)).toEqual(['refill', 'Set when you take it', ['No reminders', 'Out']]);
+            expect(shown(2)).toEqual(['refill', '09:00 · 2 left', ['Check schedule', 'Low']]);
+            [1, 2].forEach((id) => expect(row(id).querySelector('.wg-meds-stock__update')).not.toBeNull());
+            expect(shown(3)[2]).toEqual([]);
+            expect(shown(4)).toEqual(['scheduled', 'Set when you take it · stock not tracked', ['No reminders']]);
+            expect(shown(5)[2]).toEqual([]);
+            expect(row(6).querySelector('.wg-chip--warn')).toBeNull();
+        });
+
+        const field = (id) => env.document.getElementById(id);
+        const times = () => Array.from(env.document.querySelectorAll('.med-time-input')).map((i) => i.value);
+        const save = async () => { await env.window.saveMedication(); await new Promise((r) => { setTimeout(r, 20); }); };
+        const stored = async () => (await env.records.list('medication'))[0].schedule;
+
+        it.each([
+            ['an unknown type', json('monthly', ['09:00'])],
+            ['no type', json(undefined, ['09:00'])],
+            ['seconds', json('daily', ['09:00:00'])],
+            ['seconds, bare', '09:00:00'],
+            ['daily with only some days', json('daily', ['09:00'], [1, 4])],
+        ])('%s: the editor opens it as Daily at 09:00, and Save repairs it', async (_name, schedule) => {
+            await open([{ schedule }]);
+            row(1).click();
+            expect(env.document.querySelector('[data-schedule-type="daily"]').getAttribute('aria-pressed')).toBe('true');
+            expect(times()).toEqual(['09:00']);
+            await save();
+            expect(await stored()).toBe('{"type":"daily","times":["09:00"]}');
+            expect(shown(1)).toEqual(['scheduled', '09:00 · 30 left · lasts 30 days', []]);
+        });
+
+        it.each(['', '08:00, 20:00', '9:00', 'null', '5', json('daily', '09:00'), json('daily', [900])])('unreadable times: the editor opens it with no time, asks for one, and Save repairs it: %j', async (schedule) => {
+            await open([{ schedule }]);
+            row(1).click();
+            expect(times()).toEqual(['']);
+            await save();
+            expect(env.window.safeAlert).toHaveBeenCalledWith('At least one time is required!');
+            expect(await stored()).toBe(schedule);
+            env.document.querySelector('.med-time-input').value = '10:00';
+            await save();
+            expect(await stored()).toBe('{"type":"daily","times":["10:00"]}');
+            expect(shown(1)[2]).toEqual([]);
+        });
+
+        it('unreadable days: the editor opens it as Weekly with none picked, asks for one, and Save repairs it', async () => {
+            await open([{ schedule: json('weekly', ['09:00'], ['Mon', null]) }]);
+            row(1).click();
+            expect([field('schedule-type').value, times()]).toEqual(['weekly', ['09:00']]);
+            await save();
+            expect(env.window.safeAlert).toHaveBeenCalledWith('Select at least one day!');
+            env.document.querySelector('#days-container .wg-pick[data-day="1"]').click();
+            await save();
+            expect(JSON.parse(await stored())).toEqual({ type: 'weekly', times: ['09:00'], days: [1] });
+            expect(shown(1)).toEqual(['scheduled', 'Mondays 09:00 · 30 left · lasts 210 days', []]);
+        });
+    });
+
     describe('the medicine editor', () => {
         const NOW = Date.parse('2099-12-28T17:00:00Z'); // My meds goes by the real clock: a course far ahead has not ended
         const settle = () => new Promise((r) => { setTimeout(r, 20); });

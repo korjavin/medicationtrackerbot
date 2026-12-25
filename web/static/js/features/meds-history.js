@@ -81,16 +81,20 @@ function fillMedEditor(med) {
             sched = { type: 'daily', times: [med.schedule] }; // legacy format
         }
     }
-    setScheduleType(sched.type || 'daily');
+    // Whatever is stored opens, so that Save can repair it (bd med-8tj5): an
+    // unknown type rings every day, so it is Daily; the time field shows an
+    // unreadable time as not set, but would keep "09:00:00", which never rings.
+    sched = sched || {};
+    setScheduleType(['daily', 'weekly', 'as_needed'].includes(sched.type) ? sched.type : 'daily');
 
     const timeContainer = document.getElementById('time-inputs');
     timeContainer.replaceChildren();
-    const times = sched.times && sched.times.length > 0 ? sched.times : [''];
-    times.forEach((t) => addTimeInput(t));
+    const times = Array.isArray(sched.times) && sched.times.length > 0 ? sched.times : [''];
+    times.forEach((t) => addTimeInput(String(t).replace(/^(\d\d:\d\d):.*/, '$1')));
     // "Reminders won't fire" under the times when notifications are off (med-ckm5.4).
     window.NotifyPermission?.renderNote(document.getElementById('med-notify-note'));
 
-    window.MedicationUtils.setPickedDays(document.querySelector('#days-container .wg-picks'), sched.days || []);
+    window.MedicationUtils.setPickedDays(document.querySelector('#days-container .wg-picks'), Array.isArray(sched.days) ? sched.days.filter((d) => d !== null) : []);
 
     setMedTzPolicy(m.tz_shift_policy || 'flexible');
 
@@ -604,13 +608,13 @@ function formatStock(count, med) {
 // Calculate how many doses per day based on schedule
 function calculateDailyUsage(med) {
     try {
-        const sched = JSON.parse(med.schedule);
+        const sched = window.MedicationUtils.parseMedicationSchedule(med.schedule); // a bare "09:00" is daily
 
         if (sched.type === 'as_needed') {
             return 0;
         }
 
-        const timesPerDay = (sched.times || []).length;
+        const timesPerDay = Array.isArray(sched.times) ? sched.times.length : 0;
 
         if (sched.type === 'daily') {
             return timesPerDay;

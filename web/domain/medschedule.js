@@ -253,6 +253,14 @@ export function checkedSchedule(schedule) {
   return times.every((t, i) => t === sent[i]) ? schedule : JSON.stringify({ ...cfg, times });
 }
 
+// What is wrong with a stored schedule: 'no_reminders' when nothing is ever
+// planned from it, 'check_schedule' when it rings but does not say so plainly;
+// null when it is fine, or as needed.
+export function scheduleWarning(schedule) {
+  if (checkedSchedule(schedule) === schedule || parseSchedule(schedule)?.type === 'as_needed') return null;
+  return scheduleYieldsDoses(schedule) ? 'check_schedule' : 'no_reminders';
+}
+
 // Ported from internal/store/medication/repo.go:394 (calculateDailyUsage).
 export function calculateDailyUsage(med) {
   const cfg = parseSchedule(med.schedule);
