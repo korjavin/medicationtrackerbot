@@ -442,6 +442,7 @@ describe('mcp-responder dispatch', () => {
         ['the second 02:30', 'Europe/Berlin', '2026-10-25T01:30:00.000Z', '2026-10-25T02:30:00+01:00'],
         ['a half-hour zone, with milliseconds', 'Asia/Kolkata', '2026-12-25T07:05:06.789Z', '2026-12-25T12:35:06.789+05:30'],
         ['UTC', 'UTC', '2026-12-25T07:05:00.000Z', '2026-12-25T07:05:00.000Z'],
+        ['a time stored with a space and another offset', 'America/New_York', '2026-12-24 12:00+01:00', '2026-12-24T06:00:00-05:00'],
         ['no readable time', 'Europe/Berlin', '2026-13-45T07:05:00Z', '2026-13-45T07:05:00Z'],
       ])('the last dose: %s', async (_label, account, takenAt, want) => {
         const { records, call } = await setup({ account, device: 'UTC', at: '2026-12-25T12:00:00Z' });
@@ -483,6 +484,16 @@ describe('mcp-responder dispatch', () => {
         expect((await records.list('foodlog')).find((row) => row.recordId === meal.recordId).eaten_at).toBe('2026-07-09T21:50:00.000Z');
       });
 
+      it('the brief: a first day stays a day, and the moment a medicine was added is a local time', async () => {
+        const { records, call } = await setup({ account: 'America/New_York', device: 'UTC', at: '2026-07-20T12:00:00Z' });
+        const med = { clientTs: 1, deleted: false, dosage: '1', schedule: '{"type":"as_needed"}', created_at: '2026-07-10T06:05:00.000Z' };
+        await records.put('medication', { ...med, recordId: '1', name: 'Dated', start_date: '2026-07-01T00:00:00.000Z' });
+        await records.put('medication', { ...med, recordId: '2', name: 'Undated' });
+        const text = JSON.stringify((await call('health.brief', {}, 'read_only')).result);
+        expect(text).toMatch(/"name":"Dated"[^}]*"started_at":"2026-07-01T00:00:00.000Z"/);
+        expect(text).toMatch(/"name":"Undated"[^}]*"started_at":"2026-07-10T02:05:00-04:00"/);
+      });
+
       it('a refusal that names a planned dose does so too', async () => {
         const { call } = await setup({ account: 'Europe/Berlin', device: 'UTC', at: '2026-07-10T12:00:00Z' });
         await call('medications.create', { name: 'Ibuprofen', dosage: '1', schedule: '{"type":"daily","times":["20:00"]}', start_date: '2026-07-10' });
@@ -502,7 +513,7 @@ describe('mcp-responder dispatch', () => {
         const spy = Object.assign(async (...args) => { raw = structuredClone(await router(...args)); return raw; }, router);
         const dispatcher = createDispatcher({ router: spy, now });
 
-        const DAYS = ['start_date', 'end_date', 'scheduled_date', 'goal_date', 'health.brief started_at'];
+        const DAYS = ['start_date', 'end_date', 'scheduled_date', 'goal_date'];
         const idOf = async (type) => (await records.list(type))[0].id;
         const group = await idOf('workoutgroup');
         const PARAMS = {
@@ -527,7 +538,7 @@ describe('mcp-responder dispatch', () => {
             for (const k of keys) walk(op, Array.isArray(before) ? key : k, before[k], after[k]);
             return;
           }
-          const isDay = DAYS.includes(key) || DAYS.includes(`${op.id} ${key}`);
+          const isDay = DAYS.includes(key) || (op.id === 'health.brief' && key === 'started_at' && /T00:00:00(\.0+)?Z$/.test(before));
           if (isDay || !/\d{4}-\d\d-\d\d[T ]\d\d:\d\d/.test(before)) {
             if (after !== before) wrong.push(`${op.id} ${key}: ${before} became ${after}`);
           } else if (/T00:00(:00(\.0+)?)?Z$/.test(before)) {

@@ -639,12 +639,14 @@ export function normalizeRelativeDates(op, input, nowMs, timeZone) {
 // A model reads "07:05Z" out as "five past seven". So every moment in an answer
 // leaves as the same moment on the person's clock, with the offset of its own
 // day: "2026-12-25T08:05:00+01:00". In UTC it stays as it is.
-const MOMENT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/;
+const MOMENT = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/;
 const UTC_IN_TEXT = /\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?Z/g;
 // Stored as a moment, but meant as a calendar day: an offset could turn it into
-// the day before. In health.brief `started_at` is a medicine's first day.
+// the day before. In health.brief `started_at` is a medicine's first day (kept
+// as midnight UTC), or the moment it was added if it has none.
 const DAY_FIELDS = new Set(['start_date', 'end_date', 'scheduled_date', 'goal_date']);
-const isDayField = (op, key) => DAY_FIELDS.has(key) || (op.id === 'health.brief' && key === 'started_at');
+const isDayField = (op, key, value) => DAY_FIELDS.has(key)
+  || (op.id === 'health.brief' && key === 'started_at' && /T00:00:00(\.0+)?Z$/.test(value));
 
 function localMoment(iso, timeZone) {
   const ms = Date.parse(iso);
@@ -668,7 +670,7 @@ function forAssistant(op, value, timeZone) {
   if (!isPlainObject(value)) return value;
   return Object.fromEntries(Object.entries(value)
     .filter(([key]) => !ZONE_FIELDS.has(key))
-    .map(([key, v]) => [key, isDayField(op, key) ? v : forAssistant(op, v, timeZone)]));
+    .map(([key, v]) => [key, isDayField(op, key, v) ? v : forAssistant(op, v, timeZone)]));
 }
 
 // createDispatcher builds the mcp_help/mcp_call handlers over an injected
