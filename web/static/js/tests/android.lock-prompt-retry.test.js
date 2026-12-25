@@ -1,12 +1,17 @@
 // @vitest-environment node
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { madeAgain } from '../../../../android/qa/scenarios/lock-prompt.mjs';
+
+const scenario = readFileSync(resolve(__dirname, '../../../../android/qa/scenarios/lock-prompt.mjs'), 'utf8');
 
 describe('Android lock-prompt: which tries are made again (bd med-r85j)', () => {
     it.each([
         'no prompt, only Unlock',
         'the prompt closed by itself',
         'the prompt closed on rotation',
+        'the prompt stayed over the launcher',
         'asked 2 times',
         'asked without the focus',
         'the page is in the window behind the prompt',
@@ -15,6 +20,8 @@ describe('Android lock-prompt: which tries are made again (bd med-r85j)', () => 
         'a rotation asked again',
     ])('keeps "%s" as a failure when Android also killed the app', (error) => {
         expect(madeAgain(error, true)).toBe(false);
+        // The list is a copy: a reworded throw must fail here, not slip past the rule.
+        expect(scenario).toContain(error === 'asked 2 times' ? '`asked ${n} times`' : `'${error}'`);
     });
 
     it.each([

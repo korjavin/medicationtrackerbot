@@ -14,7 +14,7 @@ const HOLD = 4000; // the prompt must still be up after this long
 const expect = (cond, what) => { if (!cond) throw new Error(what); };
 // What the lock did wrong: a try that saw one of these fails, killed or not. A dead app draws nothing, so
 // a kill by itself reads as "neither prompt nor lock screen", never as "no prompt" or a page on screen.
-const PROMPT_ERROR = /^(no prompt|asked |the prompt closed|the page |a cancel was followed|a rotation asked)/;
+const PROMPT_ERROR = /^(no prompt|asked |the prompt |the page |a cancel was followed|a rotation asked)/;
 export const madeAgain = (error, killed) => killed && !PROMPT_ERROR.test(error);
 
 export default async function lockPrompt(ctx) {
