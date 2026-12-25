@@ -14,7 +14,7 @@ import { allowConsoleNoise } from '../../../static/js/tests/helpers/setup.js';
 import {
   CATALOG, clearNonceRing, createDispatcher, createNonceRing, createResponder,
   handleRequest, MAX_FRAME_BYTES, STATUS_NO_PAIRING, STATUS_PAIRING_REPLACED,
-  substitutePath, suggestOperations,
+  normalizeRelativeDates, substitutePath, suggestOperations,
 } from '../mcp-responder.js';
 import { openDb } from '../localdb.js';
 
@@ -489,9 +489,17 @@ describe('mcp-responder dispatch', () => {
         const med = { clientTs: 1, deleted: false, dosage: '1', schedule: '{"type":"as_needed"}', created_at: '2026-07-10T06:05:00.000Z' };
         await records.put('medication', { ...med, recordId: '1', name: 'Dated', start_date: '2026-07-01T00:00:00.000Z' });
         await records.put('medication', { ...med, recordId: '2', name: 'Undated' });
+        // As a course begun while the account was in Berlin keeps it.
+        await records.put('medication', { ...med, recordId: '3', name: 'Moved', start_date: '2026-07-01T00:00+02:00' });
         const text = JSON.stringify((await call('health.brief', {}, 'read_only')).result);
         expect(text).toMatch(/"name":"Dated"[^}]*"started_at":"2026-07-01T00:00:00.000Z"/);
+        expect(text).toMatch(/"name":"Moved"[^}]*"started_at":"2026-07-01T00:00\+02:00"/);
         expect(text).toMatch(/"name":"Undated"[^}]*"started_at":"2026-07-10T02:05:00-04:00"/);
+      });
+
+      it('an unreadable day with an offset is not turned into a raw error', () => {
+        const op = CATALOG.find((o) => o.id === 'food.log.list');
+        expect(normalizeRelativeDates(op, { date: 'at 9:00+01:00' }, 0, 'UTC').input).toEqual({ date: 'at 9:00+01:00' });
       });
 
       it('a refusal that names a planned dose does so too', async () => {

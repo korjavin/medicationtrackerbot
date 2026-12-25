@@ -626,7 +626,7 @@ export function normalizeRelativeDates(op, input, nowMs, timeZone) {
     const iso = isDateOnly(prop) ? undefined : resolveZoneless(value, nowMs, timeZone, course);
     if (iso === undefined) {
       if (value && !isDateOnly(prop) && !isReadable(raw)) unread.push({ text: `${name}="${raw}"`, hint: timeHint(name) });
-      else if (!course && /:.*[+-]\d{2}:?\d{2}$/.test(raw)) out[name] = said[name] = new Date(raw).toISOString();
+      else if (!course && isReadable(raw) && /:.*[+-]\d{2}:?\d{2}$/.test(raw)) out[name] = said[name] = new Date(raw).toISOString();
       continue;
     }
     out[name] = said[name] = iso;
@@ -643,10 +643,10 @@ const MOMENT = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\
 const UTC_IN_TEXT = /\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?Z/g;
 // Stored as a moment, but meant as a calendar day: an offset could turn it into
 // the day before. In health.brief `started_at` is a medicine's first day (kept
-// as midnight UTC), or the moment it was added if it has none.
+// as midnight, UTC or with an offset), or the moment it was added if it has none.
 const DAY_FIELDS = new Set(['start_date', 'end_date', 'scheduled_date', 'goal_date']);
 const isDayField = (op, key, value) => DAY_FIELDS.has(key)
-  || (op.id === 'health.brief' && key === 'started_at' && /T00:00:00(\.0+)?Z$/.test(value));
+  || (op.id === 'health.brief' && key === 'started_at' && /T00:00(:00(\.0+)?)?(Z|[+-]\d{2}:?\d{2})$/.test(value));
 
 function localMoment(iso, timeZone) {
   const ms = Date.parse(iso);
