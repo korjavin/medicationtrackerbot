@@ -196,9 +196,22 @@ const ctx = {
     return /mInputShown=true/.test(await shell('dumpsys input_method'));
   },
   /**
-   * Wait for a selector, dismissing system "<app> isn't responding" dialogs on the way: the
-   * freshly booted software-GPU emulator ANRs its launcher, and UiAutomator then sees only the dialog.
+   * Closes the system's "<app> isn't responding" and "keeps stopping" dialogs of other apps by ending that app; true when
+   * there was one. Read from the phone's window list, not with the tool: a dialog left from the boot, before run.mjs
+   * hides them, lay over the app for a whole run and the tool could not see it (runs 51686777900, 51693348835).
+   * One of our own app stays and fails.
    */
+  async closeForeignDialogs() {
+    for (let i = 0; ; i++) {
+      const of = [...new Set([...(await shell('dumpsys window windows')).matchAll(/Window #\d+ Window\{\S+ \S+ Application (?:Not Responding|Error): ([\w.]+)/g)].map((m) => m[1]))];
+      if (of.includes(pkg)) throw new Error('our own app stopped responding or crashed: its system dialog is open');
+      if (!of.length || i === 3) return i > 0;
+      log('closing the system dialog of', of.join(), 'by ending it');
+      for (const p of of) await shell(`am force-stop ${p}`);
+      await ctx.sleep(1000);
+    }
+  },
+  /** Wait for a selector; a system dialog of another app over it is closed on the way (closeForeignDialogs). */
   async waitFor(selector, timeout = 60_000) {
     const end = Date.now() + timeout;
     for (;;) {
@@ -206,12 +219,8 @@ const ctx = {
         return await device.wait(selector, { timeout: 10_000 });
       } catch (e) {
         const over = Date.now() > end;
-        const covered = await device.wait({ text: /.*isn['’]t responding.*/ } /* API 34 titles it with ’ (U+2019) */, { timeout: 500 }).then(() => true, () => false);
+        const covered = await ctx.closeForeignDialogs();
         if (over && !covered) throw e;
-        if (covered) {
-          log('dismissing an ANR dialog');
-          await device.tap({ text: 'Wait' }).catch(() => {});
-        }
         if (over) return await device.wait(selector, { timeout: 10_000 }); // the dialog had the whole time: one more look
       }
     }
@@ -332,10 +341,11 @@ const ctx = {
 
 let failed = false;
 try {
-  await shell('settings put global hide_error_dialogs 1'); // see waitFor: no ANR dialogs over the app
+  await shell('settings put global hide_error_dialogs 1'); // no new ones over the app; Android then ends the app instead
   await applyInputs();
   // A freshly booted emulator keeps restarting Play services for a while, which can kill the app.
   log('settling'); await ctx.sleep(45_000);
+  await ctx.closeForeignDialogs(); // one from the boot is still there: the setting only stops new ones
   for (const name of names) {
     ctx.scenario = name;
     // A scenario's own invite when the workflow minted one (QA_CLAIM_URL_<NAME>), else the run's.

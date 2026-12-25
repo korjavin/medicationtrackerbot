@@ -250,6 +250,27 @@ export default async function localLostLive(ctx) {
     // Food shows the current day: with something to show today and tomorrow it is never empty, over midnight too.
     for (const ms of [0, 86_400_000]) await p.evaluate((at) => window.apiCall('/api/food/log', 'POST',
       { name: 'QA porridge', weight: 200, calories: 180, carbs: 30, protein: 6, fat: 4, eaten_at: new Date(Date.now() + at).toISOString() }), ms);
+    // Health shows nothing from the future, and the seed's only SpO2 reading is from 09:00 UTC today (run 51695690774, at
+    // 00:47): the same one also for the day before.
+    const vitals = await p.evaluate(async () => {
+      const db = await new Promise((ok, no) => { const q = indexedDB.open('medtracker-cloud'); q.onsuccess = () => ok(q.result); q.onerror = () => no(q.error); });
+      await new Promise((ok, no) => {
+        const tx = db.transaction('records', 'readwrite');
+        const all = tx.objectStore('records').getAll();
+        all.onsuccess = () => {
+          for (const rec of all.result.filter((x) => x.recordType === 'spo2sample')) {
+            const before = new Date(Date.parse(rec.day) - 86_400_000).toISOString().slice(0, 10);
+            tx.objectStore('records').put(JSON.parse(JSON.stringify(rec).replaceAll(rec.day, before)));
+          }
+        };
+        tx.oncomplete = ok; tx.onerror = () => no(tx.error);
+      });
+      db.close();
+      await window.DataStore.invalidateTags(['health']);
+      const o = await window.apiCall('/api/health/overview', 'GET');
+      return ['spo2_history_7d', 'heart_rate_history_7d', 'sleep_stats_7d'].map((k) => o[k]?.length || 0);
+    });
+    expect(vitals.every(Boolean), `Health has nothing to show: ${vitals}`);
     // Past LevelDB's 4 MB buffer, so that the records move from its log into table files.
     await p.evaluate(async () => {
       const db = await new Promise((ok, no) => { const q = indexedDB.open('qa-filler', 1); q.onupgradeneeded = () => q.result.createObjectStore('s'); q.onsuccess = () => ok(q.result); q.onerror = () => no(q.error); });

@@ -56,6 +56,7 @@ const call = (page, op, args, timeout = 60_000) => page.evaluate(([o, a, ms]) =>
 export default async function ownLog(ctx) {
   const { pair, release } = makePair(ctx);
   const failed = [];
+  await ctx.shell('logcat -G 16M');
   for (const part of [pair, () => shellAlone(ctx), release]) {
     for (let attempt = 1; ; attempt++) {
       const from = await ctx.shell("date '+%m-%d %H:%M:%S.000'");
@@ -74,6 +75,12 @@ export default async function ownLog(ctx) {
       }
     }
   }
+  // run.mjs hides the system's dialogs, and Android then ends an app that stopped responding: ours is looked for here.
+  await ctx.step('our app never crashed or stopped responding', async () => {
+    const own = (await ctx.shell('logcat -d -b all -s ActivityManager:E AndroidRuntime:E')).split('\n')
+      .filter((l) => l.includes(`ANR in ${ctx.pkg}`) || l.includes(`Process: ${ctx.pkg}`));
+    expect(!own.length, own.join('; ').slice(0, 900));
+  }).catch((e) => failed.push(e));
   if (failed.length) throw failed[0];
 }
 
@@ -380,7 +387,6 @@ async function shellAlone(ctx) {
       }
     };
     // The first use of the phone's UI installs and starts Playwright's driver: before the prompt, not while it opens.
-    // ctx.waitFor: the launcher's "isn't responding" lay over the page, then over the prompt (run 51686777900).
     await ctx.waitFor({ clazz: 'android.webkit.WebView' }, 10_000).catch((e) => log('no WebView seen before the prompt:', e.message));
     await begin(page);
     await shell('locksettings set-pin 1234');

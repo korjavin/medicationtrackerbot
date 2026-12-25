@@ -1041,8 +1041,8 @@ changes tests/fixtures only and does not alter product copy or weaken the invari
 
 Playwright attaches to the shell's WebView on the runner (the CDP fallback is
 not needed). The emulator is flaky right after boot (Play services restarts can
-kill the app, the launcher ANRs), so `run.mjs` waits 45 s, dismisses "isn't
-responding" dialogs, and retries a failed scenario once; the failed attempt
+kill the app, the launcher ANRs), so `run.mjs` waits 45 s, turns off new "isn't
+responding" dialogs, closes one of another app that is still there from the boot, and retries a failed scenario once; the failed attempt
 stays in the summary marked *retried*. A whole run takes ~8 min.
 
 Artifact `android-qa-<scenario>`: `screenshots/<scenario>-<name>.png` (plus
