@@ -1,7 +1,7 @@
 import XCTest
 
 /// Flow QA: reminders that fall due while the page replaces the list (bd
-/// med-lc8d; testscenarios/common/reminder-due-during-replace.yaml). The page
+/// med-lc8d; testscenarios/ios/reminder-due-during-replace.yaml). The page
 /// half, with the cases, is ios/qa/replace-probe.js; the shell is real.
 @MainActor
 final class FlowQAReplaceTests: XCTestCase {

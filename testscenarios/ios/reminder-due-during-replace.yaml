@@ -1,0 +1,20 @@
+id: reminder-due-during-replace
+title: A reminder that falls due just as the app renews its reminders still rings, once
+platforms: [ios]
+preconditions:
+  - Reminders are allowed; many medications, so the list of reminders is full (64)
+  - A dose is due at the next full minute
+steps:
+  - Bring the app to the front, or change another medication, a second before the dose is due
+  - Do the same a second before a repeat of a dose that already rang
+  - Do the same with a dose taken from its notification just before
+invariants:
+  - The dose rings once, late by some seconds at most
+  - The repeat rings once, and the first ring does not come again
+  - A dose taken, skipped or snoozed in those seconds does not ring again for its time
+  - All other reminders stay planned, once each, with their new text and time
+  - After an app update the reminders already planned stay, once each
+  - "Known limits: a ring that comes while the app is not in front and is swiped away at once may come again; a dose changed in those seconds can ring with its old text"
+covered_by:
+  ios: manual  # partial: ios/UITests/FlowQAReplaceTests.swift (Simulator, app open, 64 rows, due 0.25-1.5 s after the call, Take); ios/Tests/main.swift covers which requests stay, also an older build's; missing: a real phone, the app in the background, a real app update
+source: [med-lc8d]
