@@ -1462,6 +1462,16 @@ on Today; the planned one rings once and stays in the shade
 (`results.extraDose.tries`). In the same second both share one row and one notification:
 there it checks only one ring, and that the extra one is skipped and not due.
 
+**`voice-dose`** (bd med-m5c5; dispatch alone): the tool calls of "I took it at 12:00" go to
+the dispatcher a voice call uses, with the phone in UTC, the account in Berlin and the 11:00
+reminder in the shade. The planned dose is taken at 12:00 Berlin time, its reminder goes and
+does not come back; `log_past` without `extra` and a time still ahead store nothing. No call
+is made: hearing and the model's choice are not covered.
+
+**`course-last-day`** (bd med-m5c5; dispatch alone): in Berlin and New York a course that ends
+today, one new and one saved by an older version, has today's dose and nothing after it; Edit
+and Save moves nothing; the reminder rings and its Take stores each dose once.
+
 **`reminder-restricted`** (bd med-nt9p.78; dispatch alone, it opens the run's
 invite without claiming it): `notifications.restriction` follows the app's
 battery use (set through its app op) in local mode and on an account page; a
