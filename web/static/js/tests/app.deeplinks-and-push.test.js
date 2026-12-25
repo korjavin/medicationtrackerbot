@@ -618,6 +618,17 @@ describe('handleDeepLinks – push-action query params', () => {
       expect(offered()).toEqual(['Magnesium']);
     });
 
+    it('another sheet opened over the check is not covered by the answer', async () => {
+      doses = { 1: { state: 'due' } };
+      tap('1');
+      await vi.advanceTimersByTimeAsync(600);
+      env.window.showWeightModal();
+      land(true);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(shown('med-confirm-modal')).toBe(false);
+      expect(shown('weight-modal')).toBe(true);
+    });
+
     it('another link during the check ends it: no take sheet over that page', async () => {
       doses = { 1: { state: 'due' } };
       tap('1');

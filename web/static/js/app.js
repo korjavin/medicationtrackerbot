@@ -921,7 +921,7 @@ function handlePushAction(action, params) {
                 const live = await resolvePushMedications(ids);
                 const doses = live ? await slotDoses(live, scheduled) : null;
                 // Closed, or replaced by another tap, meanwhile: stay out.
-                if (check && !isMedsReminderCheckOpen(check)) return;
+                if (check && !holdsMedsReminderCheck(check)) return;
                 if (doses) {
                     const due = doses.filter((d) => d.state === 'due');
                     const gone = doses.find((d) => d.state === 'gone');
@@ -949,7 +949,9 @@ function handlePushAction(action, params) {
                     names = due.map((d) => d.med.name);
                 }
             }
-            showMedicationConfirmModal(ids, names, scheduled, 'confirm', intakeIds);
+            // A reminder's sheet acts on its slot's own ids: the link's would no
+            // longer line up with the doses left on it.
+            showMedicationConfirmModal(ids, names, scheduled, 'confirm', fromReminder ? [] : intakeIds);
             if (!fromReminder) return;
             showMedsReminderNotes({ logged, unchecked: current === false, due: ids.length });
             // Kit RD3 (med-mt0l, med-5vy0): once per device, Generic pref, both modes.

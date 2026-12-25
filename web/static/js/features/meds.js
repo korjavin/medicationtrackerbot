@@ -2140,7 +2140,7 @@ function _setMedConfirmView(view, ...note) {
 }
 
 // A tapped reminder while the account is asked what other devices logged. The
-// returned line stands for this check: see isMedsReminderCheckOpen.
+// returned line stands for this check: see holdsMedsReminderCheck.
 function showMedsReminderCheck(scheduledAt) {
     const line = _medsEl('div', 'wg-ptr wg-ptr--busy');
     line.append(_medsIcon('refresh', 'wg-ico--sm'), _medsEl('span', '', 'Checking if this is already logged…'));
@@ -2152,14 +2152,20 @@ function showMedsReminderCheck(scheduledAt) {
     return line;
 }
 
-// False once the person closed the sheet or something else was opened in it.
-function isMedsReminderCheckOpen(line) {
-    return line.isConnected && !document.getElementById('med-confirm-modal').classList.contains('hidden');
+// Ends the check on screen, if there is one: its answer is dropped.
+function endMedsReminderCheck() {
+    if (!document.querySelector('#med-confirm-note [data-reminder-check]')) return;
+    document.getElementById('med-confirm-note').replaceChildren();
+    closeMedicationConfirmModal();
 }
 
-function endMedsReminderCheck() {
-    const line = document.querySelector('#med-confirm-note [data-reminder-check]');
-    if (line && isMedsReminderCheckOpen(line)) closeMedicationConfirmModal();
+// May this check still answer? Not once the person closed the sheet or
+// something else was opened in it or over it.
+function holdsMedsReminderCheck(line) {
+    if (!line.isConnected) return false;
+    const top = window.ModalManager._visibleStack().at(-1) === 'med-confirm-modal';
+    if (!top) endMedsReminderCheck();
+    return top;
 }
 
 // 'taken 08:05', on another day 'taken Mon 08:05' (at: '… at 08:05'); 'skipped'

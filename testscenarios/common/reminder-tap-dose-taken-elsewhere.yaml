@@ -11,7 +11,7 @@ steps:
   - Repeat with the phone in airplane mode
   - Repeat without an account, with the dose taken in the app before the tap
 invariants:
-  - The sheet opens at once, says it is checking and shows no Take button until the check is done
+  - With an account the sheet opens at once, says it is checking and shows no Take button until the check is done
   - A dose taken elsewhere is named as already taken, with the time, and cannot be taken again; a skipped one is named as skipped
   - The answer stays until it is closed
   - When only some doses are logged, those are named above the doses that are still due
@@ -20,7 +20,7 @@ invariants:
   - A sheet closed during the check does not open again
   - Without an account nothing is checked and nothing waits; a dose already logged is still named and not offered
 covered_by:
-  web: web/cloud/js/tests/cloud-boot.test.js
+  web: web/cloud/js/tests/cloud-boot.test.js  # two devices with the real sync; the 3 s limit, closing, a second tap and no account are in web/static/js/tests/app.deeplinks-and-push.test.js
   android: manual  # partial: web/cloud/js/tests/cloud-boot.test.js runs two devices with the real sync; android/qa/scenarios/reminders-offline.mjs taps a real reminder for a dose taken on the same phone
   ios: manual  # partial: same page test; the reminder-stale-taken scene (tests/visual/scenes.json) taps a real reminder in local mode
 source: [med-mjlb]
