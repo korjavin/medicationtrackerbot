@@ -253,11 +253,7 @@ class TodayWidget : AppWidgetProvider() {
             val (undone, left) = all.partition { it.getLong("slotUnix") == slot && it.getLong("atMs") == at }
             // Before the press goes: ended in between, it is silenced once more and the next Undo has it again.
             // Not if one of its doses was taken elsewhere since (settle): its text names that one too.
-            // Not on the press after a write a full phone refused and a restart: then it is still among the stored rows.
-            undone.forEach { p ->
-                val row = p.optJSONObject(SILENCED) ?: Notifications.dueSince(c, p.getLong("atMs") / 1000).lastOrNull { covers(p, it) }
-                if (row != null && covers(p, row)) Notifications.again(c, p.getString("host"), row)
-            }
+            undone.forEach { p -> p.optJSONObject(SILENCED)?.takeIf { covers(p, it) }?.let { Notifications.again(c, p.getString("host"), it) } }
             if (left.size < all.size) Log.i("TodayWidget", "undo stored=${save(c, left, undoable = true)}")
             refresh(c)
         }
@@ -318,15 +314,15 @@ class TodayWidget : AppWidgetProvider() {
 
         /**
          * A saved Take has every dose of this reminder: it is not to ring. The press keeps it for [undo], since the
-         * page's next list no longer has it. Never opens the store while locked.
+         * page's next list no longer has it; when a full phone refuses that, it rings: once too often, not lost after an Undo.
+         * Never opens the store while locked.
          */
         internal fun silences(c: Context, host: String, row: JSONObject): Boolean = runCatching {
             if (!unlocked(c)) return false
             val presses = saved(c)
             val press = presses.firstOrNull { it.getString("host") == host && covers(it, row) } ?: return false
             press.put(SILENCED, row)
-            save(c, presses, undoable = false)
-            true
+            save(c, presses, undoable = true)
         }.getOrDefault(false)
 
         private fun plan(c: Context) = store(c).getString(LIST, null)

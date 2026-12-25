@@ -570,6 +570,7 @@ tap beside the button opens the app on Today.
   the stored reminders as due now, so the reminders' own alarm rings it once, also after an app restart. Not when
   the page has a reminder for those doses within the next minute (that one rings), nor when one of its
   doses was taken elsewhere since (its text names that dose too; the rest waits for the next repeat). A phone restart ends the minute: the Take is handed over.
+  A phone too full to note the silenced reminder rings it at its time instead.
 - **Phone full at the end of the minute:** the press stays with its time, the row says "phone full, not
   saved yet" (past midnight too, and never "All done today" with it), and every later hand-over tries
   again. So does a Take that finds the queue at its 50: no other press is dropped for it, the row says "open the

@@ -788,13 +788,17 @@ class TodayWidgetTest {
 
     /** Take, and its reminder comes due in the minute (bd med-3p2h.9). Nothing in the shade yet. */
     private fun silenced(vararg meds: String = arrayOf("m")) {
+        due(*meds)
+        fire()
+        assertEquals(emptyList<String>(), shade)
+    }
+
+    private fun due(vararg meds: String = arrayOf("m")) {
         shadowOf(c.getSystemService(NotificationManager::class.java)).setNotificationsEnabled(true)
         at(0)
         put(0, *meds.map { it to "open" }.toTypedArray())
         take()
         schedule(reminder("s:$noon", system + 3, *meds))
-        fire()
-        assertEquals(emptyList<String>(), shade)
         at(5)
     }
 
@@ -820,31 +824,38 @@ class TodayWidgetTest {
         }
     }
 
-    /** The phone is full when the reminder is silenced, then the process ends: neither file has it, or only the mark. */
+    /** Neither may lose the reminder: the note on the press, or the reminders' own mark, refused by a full phone. */
     @Test
-    fun undoBringsTheReminderBackWhenAFullPhoneCouldNotNoteIt() {
-        shadowOf(c.getSystemService(NotificationManager::class.java)).setNotificationsEnabled(true)
-        for (both in listOf(false, true)) {
-            TodayWidget.clock = System::currentTimeMillis
-            assertEquals(true, TodayWidget.set(c, "a.test", list()))
-            take()
-            Notifications.schedule(c, "a.test", JSONArray().put(reminder("s:$now", system + 3, "m")))
-            full(de = false) { if (both) full(de = true) { fire() } else fire() }
-            restart()
-            assertFalse("not noted", presses.readText().contains("silenced"))
-            assertEquals(emptyList<String>(), shade)
-            TodayWidget.clock = { System.currentTimeMillis() + 2000 }
-            undo()
-            assertTrue("armed", shadowOf(c.getSystemService(AlarmManager::class.java)).scheduledAlarms
-                .any { shadowOf(it.operation).savedIntent.component?.className == Notifications.Fire::class.java.name })
-            fire()
-            assertEquals(listOf("s:$now"), shade)
+    fun aFullPhoneThatCannotNoteTheSilencedReminderRingsIt() {
+        for (restarted in listOf(false, true)) {
+            due()
+            full(de = false) { fire() }
+            assertEquals("not noted: it rings", listOf("s:$noon"), shade)
+            if (restarted) restart()
             emptyShade()
+            undo()
             fire()
-            assertEquals("once", emptyList<String>(), shade)
+            assertEquals("and Undo brings no second one", emptyList<String>(), shade)
             Notifications.clear(c)
             schedule()
         }
+    }
+
+    @Test
+    fun undoRingsOnceWhenAFullPhoneLostTheMarkOfTheSilencedReminder() {
+        due()
+        full(de = true) { fire() }
+        restart()
+        assertEquals(emptyList<String>(), shade)
+        val am = c.getSystemService(AlarmManager::class.java)
+        shadowOf(am).scheduledAlarms.clear()
+        undo()
+        assertTrue("armed", shadowOf(am).scheduledAlarms.any { shadowOf(it.operation).savedIntent.component?.className == Notifications.Fire::class.java.name })
+        fire()
+        assertEquals(listOf("s:$noon"), shade)
+        emptyShade()
+        fire()
+        assertEquals("once", emptyList<String>(), shade)
     }
 
     private fun undoAgainAndFire() {

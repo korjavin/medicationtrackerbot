@@ -588,9 +588,6 @@ class Notifications(private val activity: Activity, private val diag: (String) -
                 strings(it.optJSONArray("medIds")).containsAll(strings(row.optJSONArray("medIds")))
         }
 
-        /** The stored rows whose time came since [from]. */
-        internal fun dueSince(c: Context, from: Long) = objects(rows(c)).filter { it.optLong("fireAtUnix") in from..System.currentTimeMillis() / 1000 + SLACK }
-
         /**
          * Undo of a widget Take that silenced [row]: back in the list as due now, so [Fire] posts it once, also after
          * a restart. Not another vault's, not one missed by more than [STALE], not for doses since taken, skipped or snoozed
