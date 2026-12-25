@@ -141,6 +141,7 @@ export default async function testApp(ctx) {
     await ctx.step('under its own name, and a tap opens the right app', async () => {
       await shell('cmd statusbar expand-notifications');
       await sleep(2000);
+      await ctx.stableShot('both-reminders-as-they-come');
       // The app's name shows on an expanded one only; the first may be expanded already.
       for (let i = 0; i < 3 && !(await shows('TEST Med Tracker', 3000)); i++) await device.tap({ desc: /Expand.*/ }, { timeout: 5000 }).catch(() => {});
       await ctx.stableShot('both-reminders');
