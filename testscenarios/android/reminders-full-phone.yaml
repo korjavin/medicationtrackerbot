@@ -16,5 +16,5 @@ invariants:
   - The app opens where it was left, not in the account that was signed out
   - "Known limit: on a phone that stays full, reminders some days away can be missing after the app was ended, until it is opened again"
 covered_by:
-  android: manual  # partial: NotificationsTest aVaultLeftOnAFullPhoneStaysGoneInTheNextProcess, aTakenDoseStaysQuietInTheNextProcessOfAFullPhone; FullDiskTest; android/qa/scenarios/reminder-store-full.mjs on a completely full emulator (API 34, 35); not covered: the account that opens after a sign-out, a real restart, a real phone
+  android: manual  # partial: NotificationsTest aVaultLeftOnAFullPhoneStaysGoneInTheNextProcess, aTakenDoseStaysQuietInTheNextProcessOfAFullPhone; FullDiskTest; android/qa/scenarios/reminder-store-full.mjs on a completely full emulator (API 34, 35); not covered: a real restart, a real phone
 source: [med-sph6, med-ehnp]

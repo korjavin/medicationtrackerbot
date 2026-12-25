@@ -1467,8 +1467,9 @@ Snooze: one alarm, 30 min after the second press).
 
 **`reminder-store-full`** (bd med-sph6, med-ehnp; dispatch alone, on API 34 and 35): the
 stored list on a completely full disk, each time with the process ended after it. A dose taken in
-the app, no page loaded: its repeat stays quiet while another dose rings, once. `local.reset`
-and `account.leave`: the reminder of the vault that was left never rings and its text is off the disk.
+the app, no page loaded: its repeat stays quiet while another dose rings, once. `local.reset`,
+`account.leave` and `local.leave {url}`: the reminder of the vault that was left never rings, its text
+is off the disk, and the disk names the vault the next start opens.
 
 **`reminder-due-start`** (bd med-9chj; dispatch alone): a real medication falls
 due while the app starts. A start sends up to three lists; each sets the alarm

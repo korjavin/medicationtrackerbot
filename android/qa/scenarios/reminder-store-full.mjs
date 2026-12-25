@@ -1,8 +1,9 @@
 // The stored reminder list on a completely full disk (bd med-sph6, med-ehnp; testscenarios/android/reminders-full-phone.yaml).
 // 1. A dose taken in the app: the page's new list names only another dose. The process ends and no page loads. The
 //    other dose rings in a new process; the repeat of the taken one must not, nor the other a second time after a boot.
-// 2. Erase and 3. leaving the vault (local.reset, account.leave), then the process ends and a boot is announced:
-//    the vault's reminder never rings, and its text is not on the disk; nor after the app is opened.
+// 2. Erase (local.reset), 3. leaving an account (account.leave) and 4. switching to one (local.leave), then the process
+//    ends and a boot is announced: the reminder of the vault that was left never rings, its text is not on the disk,
+//    also not after the app is opened, and the disk names the vault to open next. The run's invite is never claimed.
 // The lists go through the raw bridge from a document without app code, so no page sends another one.
 // All checks are made before it fails: results.reminderStoreFull has them.
 import { makeDisk } from '../full-disk.mjs';
@@ -20,7 +21,16 @@ export default async function reminderStoreFull(ctx) {
   });
   const check = (ok, what) => { ctx.log(ok ? 'ok' : 'BAD', what); if (!ok) r.bad.push(what); };
   // As Android reads it: a refused write leaves the list in the .bak and no file beside it.
-  const stored = () => shell(`cat ${FILE}.bak 2>/dev/null || cat ${FILE} 2>/dev/null; true`);
+  const read = (file) => shell(`cat ${file}.bak 2>/dev/null || cat ${file} 2>/dev/null; true`);
+  const stored = () => read(FILE);
+  if (!ctx.claimUrl) throw new Error('QA_CLAIM_URL unset (no local cloud)');
+  const account = new URL(ctx.claimUrl).host;
+  /** By the shell's settings on the disk (MainActivity.onCreate): the account's host, or local. */
+  const opensNext = async () => {
+    const xml = await read(`/data/data/${pkg}/shared_prefs/shell.xml`);
+    const host = (/name="accountHost">([^<]*)</.exec(xml) || [])[1];
+    return host && !/name="wgLocalMode" value="true"/.test(xml) ? host : 'local';
+  };
   const inShade = async (tag) => (await shell('cmd notification list')).split('\n').map((l) => l.trim().split('|')).some((k) => k[1] === pkg && k[3] === tag);
   const rings = async (tag) => (await shell('logcat -b events -d -s notification_enqueue; true')).split('\n').filter((l) => l.includes(pkg) && l.includes(tag)).length;
   const refused = async () => (await shell('logcat -d; true')).split('\n').filter((l) => /SharedPreferencesImpl|FullDisk/.test(l)).slice(-4);
@@ -79,10 +89,26 @@ export default async function reminderStoreFull(ctx) {
     }
   });
 
-  for (const [op, args] of [['local.reset', null], ['account.leave', { then: 'local', forget: true }]]) {
+  /** The account's claim page; nobody claims it, so its page sends no list. */
+  const toAccount = async (page) => {
+    const res = await call(page, 'local.leave', { url: ctx.claimUrl });
+    expect(res.ok, `invalid setup: local.leave: ${JSON.stringify(res)}`);
+    await sleep(2000);
+    const p = await ctx.attachPage();
+    expect(p, 'no WebView page');
+    await p.waitForURL((u) => u.host === account, { timeout: 60_000 });
+    await p.waitForFunction(() => document.readyState === 'complete' && !!window.wgNative, null, { timeout: 60_000 });
+    return p;
+  };
+  // [op, args, tag, does it start on the account's page, what the next start opens]
+  for (const [op, args, tag, onAccount, next] of [
+    ['local.reset', null, 's:77003', false, 'local'],
+    ['account.leave', { then: 'local', forget: true }, 's:77004', true, 'local'],
+    ['local.leave', { url: ctx.claimUrl }, 's:77005', false, account],
+  ]) {
     await ctx.step(`${op}: the reminder of the vault that was left never rings`, async () => {
-      const page = await open();
-      const tag = op === 'local.reset' ? 's:77003' : 's:77004';
+      let page = await open();
+      if (onAccount) page = await toAccount(page);
       const at = (await phone.now()) + 120;
       await schedule(page, [row(tag, 'QA left behind', at)]);
       expect((await stored()).includes(tag), 'invalid setup: the list is not stored');
@@ -93,9 +119,11 @@ export default async function reminderStoreFull(ctx) {
         await sleep(3000);
         await kill();
         const file = await stored();
-        const s = (r[op] = { answer: res.ok ? res.result : res.error, leftS: at - (await phone.now()), onDisk: file.includes(tag) || file.includes('QA left'), refused: await refused() });
+        const s = (r[op] = { answer: res.ok ? res.result : res.error, leftS: at - (await phone.now()), onDisk: file.includes(tag) || file.includes('QA left'), next: await opensNext(), refused: await refused() });
+        expect(res.ok, `invalid setup: ${op}: ${s.answer}`);
         expect(s.leftS > 0, 'invalid setup: due before the process ended');
         check(!s.onDisk, `${op}: nothing of it on the disk`);
+        check(s.next === next, `${op}: the next start opens ${next}`);
         await boot();
         s.alarms = await phone.alarms();
         await past(at + 20);
