@@ -1,0 +1,20 @@
+id: unsent-edit-older-than-snapshot
+title: A change made offline does not leave this device on an older dose than the others
+platforms: [web, android, ios]
+preconditions:
+  - One account on two devices; a medicine taken once a day on both; both synced
+steps:
+  - Take device A offline and change the medicine's dose there
+  - Later, on device B, change the dose again and set two times a day; go on using device B until it has sent more than 500 changes
+  - Bring device A online and let both devices sync
+  - Repeat, but archive and delete the medicine on device B instead
+invariants:
+  - Both devices show device B's dose and both times
+  - The reminders on device A come at the new times with the new dose, none at the old time
+  - The deleted medicine is gone on both devices
+  - A change on device A that is later than device B's reaches device B
+covered_by:
+  web: web/cloud/js/tests/snapshot-unsent-edit.test.js
+  android: manual  # sync logic shared by every shell: the web test above; the ringing itself is by hand
+  ios: manual  # sync logic shared by every shell: the web test above; the ringing itself is by hand
+source: [bd med-m7ts]
