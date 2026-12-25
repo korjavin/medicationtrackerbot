@@ -12,7 +12,7 @@ steps:
   - "Archive the medicine, count its stock again and say \"I bought a new box of 30\""
 invariants:
   - "The new box adds 30 to the stock and the medicine stays archived"
-  - "After the first step only the dosage is new: dates, pack size, stock, archive state and time-zone policy are as before"
+  - "After the first step only the dosage is new: dates, pack size, stock, archive state and time-zone policy are as before, also when the assistant sends them as empty texts"
   - Each later request changes only the field it names
   - The operation's answer names each changed field with its old and new value, and is empty when nothing changed
   - Saving the medicine in the app's own editor stores what the form shows, emptied fields included
@@ -20,4 +20,4 @@ covered_by:
   web: web/static/js/tests/cloud.shim-contract.mcp-dispatcher.test.js#an assistant changes one field of a medicine  # voice and AI apps; Telegram: web/cloud/js/tests/inbox-apply.test.js; the editor: web/static/js/tests/cloud.shim-contract.meds.test.js
   android: web/static/js/tests/cloud.shim-contract.mcp-dispatcher.test.js  # shared web code, no native part
   ios: web/static/js/tests/cloud.shim-contract.mcp-dispatcher.test.js  # shared web code, no native part
-source: [med-f840]
+source: [med-f840, med-6479]

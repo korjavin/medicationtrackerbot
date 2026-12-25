@@ -751,15 +751,20 @@ describe('mcp-responder dispatch', () => {
         .toEqual(['2026-12-23', '1970-01-01T00:00Z', '2024-02-29T12:00Z', '2026-12-24T12:00Z', '2026-12-24 12:00+01:00', '2026-12-24T12:00:00.5-0500']);
     });
 
-    it('an empty time clears the field, it is not refused', async () => {
+    // "" cleared the date until bd med-6479: assistants fill fields they do not use.
+    it('an empty time is not refused and keeps the field, null clears it', async () => {
       const { records, dispatcher, call } = await setup({ account: 'Europe/Berlin', device: 'UTC', at: '2026-12-24T18:00:00Z' });
       const med = { name: 'Ibuprofen', dosage: '1', schedule: '{"type":"daily","times":["08:00"]}' };
       const { id } = (await call('medications.create', { ...med, end_date: '2026-12-31T12:00' })).result;
       expect((await records.list('medication'))[0].end_date).toBe('2026-12-31T12:00+01:00');
-      await dispatcher.handle('mcp_call', {
-        operation_id: 'medications.update', mode: 'write', intent: 'no end', path_params: { id }, params: { ...med, end_date: '' },
-      });
-      expect((await records.list('medication'))[0].end_date || null).toBeNull();
+      const endAfter = async (end_date) => {
+        await dispatcher.handle('mcp_call', {
+          operation_id: 'medications.update', mode: 'write', intent: 'no end', path_params: { id }, params: { ...med, end_date },
+        });
+        return (await records.list('medication'))[0].end_date;
+      };
+      expect(await endAfter('')).toBe('2026-12-31T12:00+01:00');
+      expect(await endAfter(null)).toBeNull();
     });
 
     it('reads a time with spaces around it', async () => {

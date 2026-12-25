@@ -2520,6 +2520,10 @@ describe('stock ledger (bd med-wi09.13)', () => {
         it.each([
             ['nothing', {}],
             ['an empty name and schedule', { name: ' ', schedule: '' }],
+            ['an empty start date', { start_date: '' }],
+            ['an empty end date', { end_date: '' }],
+            ['an empty pack size', { pack_size: '' }],
+            ['an empty time-zone policy', { tz_shift_policy: '' }],
             ['null where null has no meaning', { name: null, dosage: null, schedule: null, archived: null, supplement: null, tz_shift_policy: null }],
         ])('%s keeps every field and writes no history', async (_name, body) => {
             const rows = await history();
@@ -2542,6 +2546,11 @@ describe('stock ledger (bd med-wi09.13)', () => {
             clock += 1000;
             expect(await post({ inventory_count: 30 })).toMatchObject({ changed: [{ field: 'inventory_count', old: null, new: 30 }], inventory_count: 30 });
             expect((await env.window.apiCall('/api/medications')).find((m) => m.id === 1).inventory_count).toBe(30);
+        });
+
+        it('an empty count starts no stock tracking', async () => {
+            await post({ inventory_count: null });
+            expect(await post({ inventory_count: '' })).toEqual({ status: 'updated', changed: [], inventory_count: null });
         });
 
         it('a started stock is answered as the app shows it, a dose stamped a little ahead included', async () => {
