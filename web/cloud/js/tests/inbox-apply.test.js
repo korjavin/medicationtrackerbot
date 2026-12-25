@@ -4572,6 +4572,19 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
                 expect(p.replies()).toEqual([DONE_TEXT]);
             });
 
+            // Part removed, part taken: the person is sent to look.
+            it.each([
+                ['the taken one', [SLOT_UNIX], ALREADY_TEXT],
+                ['a taken and a coming one', [SLOT_UNIX, EVENING], UNSURE_TEXT],
+                ['an unknown one', [EVENING + 60], UNSURE_TEXT],
+            ])('the assistant is asked to remove a dose already taken: %s (bd med-kjl9)', async (_name, slots, text) => {
+                const records = await vaultAt();
+                await createIntakeDomain({ records, now: () => DRAIN_MS - 1000, timeZone: 'UTC', via: 'app' }).act({ occIds: [at(SLOT_UNIX)], action: 'take' });
+                const p = await run([call('medications.intake.delete', { intake_ids: slots.map(at) })], { records });
+                expect((await records.list('intake')).find((r) => r.recordId === at(SLOT_UNIX))).toMatchObject({ status: 'TAKEN' });
+                expect(p.replies()).toEqual([text]);
+            });
+
             it('a message handled late: the hour counts from when it was sent', async () => {
                 const SOON = SLOT_UNIX + 4.5 * 3600; // sent 01:00, handled 04:00
                 const p = await run([early(at(SOON), {})], { records: await vaultAt({ times: '{"type":"daily","times":["04:30"]}' }) });

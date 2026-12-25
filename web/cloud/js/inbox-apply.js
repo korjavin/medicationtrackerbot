@@ -680,7 +680,8 @@ function argsButDay(o, c, allNow) {
 //   failed — it threw, or resolved with `failed` items (doses/act and a meal
 //            parse report a refused dose or food that way instead of throwing)
 //   already — it asked to take or skip doses that all were in that state (never
-//            concluded from a read: that cannot tell which dose was meant)
+//            concluded from a read: that cannot tell which dose was meant), or
+//            to remove doses that were all taken: the model says which and when
 //   unsure — it resolved but stored nothing or fewer rows than it was asked
 //            for, it was a refused meal dry run (an estimate, not a lost save),
 //            its arguments were unreadable, or it guessed an operation without
@@ -706,7 +707,8 @@ function noteTGEvent(event) {
   const named = Math.max(0, ...[input.occ_ids, input.intake_ids, input.medication_ids, input.updates].map((l) => (l ? l.length : 0)));
   const takeOrSkip = op === 'medications.confirm_schedule'
     || (op === 'medications.doses.act' && ['take', 'skip'].includes(input.action));
-  const already = takeOrSkip && result.unchanged > 0;
+  const already = (takeOrSkip && result.unchanged > 0)
+    || (op === 'medications.intake.delete' && !!result.requested_count && (result.doses || []).length === result.requested_count);
   const conflict = (takeOrSkip && result.failed > 0 && (result.failures || []).every((f) => f.reason === 'not_pending'))
     || (op === 'medications.skip' && !!error && error.code === 'not_pending');
   let outcome = 'saved';
