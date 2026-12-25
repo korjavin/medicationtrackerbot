@@ -956,4 +956,5 @@ def main():
     sys.exit(any(not r['ok'] for r in results))
 
 
+exec(open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'zone_row.py')).read(), globals())
 main()
