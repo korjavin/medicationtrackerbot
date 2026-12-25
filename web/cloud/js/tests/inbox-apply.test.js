@@ -49,7 +49,9 @@ const CUT_AFTER_SLOT_DAY = [{ recordId: 'ledgercut', clientTs: 0, deleted: false
 const DONE_TEXT = '✅ Done.';
 const SAVED_LINE = '✅ Updated in the app.'; // detailed only (bd med-w6gx.57)
 const ALREADY_TEXT = 'Already recorded. Nothing was changed. If you meant another dose, log it in the app.'; // bd med-w6gx.60
-const NOTED_TEXT = 'Noted. No health record was changed.';
+const NO_RECORD_LINE = 'No health record was changed.'; // detailed only
+const NOTED_TEXT = `Noted. ${NO_RECORD_LINE}`;
+const NOTHING_LINE = 'ℹ️ Your message didn\'t change anything in the app.'; // detailed only (bd med-wedn)
 const NOT_SAVED_TEXT = 'Not saved. Try again, or log it in the app.';
 const PARTLY_SAVED_TEXT = 'Not everything was saved. Check the app before you send it again.';
 const UNSURE_TEXT = 'This may not have been saved. Check the app before you send it again.';
@@ -2125,7 +2127,7 @@ describe('inbox-apply.js — a Telegram data command', () => {
         await applyTGText(textEvent('i ate two eggs'), 40, { agent, records, editReply });
         // 2nd arg: the SENT time, which ages the conversation history (med-48x).
         expect(agent.run).toHaveBeenCalledWith('i ate two eggs', CMD_UNIX * 1000);
-        expect(editReply).toHaveBeenCalledWith(REPLY_ID, 'Logged 2 eggs (140 kcal).');
+        expect(editReply).toHaveBeenCalledWith(REPLY_ID, `Logged 2 eggs (140 kcal).\n\n${NOTHING_LINE}`);
     });
 
     it('re-draining the same free-text event does NOT re-run the (non-idempotent, billed) agent', async () => {
@@ -2151,7 +2153,7 @@ describe('inbox-apply.js — a Telegram data command', () => {
         await applyTGText(textEvent('what was my bp'), 47, opts);
         expect(agent.run).toHaveBeenCalledTimes(1);
         expect(editReply).toHaveBeenCalledTimes(2);
-        expect(editReply.mock.calls[1]).toEqual([REPLY_ID, 'Your BP averaged 128/84.']);
+        expect(editReply.mock.calls[1]).toEqual([REPLY_ID, `Your BP averaged 128/84.\n\n${NOTHING_LINE}`]);
     });
 
     it('a replayed trial-consent refusal keeps its Allow button — the text points at one', async () => {
@@ -2183,7 +2185,7 @@ describe('inbox-apply.js — a Telegram data command', () => {
         const agent = { run: vi.fn().mockResolvedValue('Hello.') };
         await applyTGText(textEvent('hi'), 48, { agent, records: staleMarker({ startedAt: NOW + 3 * 60 * 1000 }), editReply, now: () => NOW });
         expect(agent.run).toHaveBeenCalledTimes(1);
-        expect(editReply).toHaveBeenCalledWith(REPLY_ID, 'Hello.');
+        expect(editReply).toHaveBeenCalledWith(REPLY_ID, `Hello.\n\n${NOTHING_LINE}`);
     });
 
     it('a fresh reply-less marker is leased to another tab: throws, no edit, no run', async () => {
@@ -2211,7 +2213,7 @@ describe('inbox-apply.js — a Telegram data command', () => {
         await applyTGText(textEvent('hi'), 48, { agent, records, editReply, now: () => NOW });
         expect(leased).toBe(true);
         expect(secondTab.run).not.toHaveBeenCalled();
-        expect(editReply.mock.calls).toEqual([[REPLY_ID, 'Hello.']]);
+        expect(editReply.mock.calls).toEqual([[REPLY_ID, `Hello.\n\n${NOTHING_LINE}`]]);
     });
 
     it('a stale interrupted run with no write is retried once and answered', async () => {
@@ -2225,8 +2227,8 @@ describe('inbox-apply.js — a Telegram data command', () => {
         expect(agent.run).toHaveBeenCalledTimes(1);
         // The retry re-put renews the lease (finalReply then drops startedAt).
         expect(puts[0]).toMatchObject({ attempts: 1, startedAt: NOW });
-        expect(editReply).toHaveBeenCalledWith(REPLY_ID, 'Your BP averaged 128/84.');
-        expect(await records.list('tgagentrun')).toEqual([expect.objectContaining({ attempts: 1, reply: 'Your BP averaged 128/84.' })]);
+        expect(editReply).toHaveBeenCalledWith(REPLY_ID, `Your BP averaged 128/84.\n\n${NOTHING_LINE}`);
+        expect(await records.list('tgagentrun')).toEqual([expect.objectContaining({ attempts: 1, reply: `Your BP averaged 128/84.\n\n${NOTHING_LINE}` })]);
     });
 
     it('a stale interrupted run that already wrote never says Done and never runs again, on any later drain', async () => {
@@ -2319,7 +2321,7 @@ describe('inbox-apply.js — a Telegram data command', () => {
         await applyTGText(textEvent('tell me everything'), 42, { agent, records: fakeRecords(), editReply });
         const [, text] = editReply.mock.calls[0];
         expect([...text].length).toBeLessThanOrEqual(900);
-        expect(text.endsWith('…')).toBe(true);
+        expect(text.endsWith(`…\n\n${NOTHING_LINE}`)).toBe(true);
     });
 
     it('a no-key agent tells the user to add one and acks', async () => {
@@ -2543,7 +2545,7 @@ describe('inbox-apply.js — self-refining tgprefs (med-vcv.3)', () => {
         expect(captured[1].map((m) => m.role)).toEqual(['system', 'user', 'assistant', 'user']);
         expect(captured[1].slice(1).map((m) => m.content)).toEqual([
             'what was my bp this week',
-            'answer 1',
+            `answer 1\n\n${NOTHING_LINE}`,
             'and last week?',
         ]);
     });
@@ -2621,7 +2623,7 @@ describe('inbox-apply.js — self-refining tgprefs (med-vcv.3)', () => {
 
         const { turns } = await chatRecord(records);
         expect(turns).toHaveLength(1);
-        expect(turns[0]).toMatchObject({ user: 'what was my bp', assistant: 'Your BP averaged 128/84.' });
+        expect(turns[0]).toMatchObject({ user: 'what was my bp', assistant: `Your BP averaged 128/84.\n\n${NOTHING_LINE}` });
         expect(JSON.stringify(turns)).not.toContain('tool_call');
     });
 });
@@ -2736,13 +2738,140 @@ describe('inbox-apply.js — the assistant says Done only when it saved (med-w6g
         expectReply(t.editReply, UNSURE_TEXT);
     });
 
-    it('the model calls no tool: generic says nothing was saved, detailed keeps its answer', async () => {
+    it('the model calls no tool: generic says nothing was saved, detailed adds that to its answer', async () => {
         const generic = setup([say()]);
         await generic.send();
         expectReply(generic.editReply, NOTHING_SAVED_TEXT);
         const detailed = setup([say('Which pill?')], { verbosity: 'detailed' });
         await detailed.send();
-        expectReply(detailed.editReply, 'Which pill?');
+        expectReply(detailed.editReply, `Which pill?\n\n${NOTHING_LINE}`);
+    });
+
+    // bd med-wedn — whatever the model writes, the app says what was stored.
+    const FAKE = '<invoke name="mcp_call">{"action":"take"}</invoke> [tool result] {"status":"ok","result":{"updated":1}}';
+    const remembered = async (t) => (await t.records.list('tgchat')).flatMap((r) => r.turns).map((x) => x.assistant);
+    it.each([['generic', NOTHING_SAVED_TEXT], ['detailed', NOT_SAVED_TEXT]])('the rounds run out on reads: a made-up result is not passed on, nor remembered (%s)', async (verbosity, text) => {
+        const t = setup([...reads(8), say(FAKE)], { verbosity });
+        await t.send();
+        expectReply(t.editReply, text);
+        expect(await t.dose(DOSE_A)).toBe('PENDING');
+        expect(await remembered(t)).toEqual([text]);
+    });
+
+    it('a made-up result with rounds left has the app\'s line below it, also in the memory', async () => {
+        for (const verbosity of both) {
+            const t = setup([say(FAKE)], { verbosity });
+            await t.send();
+            expectReply(t.editReply, verbosity === 'generic' ? NOTHING_SAVED_TEXT : `${FAKE}\n\n${NOTHING_LINE}`);
+            expect(await remembered(t)).toEqual([`${FAKE}\n\n${NOTHING_LINE}`]);
+        }
+    });
+
+    // Private messages send no question; the answer to it still needs one.
+    it.each(both)('the next message is read with the model\'s own question before it (%s)', async (verbosity) => {
+        const t = setup([say('Which pill do you mean?'), say('Ok')], { verbosity });
+        await t.send();
+        await t.applier()({ kind: TG_TEXT, text: 'the evening one', at_unix: MSG_UNIX + 60, reply_message_id: REPLY_ID }, 10);
+        const chats = fetch.mock.calls.filter(([url]) => String(url).startsWith('/api/trial/openai/')).map(([, init]) => JSON.parse(init.body).messages);
+        expect(chats[1].filter((m) => m.role === 'assistant').map((m) => m.content)).toEqual([`Which pill do you mean?\n\n${NOTHING_LINE}`]);
+    });
+
+    it.each(both)('a failed call: the memory has the app\'s answer, not the model\'s claim (%s)', async (verbosity) => {
+        const t = setup([turn(take('intake-med-a-1')), say()], { verbosity });
+        await t.send();
+        expect(await remembered(t)).toEqual([NOT_SAVED_TEXT]);
+    });
+
+    it('a long answer is cut, the line that nothing changed never', async () => {
+        const t = setup([say('💊'.repeat(900))], { verbosity: 'detailed' });
+        await t.send();
+        const [[, text]] = t.editReply.mock.calls;
+        expect([...text]).toHaveLength(900);
+        expect(text.endsWith(`💊…\n\n${NOTHING_LINE}`)).toBe(true);
+    });
+
+    it.each([
+        ['the saved line', `Logged it.\n\n${SAVED_LINE}`, 'Logged it.'],
+        ['other spaces, no emoji, in the middle', 'Logged it.\nupdated  in\u00a0the app. Anything else?', 'Logged it. Anything else?'],
+        ['bold', 'Logged it. ✅ **Updated in the app.**', 'Logged it.'],
+        ['after the emoji without a full stop', 'Logged ✅ Updated in the app', 'Logged'],
+        ['the line that nothing changed, a curly apostrophe', 'Hi! Your message didn’t change anything in the app.', 'Hi!'],
+        ['that line with its emoji', `${NOTHING_LINE} Hello!`, 'Hello!'],
+        ['the record line', `Hello!\n${NO_RECORD_LINE}`, 'Hello!'],
+        ['"Done" with its emoji', '✅ Done.\nAnything else?', 'Anything else?'],
+        ['a list of what is done stays', 'Monday: ✅ Done\nTuesday: open', 'Monday: ✅ Done Tuesday: open'],
+        ['the same on lines of its own', 'Today:\nMorning pill\n✅ Done\nEvening pill\n⏳ Open', 'Today: Morning pill ✅ Done Evening pill ⏳ Open'],
+        ['the same from the first line on', '✅ Done\n✅ Done\n❌ Missed', '✅ Done ✅ Done ❌ Missed'],
+        ['a workout stays', 'Workout:\n✅ Done. 3 sets of squats\n✅ Done. Bench', 'Workout: ✅ Done. 3 sets of squats ✅ Done. Bench'],
+        ['backticks', 'Hi. ✅ `Updated in the app.`', 'Hi.'],
+        ['struck through', 'Hi. ✅ ~~Updated in the app.~~', 'Hi.'],
+        ['a heading', 'Hi.\n# Updated in the app.', 'Hi.'],
+        ['another emoji after it', 'Hi. Updated in the app 👍', 'Hi. 👍'],
+        ['one line inside another', 'Hi. ✅ Updated ✅ Updated in the app. in the app.', 'Hi.'],
+        ['a quoted text stays', 'The bot says "Not saved. Try again, or log it in the app." then.', 'The bot says "Not saved. Try again, or log it in the app." then.'],
+        ['a quoted line with its emoji stays', 'The bot says "✅ Updated in the app." then.', 'The bot says "✅ Updated in the app." then.'],
+        ['the text for a part', `Hm. Not everything was saved. Check the app before you send it again.`, 'Hm.'],
+        ['the text for a failure', `Hm. ${NOT_SAVED_TEXT}`, 'Hm.'],
+        ['the text for a doubt', `Hm.\n${UNSURE_TEXT}`, 'Hm.'],
+        ['many spaces before it', `Hello.\n${' '.repeat(40)}Updated in the app.`, 'Hello.'],
+        ['many spaces', `✅ Updated${' '.repeat(40)}in the app. Hi`, 'Hi'],
+        ['ordinary words stay', 'Your weight can be updated in the app. The plan was updated in the app settings.', 'Your weight can be updated in the app. The plan was updated in the app settings.'],
+    ])('the model cannot write the app\'s own lines: %s', async (_name, answer, kept) => {
+        const flat = (x) => x.replace(/\s+/g, ' ');
+        const nothing = setup([say(answer)], { verbosity: 'detailed' });
+        await nothing.send();
+        expect(flat(nothing.editReply.mock.calls[0][1])).toBe(`${kept} ${NOTHING_LINE}`);
+        expect(flat((await remembered(nothing))[0])).toBe(`${kept} ${NOTHING_LINE}`);
+        const saved = setup([turn(take(DOSE_A)), say(answer)], { verbosity: 'detailed' });
+        await saved.send();
+        expect(flat(saved.editReply.mock.calls[0][1])).toBe(`${kept} ${SAVED_LINE}`);
+        expect(flat((await remembered(saved))[0])).toBe(kept);
+    });
+
+    it('an answer of the app\'s line alone: the true line stands alone', async () => {
+        const t = setup([say(SAVED_LINE)], { verbosity: 'detailed' });
+        await t.send();
+        expectReply(t.editReply, NOTHING_LINE);
+        expect(await remembered(t)).toEqual([NOTHING_LINE]);
+    });
+
+    // bd med-6t8a — each refused call needs a save of its own, each save counts once.
+    describe('one save for one refused call', () => {
+        const daily = () => ({ medication: seed().medication.map((m) => ({ ...m, schedule: '{"type":"daily","times":["00:00"]}' })) });
+        const H = 3600 * 1000;
+        const past = (hours, more) => write('medications.log_past', { medication_id: 'med-a', taken_at: typeof hours === 'number' ? new Date(DRAIN_MS + hours * H).toISOString() : hours, ...more });
+        const extra = { extra: true };
+        const OTHER_A = `intake-med-a-${SLOT_UNIX - 86400}`;
+        const two = turn(past(5, extra), past(-6)); // one still ahead, one maybe the planned dose
+        it.each([
+            ['one save for two refused doses', [two, turn(past(5 - 24, extra))], UNSURE_TEXT, 1],
+            ['both corrected', [two, turn(past(5 - 24, extra), past(-6, extra))], DONE_TEXT, 2],
+            ['both corrected, in two rounds', [two, turn(past(-6, extra)), turn(past(5 - 24, extra))], DONE_TEXT, 2],
+            ['one "now" for two wishes', [turn(past(5, extra)), turn(past(4 - 24, extra)), turn(past(4, extra)), turn(past('now', extra))], UNSURE_TEXT, 2],
+        ])('%s', async (_name, script, text, stored) => {
+            const t = setup([...script, say()], { seedMore: daily() });
+            await t.send();
+            expect(await t.count('intake')).toBe(3 + stored);
+            expectReply(t.editReply, text);
+        });
+
+        // A call that failed for its missing intent, next to a refused dose of the
+        // same medicine: sent again, it is a save for itself only (Codex).
+        const again = (...ids) => [turn({ ...take(...ids), intent: '' }, past(-6)), turn(take(...ids))];
+        it.each([
+            ['both doses new', 'PENDING', again(DOSE_A, OTHER_A), UNSURE_TEXT],
+            ['one there already', 'TAKEN', again(DOSE_A, OTHER_A), UNSURE_TEXT],
+            ['the one that was there named first', 'TAKEN', again(OTHER_A, DOSE_A), UNSURE_TEXT],
+            ['the one that was there named on its own', 'TAKEN', [...again(DOSE_A), turn(take(OTHER_A))], UNSURE_TEXT],
+            ['the refused one saved as well', 'PENDING', [...again(DOSE_A, OTHER_A), turn(past(-6, extra))], DONE_TEXT],
+        ])('a failed call sent again, next to a refused dose: %s', async (_name, status, script, text) => {
+            const intake = [...seed().intake, { ...seed().intake.find((r) => r.recordId === DOSE_A), recordId: OTHER_A, scheduled_at: new Date(Date.parse(SLOT_ISO) - 24 * H).toISOString(), status, ...(status === 'TAKEN' ? { taken_at: SLOT_ISO } : {}) }];
+            const t = setup([...script, say()], { seedMore: { ...daily(), intake } });
+            await t.send();
+            expect(await t.dose(DOSE_A)).toBe('TAKEN');
+            expect(await t.dose(OTHER_A)).toBe('TAKEN');
+            expectReply(t.editReply, text);
+        });
     });
 
     it('a dose confirmed by button, then "took my pill" and the model only looks: check the app, one row, stock once', async () => {
@@ -2788,18 +2917,18 @@ describe('inbox-apply.js — the assistant says Done only when it saved (med-w6g
     });
 
     // bd med-w6gx.57 — the app, not the model, says that something was saved.
-    it('detailed: a model that only claims a save gets no app line', async () => {
+    it('detailed: under a model that only claims a save the app says that nothing changed', async () => {
         const t = setup([say('Logged your pill')], { verbosity: 'detailed' });
         await t.send();
-        expectReply(t.editReply, 'Logged your pill');
+        expectReply(t.editReply, `Logged your pill\n\n${NOTHING_LINE}`);
         expect(await t.dose(DOSE_A)).toBe('PENDING');
         expect(await t.count('intake')).toBe(3);
     });
 
-    it('detailed: a question gets the model\'s answer, no app line', async () => {
+    it('detailed: a question gets the model\'s answer and the same line', async () => {
         const t = setup([turn({ operation_id: 'health.bp.list' }), say('128/84 on average.')], { verbosity: 'detailed' });
         await t.send();
-        expectReply(t.editReply, '128/84 on average.');
+        expectReply(t.editReply, `128/84 on average.\n\n${NOTHING_LINE}`);
     });
 
     it('detailed: a long answer is cut, the app line never; an empty answer is the line alone', async () => {
@@ -2813,13 +2942,14 @@ describe('inbox-apply.js — the assistant says Done only when it saved (med-w6g
         expectReply(empty.editReply, SAVED_LINE);
     });
 
-    it('only a preference: generic says noted, detailed adds no app line; with a look at the doses it says check the app', async () => {
+    it('only a preference: generic says noted, detailed that no record was changed; with a look at the doses it says check the app', async () => {
         const remember = { id: 'p', function: { name: 'remember_preference', arguments: JSON.stringify({ note: 'evening' }) } };
         const only = { content: null, tool_calls: [remember] };
         const looked = { content: null, tool_calls: [...turn({ operation_id: 'medications.doses.list' }).tool_calls, remember] };
         for (const [script, verbosity, text] of [
             [only, 'generic', NOTED_TEXT],
-            [only, 'detailed', 'Got it.'],
+            [only, 'detailed', `Got it.\n\n${NO_RECORD_LINE}`],
+            [looked, 'detailed', `Got it.\n\n${NO_RECORD_LINE}`],
             [looked, 'generic', NOTHING_SAVED_TEXT],
         ]) {
             const t = setup([script, say('Got it.')], { verbosity });
@@ -3103,6 +3233,22 @@ describe('inbox-apply.js — the assistant says Done only when it saved (med-w6g
         if (seedMore && seedMore.intake) expect(await t.dose(DOSE_B)).toBe('TAKEN');
     });
 
+    it('a write that finished but stored nothing: detailed says it may not have been saved, below the answer', async () => {
+        const seedMore = { workoutsession: [{ ...WORKOUT.workoutsession[0], status: 'completed' }] };
+        const t = setup([turn(finish), say('Noted')], { verbosity: 'detailed', seedMore });
+        await t.send();
+        expectReply(t.editReply, `Noted\n\n${UNSURE_TEXT}`);
+        expect(await remembered(t)).toEqual([`Noted\n\n${UNSURE_TEXT}`]);
+    });
+
+    it('a very long answer of marks is looked through at once', async () => {
+        const t = setup([say('_\n'.repeat(50000) + 'x')], { verbosity: 'detailed' });
+        const started = performance.now();
+        await t.send();
+        expect(performance.now() - started).toBeLessThan(3000);
+        expect(t.editReply.mock.calls[0][1].endsWith(NOTHING_LINE)).toBe(true);
+    });
+
     // "Morning and evening pill", and the model sends the morning one twice.
     const bySlot = write('medications.confirm_schedule', { scheduled_at: SLOT_ISO, medication_ids: ['med-a'] });
     const update = (...ids) => write('medications.intake.update', { updates: ids.map((id) => ({ id, status: 'TAKEN', taken_at: SLOT_ISO })) });
@@ -3205,7 +3351,7 @@ describe('inbox-apply.js — the assistant says Done only when it saved (med-w6g
     it('a meal dry run answers a question under detailed; generic claims nothing', async () => {
         const detailed = setup([turn(meal({ dry_run: true })), say('About 155 kcal.')], { verbosity: 'detailed' });
         await detailed.send();
-        expectReply(detailed.editReply, 'About 155 kcal.');
+        expectReply(detailed.editReply, `About 155 kcal.\n\n${NOTHING_LINE}`);
         const generic = setup([turn(meal({ dry_run: true })), say()]);
         await generic.send();
         expectReply(generic.editReply, UNSURE_TEXT);
@@ -3346,6 +3492,7 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
         const request = async (url, init = {}) => {
             p.requests.push(`${init.method || 'GET'} ${url}`);
             if (/^\/api\/(inbox|version)/.test(url)) {
+                if (p.closeSec && /"closed":true/.test(init.body)) await new Promise((r) => { setTimeout(r, p.closeSec * SECOND); });
                 if (!p.online) throw new TypeError('Failed to fetch');
                 return box.serve(url, init);
             }
@@ -3540,14 +3687,16 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
     // A run that saved nothing, asleep at one point of its last steps for longer
     // than its claim lasts. Its "nothing was saved" must never land on a "Done".
     it.each([
-        ['storing the conversation', 'tgchat', true],
+        ['closing its claim', '', true],
         ['the marker with its reply', 'tgagentrun', false],
+        ['storing the conversation', 'tgchat', false],
     ])('a page without a save sleeps in %s', async (_name, type, takenOver) => {
         const box = mailbox(free('took another ibuprofen'));
         const a = await page(box, slowModel(1, done()));
         const b = await page(box, slowModel(1, ibuprofen(), done()));
         const chat = [];
         for (const p of [a, b]) p.editReply.mockImplementation(async (id, text) => { chat.push(text); });
+        if (!type) a.closeSec = TTL + 20;
         const put = a.records.put;
         a.records.put = async (t, record) => {
             if (t === type && (t !== 'tgagentrun' || record.reply)) await new Promise((r) => { setTimeout(r, (TTL + 20) * SECOND); });
@@ -3569,11 +3718,7 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
         const box = mailbox(free('took another ibuprofen'));
         const a = await page(box, slowModel(1, done()));
         const b = await page(box, slowModel(20, ibuprofen(), done()));
-        const put = a.records.put; // past its last renewal, before its reply
-        a.records.put = async (t, record) => {
-            if (t === 'tgchat') await new Promise((r) => { setTimeout(r, (TTL + 5) * SECOND); });
-            return put(t, record);
-        };
+        a.closeSec = TTL + 5; // past its last renewal, before its reply
         const asleep = a.drain();
         await wait(TTL + 1);
         const second = b.drain();
@@ -4304,6 +4449,7 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
                         both(...[1, 2, 3].map((n) => logPast({ extra: true }, MSG_UNIX - n))), claim], UNSURE_TEXT, 3],
                     ['two in one step, one refused again, one of them stored', [both(logPast(), early(at(EVENING), {})), early(at(EVENING), {}), logPast({ extra: true }), claim], UNSURE_TEXT, 1],
                     ['three doses refused, two of them stored', [both(logPast({}, MSG_UNIX - 1800), logPast()), early([at(EVENING), at(EVENING + 86400)], {}), both(logPast({ extra: true }, MSG_UNIX - 1800), logPast({ extra: true })), claim], UNSURE_TEXT, 2],
+                    ['an early one and an extra one still ahead refused, one extra dose', [early(at(EVENING), {}), logPast({ extra: true }, MSG_UNIX + 86400), logPast({ extra: true }), claim], UNSURE_TEXT, 1],
                     ['the same dose twice in one call, one extra dose', [early([at(EVENING), at(EVENING)], {}), logPast({ extra: true }), claim], UNSURE_TEXT, 1],
                     ['the same dose twice in one step, one extra dose', [both(early(at(EVENING), {}), early(at(EVENING), {})), logPast({ extra: true }), claim], UNSURE_TEXT, 1],
                 ];
@@ -4311,6 +4457,8 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
                     const p = await run(script, { records: await vaultAt({ verbosity, times }) });
                     expect([name, p.replies(), (await p.taken()).length]).toEqual([name, [text], doses]);
                 }
+                const each = await run([early(at(EVENING), {}), logPast({ extra: true }, MSG_UNIX + 86400), both(logPast({ extra: true }), logPast({ extra: true }, MSG_UNIX - 1)), claim], { records: await vaultAt({ verbosity }) });
+                expect([each.replies(), (await each.taken()).length]).toEqual([[verbosity === 'generic' ? DONE_TEXT : `${claim.content}\n\n${SAVED_LINE}`], 2]);
                 // The dose that is there stood in for the other one.
                 const tapped = { events: [button(MSG_UNIX - 60)] };
                 const there = await run([early(at(EVENING), {}), act(), claim], { records: await vaultAt({ verbosity }), ...tapped });
@@ -4555,6 +4703,26 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
                 expect(p.replies()).toEqual([]);
                 expect((await p.records.list('tgagentrun'))[0].reply).toBeUndefined();
 
+                p.wiped = false;
+                (await p.records.list('tgagentrun')).forEach((r) => p.records.del('tgagentrun', r.recordId)); // the reset took it
+                expect(await p.pass()).toEqual({ applied: 1, failed: 0 });
+                expect(p.replies()).toEqual([DONE_TEXT]);
+                expect(await p.taken()).toEqual([PLANNED]);
+            });
+
+            it('a reset while the conversation is stored: no answer, and the next pass runs the message', async () => {
+                const p = await offline([done(), act()]);
+                p.uploads = true;
+                const { put } = p.records;
+                p.records.put = async (type, record) => {
+                    if (type === 'tgchat') p.wiped = true;
+                    return put(type, record);
+                };
+                expect(await p.pass()).toEqual(HELD);
+                expect(p.wiped).toBe(true);
+                expect(p.replies()).toEqual([]);
+
+                Object.assign(p.records, { put });
                 p.wiped = false;
                 (await p.records.list('tgagentrun')).forEach((r) => p.records.del('tgagentrun', r.recordId)); // the reset took it
                 expect(await p.pass()).toEqual({ applied: 1, failed: 0 });

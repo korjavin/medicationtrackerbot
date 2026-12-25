@@ -22,7 +22,7 @@ invariants:
   - "\"Another one\" does not use up a dose planned for more than an hour later: the evening dose stays open and its reminder comes. Known limit: should the assistant mistake it for \"tonight's dose, early\", the answer names that dose and says how to undo it"
   - "\"Took my pill\" never ends in \"Not saved. Try again\" only because the planned dose is still ahead: the answer asks which dose it was, and each sentence sent back stores one dose at the time of the first message, the first as the planned dose, the second as an extra one. While an earlier dose is due and open, nobody is asked about the later one; the assistant is told about the due dose. The tests use a scripted model"
   - "A planned dose taken before its time is named in the answer (\"today's 20:00 dose\"), with the medicine's name only when the reminders show names; after \"Not taken\" its reminder comes again"
-  - "When the app refused to store a dose, the answer never claims that it was saved. Known limit: an assistant that says \"logged\" without trying to store anything is still quoted when the reminders show details, without the app's own line \"✅ Updated in the app.\""
+  - "When the app refused to store a dose, the answer never claims that it was saved. Known limit: an assistant that says \"logged\" without trying to store anything is still quoted when the reminders show details, with \"ℹ️ Your message didn't change anything in the app.\" below it"
   - Every reported dose of an as-needed medicine is stored
   - "The answer is never \"Not saved. Try again\" when the planned dose was taken since the message was sent; it says to check the app first"
   - "When nothing was taken and the assistant could not store the dose, the answer is \"Not saved. …\""
