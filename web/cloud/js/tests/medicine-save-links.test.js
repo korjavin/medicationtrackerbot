@@ -367,13 +367,15 @@ describe('sending a save', () => {
       });
     }
     const sent = [];
-    server.beforeAppend = async (post) => { sent.push({ types: post.ops.map((o) => o.record_type_tag.split(':')[0]), bytes: JSON.stringify(post).length }); };
+    server.beforeAppend = async (post) => { sent.push({ types: post.ops.map((o) => o.record_type_tag.split(':')[0]), bytes: JSON.stringify(post).length, first: JSON.stringify(post.ops[0]).length }); };
     server.appendStatus = () => (sent.length > 1 ? 503 : 0);
     await d.flush().catch(() => {});
     expect(sent[0].types[0]).toBe('medication');
     expect(sent[0].types).not.toContain('medsched');
     // 900 KiB, sync.js FLUSH_MAX_BODY_BYTES: the server refuses a body over 1 MiB.
+    // Filled up to it: the next entry waiting would not have fitted.
     expect(sent[0].bytes).toBeLessThanOrEqual(900 * 1024);
+    expect(sent[0].bytes + sent[1].first).toBeGreaterThan(900 * 1024);
     server.appendStatus = null;
     at('20T09:00');
     await other.pull();
@@ -382,6 +384,29 @@ describe('sending a save', () => {
     for (const x of [d, other, d]) { await x.pull(); await x.flush(); }
     for (const x of [d, other]) expect(await x.card()).toMatchObject({ name: 'Renamed', schedule: daily('20:00') });
     expect(await d.rows()).toEqual(await other.rows());
+  }, 60000);
+
+  // Two bytes a letter: counted in letters, a request would be cut at another entry.
+  it('long notes in Cyrillic: every request is filled up to the size limit, in bytes', async () => {
+    const { server, d } = await phone();
+    const sent = [];
+    server.beforeAppend = async (post) => { sent.push({ tags: post.ops.map((o) => o.record_type_tag), bytes: JSON.stringify(post).length, first: JSON.stringify(post.ops[0]).length }); };
+    await d.port.put('medication', { recordId: 7, clientTs: 5, deleted: false, name: 'Testol' });
+    const notes = Array.from({ length: 80 }, (_, i) => ({ recordId: `note-${1000 + i}`, clientTs: 5, deleted: false, text: 'я'.repeat(8000) }));
+    for (const note of notes) await d.port.put('note', note);
+    const read = vi.spyOn(IDBObjectStore.prototype, 'get');
+    expect(await d.flush()).toBe(true);
+    expect(sent.flatMap((post) => post.tags)).toEqual(['medication:7', ...notes.map((n) => `note:${n.recordId}`)]);
+    expect(sent.length).toBeGreaterThan(1);
+    for (const [i, post] of sent.entries()) {
+      expect(post.bytes).toBeLessThanOrEqual(900 * 1024);
+      if (sent[i + 1]) expect(post.bytes + sent[i + 1].first).toBeGreaterThan(900 * 1024);
+    }
+    // The first request read as many bodies as pass the limit unencrypted, not all 81.
+    const reads = read.mock.contexts.filter((store) => store.name === 'records' && store.transaction.mode === 'readonly'
+      && [...store.transaction.objectStoreNames].includes('pending'));
+    const noteBytes = new TextEncoder().encode(JSON.stringify(notes[0])).length;
+    expect(reads.filter((store) => store.transaction === reads[0].transaction)).toHaveLength(1 + Math.ceil((900 * 1024) / noteBytes));
   }, 60000);
 
   it('a history bigger than a request goes in parts, and no part reads it all', async () => {
