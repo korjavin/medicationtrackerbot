@@ -68,8 +68,6 @@ class TodayWidget : AppWidgetProvider() {
          */
         internal const val PRESSES = "widget-presses"
         private const val SAVED = "saved"
-        /** On a saved Take: the reminder that came due meanwhile and did not ring. */
-        private const val SILENCED = "silenced"
         /** Takes the page has replayed since the stored list was made. */
         private const val ACKED = "acked"
         /** From this many presses on Take becomes Log: the queue drops its oldest at [Notifications.QUEUE_CAP]. */
@@ -250,10 +248,7 @@ class TodayWidget : AppWidgetProvider() {
             val at = intent.getLongExtra(EXTRA_AT, 0)
             if (clock() - at in 0 until 1000) return
             val all = saved(c)
-            val (undone, left) = all.partition { it.getLong("slotUnix") == slot && it.getLong("atMs") == at }
-            // Before the press goes: ended in between, it is silenced once more and the next Undo has it again.
-            // Not if one of its doses was taken elsewhere since (settle): its text names that one too.
-            undone.forEach { p -> p.optJSONObject(SILENCED)?.takeIf { covers(p, it) }?.let { Notifications.again(c, p.getString("host"), it) } }
+            val left = all.filterNot { it.getLong("slotUnix") == slot && it.getLong("atMs") == at }
             if (left.size < all.size) Log.i("TodayWidget", "undo stored=${save(c, left, undoable = true)}")
             refresh(c)
         }
@@ -309,20 +304,11 @@ class TodayWidget : AppWidgetProvider() {
             return safe
         }
 
-        private fun covers(press: JSONObject, row: JSONObject) =
-            tag(press.getLong("slotUnix")) == row.optString("tag") && strings(press, "medIds").containsAll(strings(row, "medIds"))
-
-        /**
-         * A saved Take has every dose of this reminder: it is not to ring. The press keeps it for [undo], since the
-         * page's next list no longer has it. Never opens the store while locked.
-         */
-        internal fun silences(c: Context, host: String, row: JSONObject): Boolean = runCatching {
-            if (!unlocked(c)) return false
-            val presses = saved(c)
-            val press = presses.firstOrNull { it.getString("host") == host && covers(it, row) } ?: return false
-            press.put(SILENCED, row)
-            save(c, presses, undoable = false)
-            true
+        /** A saved Take has every dose of this reminder: it is not to ring again. Never opens the store while locked. */
+        internal fun covers(c: Context, host: String, row: JSONObject): Boolean = runCatching {
+            unlocked(c) && saved(c).any {
+                it.getString("host") == host && tag(it.getLong("slotUnix")) == row.optString("tag") && strings(it, "medIds").containsAll(strings(row, "medIds"))
+            }
         }.getOrDefault(false)
 
         private fun plan(c: Context) = store(c).getString(LIST, null)
