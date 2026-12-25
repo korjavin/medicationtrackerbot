@@ -392,14 +392,17 @@ def row_missed(): two_changes(LON, '2026-12-31 06:30:00', False, '07:00', ['31 0
 def row_straight(): two_changes(BER, '2026-12-31 13:30:00', True, '08:00', ['31 20:00 Alpha', '32 08:00 Alpha'])  # example 1
 
 
-def row_unopened():
+def row_unopened(ended=False):
     """West, the app not opened after landing. Expected as today: Berlin's moments go on: Doxy 16:30, Aspirin 02:00, Zinc 07:00 New York. Opened the next morning at 08:01."""
-    cure_begin(); fly(NYC, '2026-12-29 16:10:00'); rowsnow('landed, not opened')
+    cure_begin()
+    if ended: leave(); closeapp(); check(not pid(), 'setup: the app is ended', pid()); clock('2026-12-29 16:10:00'); time.sleep(5); setzone(NYC); time.sleep(30); log('landed, pid', pid())
+    else: fly(NYC, '2026-12-29 16:10:00')
+    rowsnow('landed, not opened')
     if follows(stored())[NYC]:  # better than expected: the plan moved by itself, so the local hours must ring
         log('UNOPENED: the plan is already in the new zone'); silent('unopened-1300', '29 13:00 Zinc', NYC, FLOWN_W[1:]); silent('unopened-old-doxy', '29 22:30 Doxy', BER)
         hear('29 22:30 Doxy', NYC); silent('unopened-old-aspirin', '30 08:00 Aspirin', BER); hear('30 08:00 Aspirin', NYC); asked = [*FLOWN_W, ('29 22:30 Doxy', NYC), ('30 08:00 Aspirin', NYC)]
         front(); web(); time.sleep(6); expect('U1', read('U1-first-opened', NYC), NYC, WEST, ['Zinc', 'Cipro', 'Doxy', 'Aspirin'], asked); hear('30 13:00 Zinc', NYC)
-        due_after_open('U2-zinc', NYC, '30 13:00 Zinc', WEST, ['Zinc', 'Cipro', 'Doxy', 'Aspirin', 'Zinc']); return ledger('unopened', [*STARTED, *asked, ('30 13:00 Zinc', NYC)])
+        due_after_open('U2-zinc', NYC, '30 13:00 Zinc', WEST, ['Zinc', 'Cipro', 'Doxy', 'Aspirin', 'Zinc']); return ledger('not opened', [*STARTED, *asked, ('30 13:00 Zinc', NYC)])
     silent('unopened-1300', '29 13:00 Zinc', NYC, FLOWN_W[1:]); hear('29 22:30 Doxy', BER); silent('unopened-2230', '29 22:30 Doxy', NYC)
     hear('30 08:00 Aspirin', BER); hear('30 13:00 Zinc', BER); rowsnow('still not opened'); silent('unopened-0800', '30 08:00 Aspirin', NYC, [('30 13:00 Zinc', BER)])
     front(); web(); time.sleep(6); e = read('U1-first-opened', NYC)
@@ -408,7 +411,12 @@ def row_unopened():
     expect('U1', e, NYC, next_, ['Zinc', 'Cipro', 'Doxy', 'Aspirin', 'Zinc'], asked)
     silent('no-second-zinc', '30 13:00 Zinc', NYC, asked); hear('30 17:00 Cipro', NYC)
     due_after_open('U2-cipro', NYC, '30 17:00 Cipro', next_, ['Zinc', 'Cipro', 'Doxy', 'Aspirin', 'Zinc', 'Cipro'])
-    ledger('unopened', [*STARTED, *asked, ('30 17:00 Cipro', NYC)])
+    ledger('not opened', [*STARTED, *asked, ('30 17:00 Cipro', NYC)])
+
+
+def row_ended():
+    """As unopened, but Android has ended the app before the landing, as on a long flight."""
+    row_unopened(True)
 
 
 def row_control():
