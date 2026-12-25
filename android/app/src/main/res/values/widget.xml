@@ -11,6 +11,8 @@
     <color name="wd_fg_2">#2D544F</color>
     <color name="wd_danger">#A8442C</color>
     <color name="wd_line">#290F5042</color>
+    <color name="wd_ok">#1F6B52</color>
+    <color name="wd_btn">#CFE6DD</color>
 
     <style name="Widget.Wd.Frame" parent="">
         <item name="android:background">@drawable/widget_bg</item>
@@ -41,6 +43,26 @@
         <item name="android:textColor">@color/wd_fg_2</item>
         <item name="android:ellipsize">end</item>
         <item name="android:includeFontPadding">false</item>
+    </style>
+    <!-- 48dp high; the background, colour and word are set per row (TodayWidget.button). -->
+    <style name="Widget.Wd.Button" parent="android:Widget.Material.Button">
+        <item name="android:fontFamily">sans-serif</item>
+        <item name="android:textFontWeight">600</item>
+        <item name="android:textSize">15sp</item>
+        <item name="android:textColor">@color/wd_fg_1</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="android:maxLines">1</item>
+        <item name="android:minWidth">80dp</item>
+        <item name="android:minHeight">48dp</item>
+        <item name="android:paddingHorizontal">16dp</item>
+        <item name="android:paddingVertical">0dp</item>
+        <item name="android:stateListAnimator">@null</item>
+        <item name="android:background">@drawable/widget_btn</item>
+    </style>
+    <!-- Never cut with "…": the end is the important part. -->
+    <style name="Widget.Wd.Note" parent="Widget.Wd.Meta">
+        <item name="android:textColor">@color/wd_danger</item>
+        <item name="android:ellipsize">none</item>
     </style>
     <style name="Widget.Wd.Updated" parent="Widget.Wd.Meta">
         <item name="android:textSize">12sp</item>

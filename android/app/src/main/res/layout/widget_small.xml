@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- 2 x 2: the oldest open time only; "+N" counts the others. -->
+<!-- 2 x 2: the first row only; "+N" counts the others. The name gives way, the button does not. -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@android:id/background"
     style="@style/Widget.Wd.Frame"
@@ -40,7 +40,25 @@
         android:id="@+id/wd_name"
         style="@style/Widget.Wd.Name"
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
+        android:layout_height="0dp"
         android:layout_marginTop="2dp"
+        android:layout_weight="1"
         android:maxLines="2" />
+
+    <!-- A Take a full phone could not queue, in place of the button. -->
+    <TextView
+        android:id="@+id/wd_note"
+        style="@style/Widget.Wd.Note"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:maxLines="3"
+        android:text="Phone full, not saved yet"
+        android:visibility="gone" />
+
+    <Button
+        android:id="@+id/wd_btn"
+        style="@style/Widget.Wd.Button"
+        android:layout_width="match_parent"
+        android:layout_height="48dp"
+        android:visibility="gone" />
 </LinearLayout>

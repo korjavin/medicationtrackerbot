@@ -1,0 +1,40 @@
+{
+  "accepted": [
+    {"why": "a Take of one medicine", "press": {"id": "p1", "action": "take", "tag": "s:1790000000", "slotUnix": 1790000000, "medIds": ["m"], "atUnix": 1790000060}},
+    {"why": "no tag", "press": {"id": "p1", "action": "take", "slotUnix": 1790000000, "medIds": ["m"], "atUnix": 1790000060}},
+    {"why": "whole numbers written as decimals", "press": {"id": "p1", "action": "take", "tag": "s:1790000000", "slotUnix": 1790000000.0, "medIds": ["m"], "atUnix": 1790000060.0}},
+    {"why": "pressed before its time", "press": {"id": "p1", "action": "take", "tag": "s:1790000000", "slotUnix": 1790000000, "medIds": ["m"], "atUnix": 1789999000}},
+    {"why": "50 medicines", "press": {"id": "p1", "action": "take", "tag": "s:1790000000", "slotUnix": 1790000000, "medIds": ["m0", "m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8", "m9", "m10", "m11", "m12", "m13", "m14", "m15", "m16", "m17", "m18", "m19", "m20", "m21", "m22", "m23", "m24", "m25", "m26", "m27", "m28", "m29", "m30", "m31", "m32", "m33", "m34", "m35", "m36", "m37", "m38", "m39", "m40", "m41", "m42", "m43", "m44", "m45", "m46", "m47", "m48", "m49"], "atUnix": 1790000060}},
+    {"why": "the longest ids", "press": {"id": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "action": "take", "tag": "s:1790000000", "slotUnix": 1790000000, "medIds": ["xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"], "atUnix": 1790000060}},
+    {"why": "a measure tag with a letter in it", "press": {"id": "p1", "action": "take", "tag": "bp:17a", "slotUnix": 1790000000, "medIds": ["m"], "atUnix": 1790000060}}
+  ],
+  "refused": [
+    {"why": "no id", "press": {"action": "take", "tag": "s:1790000000", "slotUnix": 1790000000, "medIds": ["m"], "atUnix": 1790000060}},
+    {"why": "an id that is a number", "press": {"id": 7, "action": "take", "tag": "s:1790000000", "slotUnix": 1790000000, "medIds": ["m"], "atUnix": 1790000060}},
+    {"why": "an empty id", "press": {"id": "", "action": "take", "tag": "s:1790000000", "slotUnix": 1790000000, "medIds": ["m"], "atUnix": 1790000060}},
+    {"why": "an id too long", "press": {"id": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "action": "take", "tag": "s:1790000000", "slotUnix": 1790000000, "medIds": ["m"], "atUnix": 1790000060}},
+    {"why": "an id with a space", "press": {"id": "p 1", "action": "take", "tag": "s:1790000000", "slotUnix": 1790000000, "medIds": ["m"], "atUnix": 1790000060}},
+    {"why": "no action", "press": {"id": "p1", "tag": "s:1790000000", "slotUnix": 1790000000, "medIds": ["m"], "atUnix": 1790000060}},
+    {"why": "an unknown action", "press": {"id": "p1", "action": "Take", "tag": "s:1790000000", "slotUnix": 1790000000, "medIds": ["m"], "atUnix": 1790000060}},
+    {"why": "a measure tag", "press": {"id": "p1", "action": "take", "tag": "bp:1790000000", "slotUnix": 1790000000, "medIds": ["m"], "atUnix": 1790000060}},
+    {"why": "a weight tag", "press": {"id": "p1", "action": "take", "tag": "wt:1790000000", "slotUnix": 1790000000, "medIds": ["m"], "atUnix": 1790000060}},
+    {"why": "no slot", "press": {"id": "p1", "action": "take", "tag": "s:1790000000", "medIds": ["m"], "atUnix": 1790000060}},
+    {"why": "a slot of zero", "press": {"id": "p1", "action": "take", "tag": "s:1790000000", "slotUnix": 0, "medIds": ["m"], "atUnix": 1790000060}},
+    {"why": "a negative slot", "press": {"id": "p1", "action": "take", "tag": "s:1790000000", "slotUnix": -1, "medIds": ["m"], "atUnix": 1790000060}},
+    {"why": "a slot between two seconds", "press": {"id": "p1", "action": "take", "tag": "s:1790000000", "slotUnix": 1790000000.5, "medIds": ["m"], "atUnix": 1790000060}},
+    {"why": "a slot in a string", "press": {"id": "p1", "action": "take", "tag": "s:1790000000", "slotUnix": "1790000000", "medIds": ["m"], "atUnix": 1790000060}},
+    {"why": "a null slot", "press": {"id": "p1", "action": "take", "tag": "s:1790000000", "slotUnix": null, "medIds": ["m"], "atUnix": 1790000060}},
+    {"why": "no time", "press": {"id": "p1", "action": "take", "tag": "s:1790000000", "slotUnix": 1790000000, "medIds": ["m"]}},
+    {"why": "a time of zero", "press": {"id": "p1", "action": "take", "tag": "s:1790000000", "slotUnix": 1790000000, "medIds": ["m"], "atUnix": 0}},
+    {"why": "a time between two seconds", "press": {"id": "p1", "action": "take", "tag": "s:1790000000", "slotUnix": 1790000000, "medIds": ["m"], "atUnix": 1790000060.5}},
+    {"why": "a time in a string", "press": {"id": "p1", "action": "take", "tag": "s:1790000000", "slotUnix": 1790000000, "medIds": ["m"], "atUnix": "1790000060"}},
+    {"why": "no medicines", "press": {"id": "p1", "action": "take", "tag": "s:1790000000", "slotUnix": 1790000000, "atUnix": 1790000060}},
+    {"why": "an empty list", "press": {"id": "p1", "action": "take", "tag": "s:1790000000", "slotUnix": 1790000000, "medIds": [], "atUnix": 1790000060}},
+    {"why": "medicines in a string", "press": {"id": "p1", "action": "take", "tag": "s:1790000000", "slotUnix": 1790000000, "medIds": "m", "atUnix": 1790000060}},
+    {"why": "51 medicines", "press": {"id": "p1", "action": "take", "tag": "s:1790000000", "slotUnix": 1790000000, "medIds": ["m0", "m1", "m2", "m3", "m4", "m5", "m6", "m7", "m8", "m9", "m10", "m11", "m12", "m13", "m14", "m15", "m16", "m17", "m18", "m19", "m20", "m21", "m22", "m23", "m24", "m25", "m26", "m27", "m28", "m29", "m30", "m31", "m32", "m33", "m34", "m35", "m36", "m37", "m38", "m39", "m40", "m41", "m42", "m43", "m44", "m45", "m46", "m47", "m48", "m49", "m50"], "atUnix": 1790000060}},
+    {"why": "a null among the medicines", "press": {"id": "p1", "action": "take", "tag": "s:1790000000", "slotUnix": 1790000000, "medIds": ["m", null], "atUnix": 1790000060}},
+    {"why": "a number among the medicines", "press": {"id": "p1", "action": "take", "tag": "s:1790000000", "slotUnix": 1790000000, "medIds": ["m", 7], "atUnix": 1790000060}},
+    {"why": "an empty medicine id", "press": {"id": "p1", "action": "take", "tag": "s:1790000000", "slotUnix": 1790000000, "medIds": ["m", ""], "atUnix": 1790000060}},
+    {"why": "a medicine id too long", "press": {"id": "p1", "action": "take", "tag": "s:1790000000", "slotUnix": 1790000000, "medIds": ["m", "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"], "atUnix": 1790000060}}
+  ]
+}
