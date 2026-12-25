@@ -1610,7 +1610,7 @@ async function pullTail(ctx) {
       return false;
     }
     if (!body.next) {
-      if (caughtUp) { tailPulls += 1; reachedTail = request; }
+      if (caughtUp) { tailPulls += 1; reachedTail = Math.max(reachedTail, request); }
       if (storeFailed) { storeFailed = null; resetBootstrapBackoff(); }
     }
     notifyRecordsChanged(applied, ORIGIN_EXTERNAL);
