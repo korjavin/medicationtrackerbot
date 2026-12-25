@@ -1,0 +1,22 @@
+id: telegram-late-message-keeps-its-time
+title: What you tell the Telegram assistant is stored with the time you sent it
+platforms: [web, android, ios]
+preconditions:
+  - An account with the Telegram bot linked and the AI allowed for Telegram
+  - No app is open; a medicine with a daily evening dose, its stock tracked
+steps:
+  - "Send \"took my pill\" at 19:30, open the app at 23:30"
+  - "Send \"BP 120/80 now\", \"an hour ago I weighed 81\" and \"ate 2 eggs\" the same way"
+  - "Send one of them at 23:30 and open the app after midnight; also with an account time zone other than the device's"
+  - "Send \"took my pill today at 22:00\" in the evening, open the app the next evening after 22:00"
+  - "Send \"I have 20 left\", then \"took one\", open the app later"
+invariants:
+  - "A dose, blood pressure, weight, meal or tracker entry gets the time the message was sent; \"an hour ago\", \"today\" and \"yesterday\" count from it"
+  - "\"Today 22:00\" is the day the message was sent; the next evening's dose stays open"
+  - The stock counts the doses told after the count, not those told before it
+  - "Known limits: a note or a workout gets the time the app stored it; a dose corrected in the app after the message was sent can be changed by it (med-42ux)"
+covered_by:
+  web: web/cloud/js/tests/inbox-apply.test.js
+  android: web/cloud/js/tests/inbox-apply.test.js  # shared web code, no native part
+  ios: web/cloud/js/tests/inbox-apply.test.js  # shared web code, no native part
+source: [med-ja4d]

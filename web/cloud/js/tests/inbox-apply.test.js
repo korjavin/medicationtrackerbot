@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createIntakeDomain, dosesAtInstant, earlyDoseQuestion, earlyDoseText } from '../../../domain/medintake.js';
 import { boundary } from '../../../domain/lineage.js';
 import { createMedicationsDomain } from '../../../domain/medications.js';
+import { createTrackersDomain } from '../../../domain/trackers.js';
 import { createTzPlanDomain } from '../../../domain/tzplan.js';
 import { applyIntakeSlotAction, OUT_OF_DATE_TEXT, applyWorkoutSessionAction, applyMeasureReminderAction, applyTGCommand, applyTGPhoto, applyTGText as applyClaimedTGText, createInboxApplier, createInboxRouter, makeTGPrefsPort, makeTGHistoryPort, INTAKE_SLOT_ACTION, TG_COMMAND, TG_PHOTO, TG_TEXT, VITALS_IMPORT, WORKOUT_SESSION_ACTION, MEASURE_REMINDER_ACTION } from '../inbox-apply.js';
 import { createRemindersDomain, DONT_BUG_MS } from '../../../domain/reminders.js';
@@ -2675,7 +2676,7 @@ describe('inbox-apply.js — the assistant says Done only when it saved (med-w6g
         }));
         const editReply = vi.fn(async () => {});
         const applier = () => createInboxApplier({ accountId: 'a' }, { records, now: () => DRAIN_MS, editReply });
-        const send = () => applier()({ kind: TG_TEXT, text: `took my pill ${SECRET}`, at_unix: MSG_UNIX, reply_message_id: REPLY_ID }, 9);
+        const send = (atUnix = MSG_UNIX) => applier()({ kind: TG_TEXT, text: `took my pill ${SECRET}`, at_unix: atUnix, reply_message_id: REPLY_ID }, 9);
         const dose = async (id) => (await records.list('intake')).find((r) => r.recordId === id).status;
         const count = async (type) => (await records.list(type)).filter((r) => !r.deleted).length;
         return { records, editReply, applier, send, sent, dose, count };
@@ -3017,7 +3018,7 @@ describe('inbox-apply.js — the assistant says Done only when it saved (med-w6g
     ])('a success does not cover for another request: %s', async (_name, script) => {
         for (const verbosity of both) {
             const t = setup([...script, say('Try again!')], { verbosity });
-            await t.send();
+            await t.send(DRAIN_MS / 1000); // after every time these calls name
             expectReply(t.editReply, UNSURE_TEXT);
         }
     });
@@ -3080,7 +3081,7 @@ describe('inbox-apply.js — the assistant says Done only when it saved (med-w6g
         expect(content).toMatch(/scheduled dose as taken or skipped, call medications\.doses\.act/);
     });
 
-    // The message is read at midnight in Halifax: "at 11 pm" sent as today's 23:00
+    // The message is sent and read at midnight in Halifax: "at 11 pm" sent as today's 23:00
     // is still ahead and refused (bd med-ls9g). Only the same clock time on
     // another day makes it good, one save for each refusal.
     describe('a time refused as still ahead', () => {
@@ -3107,7 +3108,7 @@ describe('inbox-apply.js — the assistant says Done only when it saved (med-w6g
             [v, 'two planned doses in one call', [turn(retime(RIGHT, AHEAD)), turn(retime(RIGHT, RIGHT))], 0],
         ]))('and saved with the same clock time is saved (%s): %s', async (verbosity, _name, script, doses) => {
             const t = setup([...script, say('Noted')], { verbosity, seedMore: { medication: [...seed().medication, prn, other], settings: [{ recordId: 'settings', deleted: false, timezone: 'America/Halifax' }] } });
-            await t.send();
+            await t.send(DRAIN_MS / 1000);
             expectReply(t.editReply, verbosity === 'generic' ? DONE_TEXT : `Noted\n\n${SAVED_LINE}`);
             const mine = (await t.records.list('intake')).filter((r) => r.medication_id === 'med-prn');
             expect(mine.map((r) => r.taken_at)).toEqual(Array(doses).fill('2026-01-01T03:00:00.000Z'));
@@ -3139,7 +3140,7 @@ describe('inbox-apply.js — the assistant says Done only when it saved (med-w6g
             [v, 'a reading with another value saved', [turn(bp({ measured_at: AHEAD })), turn(bp({ measured_at: RIGHT, systolic: 150 }))]],
         ]))('stays uncertain (%s): %s', async (verbosity, _name, script, text = UNSURE_TEXT) => {
             const t = setup([...script, say('All logged!')], { verbosity, seedMore: { medication: [...seed().medication, prn, other], settings: [{ recordId: 'settings', deleted: false, timezone: 'America/Halifax' }] } });
-            await t.send();
+            await t.send(DRAIN_MS / 1000);
             expectReply(t.editReply, text);
         });
     });
@@ -4055,6 +4056,123 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
             p.stock = async () => (await vaultRecords.list('medication')).find((m) => m.recordId === 'med-a').inventory_count;
             return p;
         }
+        // bd med-ja4d — a message waits until an app is open. What it reports happened
+        // when it was sent; only the order of the rows (clientTs) is the app's time.
+        describe('a message handled late', () => {
+            const day = (d, time) => Date.parse(`2026-01-0${d}T${time}Z`) / 1000;
+            const withPath = (turn, path_params) => {
+                const f = turn.tool_calls[0].function;
+                f.arguments = JSON.stringify({ ...JSON.parse(f.arguments), path_params });
+                return turn;
+            };
+            async function late(script, { sent, handled, times = '["19:00"]', timezone = 'UTC', records, events } = {}) {
+                const store = records || await planned({ times: `{"type":"daily","times":${times}}` });
+                await store.put('settings', { recordId: 'settings', timezone, clientTs: 1, deleted: false });
+                vi.setSystemTime(handled * 1000);
+                return run(script, { records: store, events, text: free('took my pill', sent - MSG_UNIX) });
+            }
+            // Every write that may leave its time out, or say it relative to the message.
+            const eggs = { description: '2 eggs' };
+            const reading = { systolic: 120, diastolic: 80 };
+            const anHourAgo = [
+                { content: null, tool_calls: [{ id: 'h', function: { name: 'mcp_help', arguments: '{}' } }] },
+                (messages) => call('health.bp.create', { ...reading, measured_at: iso(Date.parse(/"current_time":"([^ "]+)/.exec(messages.at(-1).content)[1]) / 1000 - 3600) }),
+            ];
+            const reports = (dose) => [
+                ['doses.act without a time', 'intake', [act(dose)]],
+                ['doses.act "now"', 'intake', [call('medications.doses.act', { action: 'take', occ_ids: [dose], taken_at: 'now' })]],
+                ['confirm_schedule', 'intake', [call('medications.confirm_schedule', { intake_ids: [dose] })]],
+                ['intake.update', 'intake', [call('medications.intake.update', { updates: [{ id: dose, status: 'TAKEN' }] })]],
+                ['log_past "now"', 'intake', [call('medications.log_past', { medication_id: 'med-prn', taken_at: 'now' })]],
+                ['blood pressure "now"', 'bp', [call('health.bp.create', { ...reading, measured_at: 'now' })]],
+                ['blood pressure an hour before', 'bp', anHourAgo, -3600],
+                ['weight "now"', 'weight', [call('health.weight.create', { weight: 81, measured_at: 'now' })]],
+                ['a meal without a time', 'foodlog', [call('food.log.from_description', eggs)]],
+                ['a meal "now"', 'foodlog', [call('food.log.create', { name: 'egg', weight: 50, calories: 70, eaten_at: 'now' })]],
+                ['a tracker tap', 'trackerlog', [withPath(call('trackers.log', {}), { tracker: 'water' })]],
+            ];
+            it.each([
+                ['the same evening', 'UTC', day(1, '19:30:00'), day(1, '23:30:00'), day(1, '19:00:00')],
+                ['after midnight', 'UTC', day(1, '23:30:00'), day(2, '00:30:00'), day(1, '19:00:00')],
+                ['an account in New York, the device on UTC', 'America/New_York', day(2, '00:30:00'), day(2, '04:30:00'), day(2, '00:00:00')],
+                ['on a device whose clock is behind', 'UTC', day(1, '19:30:00'), day(1, '18:15:00'), day(1, '19:00:00')],
+            ])('is stored with the time it was sent: %s', async (_name, timezone, sent, handled, slot) => {
+                for (const [name, type, script, shift = 0] of reports(`intake-med-a-${slot}`)) {
+                    const records = await planned({ times: '{"type":"daily","times":["19:00"]}' });
+                    await createTrackersDomain({ records, now: () => SLOT_UNIX * 1000, timeZone: timezone })
+                        .create({ name: 'water', kind: 'count', step: 1, target: { op: 'atLeast', value: 5, period: 'day' } });
+                    const p = await late(script, { sent, handled, timezone, records });
+                    const rows = (await records.list(type)).filter((r) => type !== 'intake' || r.status === 'TAKEN');
+                    expect([name, rows.map((r) => r.taken_at || r.measured_at || r.eaten_at || r.at)]).toEqual([name, [iso(sent + shift)]]);
+                    expect(rows[0].clientTs).toBeGreaterThanOrEqual(handled * 1000); // the real order of the writes
+                    if (type === 'intake') expect(Date.parse(rows[0].acted_at)).toBe(rows[0].clientTs);
+                    expect([name, p.replies()]).toEqual([name, [DONE_TEXT]]);
+                }
+            });
+
+            it('a check is made for the day it was sent', async () => {
+                const records = await planned();
+                await createTrackersDomain({ records, now: () => SLOT_UNIX * 1000, timeZone: 'UTC' })
+                    .create({ name: 'floss', kind: 'check', target: { op: 'atLeast', value: 1, period: 'day' } });
+                await late([withPath(call('trackers.log', {}), { tracker: 'floss' })], { sent: day(1, '23:30:00'), handled: day(2, '00:30:00'), records });
+                expect((await records.list('trackerlog')).map((r) => r.recordId.slice(-10))).toEqual(['2026-01-01']);
+            });
+
+            it.each([
+                ['"today 19:10"', 'today 19:10', '2026-01-01T19:10:00.000Z'],
+                ['"yesterday 20:00"', 'yesterday 20:00', '2025-12-31T20:00:00.000Z'],
+            ])('%s is the day it was sent, also after midnight and on a device whose clock is behind', async (_name, taken_at, want) => {
+                for (const handled of [day(2, '00:30:00'), day(1, '18:15:00')]) {
+                    const p = await late([call('medications.log_past', { medication_id: 'med-prn', taken_at })], { sent: day(1, '19:30:00'), handled });
+                    expect((await p.records.list('intake')).map((r) => r.taken_at)).toEqual([want]);
+                    expect(p.replies()).toEqual([DONE_TEXT]);
+                }
+            });
+
+            it('"today 22:00" sent on the 1st, handled on the 2nd at 23:00: the dose of the 1st, never that of the 2nd', async () => {
+                const take = (d) => call('medications.doses.act', { action: 'take', occ_ids: [`intake-med-a-${day(d, '22:00:00')}`], taken_at: 'today 22:00' });
+                const when = { sent: day(1, '22:30:00'), handled: day(2, '23:00:00'), times: '["22:00"]' };
+                const right = await late([take(1)], when);
+                expect((await right.taken()).map((r) => [r.recordId, r.taken_at])).toEqual([[`intake-med-a-${day(1, '22:00:00')}`, '2026-01-01T22:00:00.000Z']]);
+                const wrong = await late([take(2)], when);
+                expect(await wrong.taken()).toEqual([]);
+                expect(await wrong.stock()).toBe(30);
+                expect(wrong.replies()).toEqual([NOT_SAVED_TEXT]);
+            });
+
+            // The stock is the last count, plus refills and minus doses after it.
+            it.each([
+                ['a count, then a dose', ['count', 'dose'], 19],
+                ['a dose, then a count', ['dose', 'count'], 20],
+                ['a refill, then a dose', ['refill', 'dose'], 34],
+                ['a dose, then a refill', ['dose', 'refill'], 34],
+            ])('the stock keeps the order they were told in: %s', async (_name, order, want) => {
+                const sent = day(1, '19:30:00');
+                const vaultAndCalls = async () => {
+                    const records = await planned();
+                    // Stock routes take a number for an id, as the app makes them.
+                    const id = 7;
+                    await records.put('medication', { ...(await records.list('medication')).find((m) => m.recordId === 'med-a'), recordId: id, schedule: '{"type":"daily","times":["19:00"]}' });
+                    const calls = {
+                        count: withPath(call('medications.stock_audit', { count: 20 }), { id }),
+                        refill: withPath(call('medications.restock', { quantity: 5 }), { id }),
+                        dose: act(`intake-${id}-${day(1, '19:00:00')}`),
+                    };
+                    const stock = async () => (await records.list('medication')).find((m) => m.recordId === id).inventory_count;
+                    return { records, stock, script: order.map((k) => calls[k]) };
+                };
+                const one = await vaultAndCalls();
+                await late(one.script, { sent, handled: day(1, '23:30:00'), records: one.records });
+                expect(await one.stock()).toBe(want);
+
+                const two = await vaultAndCalls();
+                await late([two.script[0]], { sent: sent - 600, handled: day(1, '23:30:00'), records: two.records });
+                // An ignored event first, so that the second message has a number of its own.
+                await late([two.script[1]], { sent, handled: day(1, '23:31:00'), records: two.records, events: [{ kind: 'newer' }] });
+                expect(await two.stock()).toBe(want);
+            });
+        });
+
         async function expectOnce(p, text) {
             expect((await p.taken()).map((r) => r.recordId)).toEqual([PLANNED]);
             expect(await p.stock()).toBe(29);
@@ -4353,6 +4471,7 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
             it.each([
                 ['doses.act', call('medications.doses.act', { action: 'skip', occ_ids: [at(EVENING)] })],
                 ['intake.update', call('medications.intake.update', { updates: [{ id: at(EVENING), status: 'SKIPPED' }] })],
+                ['medications.skip', call('medications.skip', { intake_id: at(EVENING) })],
             ])('skipping it needs no word (%s)', async (_name, skip) => {
                 const records = await vaultAt();
                 const domain = createIntakeDomain({ records, now: () => DRAIN_MS - 1000, timeZone: 'UTC', via: 'app' });

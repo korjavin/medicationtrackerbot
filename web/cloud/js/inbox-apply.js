@@ -1687,8 +1687,10 @@ export function createInboxApplier(ctx, { records: recordsOverride, now = Date.n
   const agent = agentOverride || (() => {
     const settings = createSettingsDomain({ records, now, timeZone });
     const router = createInboxRouter(ctx, { records, now, timeZone });
-    // "Ahead" is ahead of the message, not of a late drain.
-    const dispatcher = createDispatcher({ router, now, saidAt: () => (currentTGRun ? currentTGRun.sentMs : now()) });
+    // The time is the message's, not a late drain's; also on a device whose clock
+    // is behind, where the smaller of the two would refuse "today 19:10" as ahead.
+    // Each write call is a millisecond later, so that a count and a dose keep their order.
+    const dispatcher = createDispatcher({ router, now, saidAt: () => (currentTGRun ? currentTGRun.sentMs + currentTGRun.calls.length : now()) });
     const aiClient = createAIClient({ settingsDomain: settings });
     return createTGAgent({ chat: (a) => aiClient.chat(a), dispatcher, prefs, history, onEvent: noteTGEvent, checkIn: () => keepClaim(currentTGRun) });
   })();

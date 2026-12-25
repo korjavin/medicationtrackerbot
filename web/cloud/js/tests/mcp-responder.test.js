@@ -553,6 +553,20 @@ describe('mcp-responder dispatch', () => {
           .toMatchObject([{ taken_at: '2026-12-24T18:30:00.000Z', scheduled_at: '2026-12-24T19:00:00.000Z' }]);
       });
 
+      // Only the Telegram assistant asks first and knows when a message was sent
+      // (saidAt; bd med-8mv2, med-ja4d): here a dose hours ahead is taken, now.
+      it.each([
+        ['doses.act', (dose) => ['medications.doses.act', { action: 'take', occ_ids: [dose] }]],
+        ['trigger_next_intake', () => ['medications.trigger_next_intake', {}]],
+      ])('voice and MCP take a planned dose three hours ahead: stored with the present time (%s)', async (_name, take) => {
+        allowConsoleNoise(); // no relay here to cancel the reminder at
+        const { records, call } = await setup({ account: 'Europe/Berlin', device: 'UTC', at: '2026-12-24T16:00:00Z' });
+        const { id } = (await call('medications.create', { name: 'A', dosage: '1', schedule: '{"type":"daily","times":["20:00"]}' })).result;
+        const dose = `intake-${id}-${Date.parse('2026-12-24T19:00:00Z') / 1000}`;
+        await call(...take(dose));
+        expect((await records.list('intake')).filter((r) => r.status === 'TAKEN')).toMatchObject([{ recordId: dose, taken_at: '2026-12-24T16:00:00.000Z' }]);
+      });
+
       it.each([
         ['Berlin 00:30', BERLIN, '2026-12-25', '2026-12-26'],
         ['Tokyo 08:30', { account: 'Asia/Tokyo', device: 'UTC', at: '2026-12-24T23:30:00Z' }, '2026-12-25', '2026-12-26'],
