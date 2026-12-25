@@ -14,6 +14,7 @@ import {
 } from 'vitest';
 import { loadFrontendEnv, createMockResponse } from './helpers/frontend-harness.js';
 import { cancelReminderRecompute } from '../../../cloud/js/reminders.js';
+import { drainNotificationActions } from '../../../cloud/js/notification-actions.js';
 import { allowConsoleNoise } from './helpers/setup.js';
 import { useShellLog } from './helpers/shell-log.js';
 
@@ -31,6 +32,7 @@ const MODULES = useShellLog().modules({
     '/js/apishim.js': () => import('../../../cloud/js/apishim.js'),
     '/js/sync.js': () => import('../../../cloud/js/sync.js'),
     '/js/local-policy.js': () => import('../../../cloud/js/local-policy.js'),
+    '/js/notification-actions.js': () => import('../../../cloud/js/notification-actions.js'),
 });
 
 function deleteDb() {
@@ -97,7 +99,8 @@ describe('iOS visual QA driver (med-y5xx.1)', () => {
     async function load(scene, clock) {
         const { window } = env;
         window.history.replaceState({}, '', `/?qa=${scene}${clock ? `&clock=${clock}` : ''}`);
-        window.eval(DRIVER_SRC);
+        window.__wgImport = (spec) => MODULES[spec](); // jsdom has no loader for import()
+        window.eval(DRIVER_SRC.replace(/(?<![.\w])import\(/g, '__wgImport('));
         // The domain (apishim, imported in Node's realm) reads Node's Date, not
         // the page's: share the driver's pinned clock (and a clockAdvance) so
         // dose states don't follow the real wall clock (med-zavo).
@@ -724,6 +727,16 @@ describe('iOS visual QA driver (med-y5xx.1)', () => {
         expect(await load(scene.name)).toMatchObject({ ok: false, error: expect.stringContaining('Join and erase') });
         expect(answer).not.toHaveBeenCalled();
     }, 20000);
+
+    // The app drains the shell's queue on its own (boot, 2 s after a write). A
+    // scene's drain that comes meanwhile joins that one and never reads its presses.
+    it('says so when the app\'s own drain kept a scene\'s presses from being read (med-3kp4)', async () => {
+        expect(await load('today')).toBeNull();
+        const queue = new Promise((r) => { setTimeout(r, 3000, []); }); // the scene's drain has joined by then
+        const app = drainNotificationActions(null, { local: { actions: () => queue }, relay: false });
+        expect(await load('today-take-not-logged-several')).toMatchObject({ ok: false, error: expect.stringContaining('presses were not read') });
+        await app;
+    }, 40000);
 
     it.each(['sleep', 'steps', 'hr', 'spo2', 'missing'])('rejects incorrect rendered Health values (%s) while the API remains correct', async (defect) => {
         const { window } = env;
