@@ -700,6 +700,17 @@ def row_switch():
     nav('Today'); settings(); readlock('1.0, settings reopened', (0, 5)); sh(f'am force-stop {PKG}'); opened(True); settings(); readlock('1.0, app restarted', (0, 5))
 
 
+def row_boxes():
+    """Is any checked box reported as checked? Raw accessibility lines, off and on."""
+    def raw(when):
+        sh('rm -f /sdcard/ui.xml'); sh('uiautomator dump /sdcard/ui.xml', timeout=40); x = adb('exec-out', 'cat', '/sdcard/ui.xml', raw=True).decode(errors='replace')
+        open(f'{OUT}/boxes-{when}.xml', 'w').write(x); shot('boxes-' + when)
+        for l in re.findall(r'<node [^>]*(?:CheckBox|ToggleButton|Switch|checkable="true")[^>]*>', x): log('BOX', when, l)
+    adb('uninstall', PKG); install(NEW); start(); time.sleep(12); raw('firstrun-off'); tap(any='Medications.*'); time.sleep(2); raw('firstrun-on')
+    sh(f'am force-stop {PKG}'); start(); firstrun(); nav('Meds'); tap(any='Add medication'); time.sleep(2)
+    tap(id='med-track-inventory'); time.sleep(3); raw('stock-tapped'); tap(id='med-track-inventory'); time.sleep(3); raw('stock-tapped-again')
+
+
 def main():
     global H
     adb('root'); time.sleep(3); adb('wait-for-device'); sh('logcat -G 16M'); adb('logcat', '-c')
