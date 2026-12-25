@@ -500,8 +500,12 @@ export function createApiRouter(ctx, {
       const zone = readDeviceZone();
       if ((await settings.getGeneral()).timezone_source !== 'device') return;
       const wrote = await tzplan.recordDeviceZone(zone, intake.evidenceZone);
-      if (zone !== deviceTimeZone) buildDomains(deviceTimeZone = zone);
+      const moved = zone !== deviceTimeZone;
+      if (moved) buildDomains(deviceTimeZone = zone);
       followed = zone;
+      // The phone can report the new zone seconds after the return that planned
+      // the reminders: plan them again. That run finds the zone followed.
+      if (moved) scheduleReminderRecompute(ctx, { records, timeZone });
       // The open screens list doses: the tags a moved account zone repaints.
       if (wrote) notifyRecordsChanged(['tzfloor'], ORIGIN_EXTERNAL);
     }).catch((e) => console.error('[cloud shim] device zone check failed', e))
@@ -2104,7 +2108,16 @@ export function installApiShim(ctx, {
   const bgCall = records ? shimCall : createApiRouter(ctx, { origin: ORIGIN_EXTERNAL, ...shared });
   // Local mode's reminders plan in the zone the lists do, and a dose marked on a
   // notification is saved after the zone change is recorded (bd med-kr75).
-  if (portFactory) cloudReminders.followLocalZone(shared.followZone);
+  if (portFactory) {
+    cloudReminders.followLocalZone(shared.followZone);
+    // An open screen asks for nothing, and no event tells of a new zone. One
+    // check per change: one that fails is made again by the next request.
+    const phoneZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
+    let seen = phoneZone();
+    targetWindow.setInterval(() => {
+      if (phoneZone() !== seen) { seen = phoneZone(); shared.followZone(); }
+    }, 5000);
+  }
   // Snapshotted on purpose — every use below reads integrations or a product
   // search, never the wall clock, so these survive a buildDomains() rebuild when
   // the pinned settings.timezone resolves (bd med-7ujt). Anything TIME-sensitive
