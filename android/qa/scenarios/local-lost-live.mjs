@@ -107,6 +107,40 @@ const recordWrites = () => {
   console.log(`qa-hooked ${Date.now()}`);
 };
 
+/**
+ * Did it look saved? The sheet opened and closed with no error on the screen by then; one that comes later takes nothing
+ * back. Saved before anything met the damage (line `metAt`, -1: never): nobody can know yet, and the loss screen
+ * follows. Afterwards it is a fault.
+ */
+export const shownSaved = (seen, metAt) => {
+  const opened = seen.findIndex((s) => s.sheet);
+  const closed = opened < 0 ? -1 : seen.findIndex((s, n) => n > opened && !s.sheet);
+  const saved = closed > 0 && !seen.slice(opened, closed + 1).some((s) => s.says.length);
+  return { shownSaved: saved, savedAfterMet: saved && metAt >= 0 && seen[closed].line > metAt };
+};
+
+/**
+ * How long after process `pid` began the first of `paths` that exists was last changed, ms (below 0: before). Both
+ * by the kernel: the start from /proc, whatever the process did first. It counts in 10 ms, hence BEGAN.
+ */
+export const sinceStart = async (shell, pid, paths) => {
+  const [stat, now, up, sec, full] = (await shell(`sed "s/.*) //" /proc/${pid}/stat; date +%s%N; cat /proc/uptime; `
+    + `for f in ${paths.join(' ')}; do [ -e $f ] && break; done; stat -c %Y $f; stat -c %y $f`)).split('\n').map((l) => l.trim());
+  const began = Number(now.slice(0, -6)) - parseFloat(up) * 1000 + Number(stat.split(' ')[19]) * 10;
+  const ms = Math.round(Number(sec) * 1000 + Number(/:\d\d\.(\d{3})/.exec(full)?.[1]) - began);
+  expect(Number.isFinite(ms), `no time for ${paths}: ${JSON.stringify([stat, now, up, sec, full])}`);
+  return ms;
+};
+
+/** From here on, ms after a process began, a change counts as its own (/proc counts in 10 ms). */
+const BEGAN = -50;
+/** What one try behind the lock is worth: `unseen` when a part of the time could not be watched, `changed` when something changed. */
+export const judgeLocked = (row, hooks) => ({
+  unseen: !(row.hooked >= hooks) || (row.restarted && !(row.starts === 1 && Number.isFinite(row.openedBehindLock) && row.openedAfter >= BEGAN)),
+  changed: row.stillLocked !== 'locked' || row.state !== 'has-data' || !row.rowsUnchanged || row.changed.length > 0 || row.written.length > 0
+    || (row.restarted && row.openedBehindLock >= BEGAN),
+});
+
 export default async function localLostLive(ctx) {
   const { shell, pkg, sleep, device } = ctx;
   const phone = makePhone(ctx);
@@ -293,12 +327,7 @@ export default async function localLostLive(ctx) {
     const stored = await onPage(phone.stored).catch((e) => { row.readError = String(e).split('\n')[0]; return []; });
     row.stored = stored.length;
     row.entryStored = stored.some((s) => s.includes('QA after the damage'));
-    // The sheet opened and closed again without an error: that is what "saved" looks like.
-    const opened = seen.findIndex((s) => s.sheet);
-    const closed = opened < 0 ? -1 : seen.findIndex((s, n) => n > opened && !s.sheet);
-    row.shownSaved = closed > 0 && !seen.slice(opened).some((s) => s.says.length);
-    // Saved before anything met the damage: nobody can know yet, and the loss screen follows. Afterwards it is a fault.
-    row.savedAfterMet = row.shownSaved && metAt >= 0 && seen[closed].line > metAt;
+    Object.assign(row, shownSaved(seen, metAt));
     ctx.log('LIVE', JSON.stringify(row));
     return row;
   };
@@ -357,24 +386,19 @@ export default async function localLostLive(ctx) {
       'the page reads by itself': async () => { await page.evaluate(watch); await readAll(); await readFiller(); },
     };
     r.lock = [];
-    const mark = '/data/local/tmp/qa-restarted';
-    /** Leaves `mark` as soon as the app runs in another process than `pid`, long before a page can load there. */
-    const onRestart = (pid) => {
-      let on = true;
-      const done = (async () => {
-        await shell(`rm -f ${mark}`);
-        for (; on; await sleep(200)) {
-          const now = await pidof();
-          if (now && now !== pid) return shell(`touch ${mark}`).then(() => true);
-        }
-        return false;
-      })();
-      done.catch(() => {}); // stop() tells
-      return { stop: () => { on = false; return done; } };
-    };
-    /** The engine's own text file, if it was begun since: every opening begins one (the shell's log cut, at each process
-     * start, never touches it), so none means that no page of the new process opened the database. */
-    const openedSince = async () => (await shell(`[ -f ${mark} ] || echo no mark; [ ! -d ${phone.leveldb} ] || find ${phone.leveldb} -name LOG -newer ${mark}`)).split('\n').filter(Boolean);
+    // The engine begins its own text file LOG at every opening, and the shell's log cut, at each process start, never
+    // touches it. Without one (the engine deleted a damaged database) the directory's own time tells the same.
+    const opened = async () => sinceStart(shell, await pidof(), [`${phone.leveldb}/LOG`, phone.leveldb, phone.leveldb.replace(/\/[^/]*$/, '')]);
+    /** How many processes of the app began since. */
+    const starts = async (since) => (await shell('logcat -d -v epoch -s ActivityManager:I')).split('\n')
+      .filter((l) => l.includes(`:${pkg}/`) && /Start proc \d+:/.test(l) && parseFloat(l) * 1000 >= since).length;
+    await part('a file a process writes as its first act counts as its own, one from just before does not', async () => {
+      const dir = '/data/local/tmp';
+      // `exec` keeps the pid: the process that wrote `early` is the one asked about.
+      const pid = await shell(`echo > ${dir}/qa-before; sleep 0.2; sh -c "echo > ${dir}/qa-early; echo \\$\\$; exec sleep 60 > /dev/null 2>&1 < /dev/null" & sleep 0.5`);
+      r.clock = { before: await sinceStart(shell, pid, [`${dir}/qa-before`]), early: await sinceStart(shell, pid, [`${dir}/qa-early`]) };
+      expect(r.clock.before < BEGAN && r.clock.early >= BEGAN && r.clock.early < 1000, `the clock of the check is off: ${JSON.stringify(r.clock)}`);
+    });
     /** The app on the kept store, left and opened again: behind the lock. Returns the stored reminder rows. */
     const lockUp = async () => {
       await fresh();
@@ -394,7 +418,7 @@ export default async function localLostLive(ctx) {
         const since = await page.evaluate(() => Date.now());
         await page.addInitScript(recordWrites); // for the document after the reload
         await page.evaluate(recordWrites);
-        const restart = onRestart(await pidof());
+        const pid = await pidof();
         await damage();
         await act();
         await sleep(12_000); // over two of the page's own 5 s questions
@@ -405,7 +429,7 @@ export default async function localLostLive(ctx) {
           .catch((e) => { if (!page.isClosed()) throw e; return []; })).filter((s) => !before.has(s));
         await sleep(2000);
         if (!(await pidof())) { await phone.start(); await sleep(1000); }
-        row.restarted = await restart.stop();
+        row.restarted = (await pidof()) !== pid;
         expect(row.restarted === page.isClosed(), `restarted: ${row.restarted}, page closed: ${page.isClosed()}`);
         // Restarted behind the lock: no page before the unlock, so the PIN prompt is what shows the lock.
         row.stillLocked = row.restarted ? await prompt().then(() => 'locked') : (await call(page, 'local.state')).error;
@@ -415,7 +439,7 @@ export default async function localLostLive(ctx) {
           const lines = await events(since);
           row.hooked = lines.filter((e) => e.kind === 'hooked').length;
           row.written = lines.filter((e) => e.kind === 'write').map((e) => e.text);
-          if (row.restarted) row.openedBehindLock = await openedSince();
+          if (row.restarted) Object.assign(row, { starts: await starts(since), openedBehindLock: await opened() });
           row.state = await phone.onDisk();
           row.rowsUnchanged = (await phone.rows()) === rows;
         };
@@ -429,15 +453,14 @@ export default async function localLostLive(ctx) {
           row.outcome = await held(45_000);
         }
         row.stored = (await onPage(phone.stored)).length;
-        if (row.restarted) row.openedAfter = await openedSince();
+        if (row.restarted) row.openedAfter = await opened();
         row.stateAfter = await phone.onDisk();
         row.rowsAfter = (await phone.rows()) === rows;
         await ctx.stableShot(`unlocked-${r.lock.length}`);
         ctx.log('LOCK', JSON.stringify(row));
-        const hooks = name === 'the page reloads' ? 2 : 1;
-        expect(row.hooked >= hooks && (!row.restarted || row.openedAfter.length), `what was written behind the lock was not seen (the test proves nothing): ${JSON.stringify(row)}`);
-        expect(row.stillLocked === 'locked' && row.state === 'has-data' && row.rowsUnchanged && !row.changed.length && !row.written.length
-          && !row.openedBehindLock?.length, `behind the lock: ${JSON.stringify(row)}`);
+        const verdict = judgeLocked(row, name === 'the page reloads' ? 2 : 1);
+        expect(!verdict.changed, `behind the lock: ${JSON.stringify(row)}`);
+        expect(!verdict.unseen, `not all of the time behind the lock was watched (the test proves nothing): ${JSON.stringify(row)}`);
         expect(phone.isLost(row.outcome) && row.stateAfter === 'lost' && row.stored === 0 && row.rowsAfter, `after the unlock: ${JSON.stringify(row)}`);
       });
     }
