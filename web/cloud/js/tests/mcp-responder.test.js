@@ -589,7 +589,7 @@ describe('mcp-responder dispatch', () => {
             .handle('mcp_call', { operation_id: 'medications.history' });
           expect(await answer(async () => rows)).toEqual({ status: 'ok', result: rows, api_calls: 1 });
           // The rows may be the page's own: they stay as they are. A row that has the key keeps it.
-          const own = Object.freeze([Object.freeze({ taken_at: '2026-12-25T11:00:00Z' }), Object.freeze({ taken_at: '2026-12-25T11:00:00Z', taken_ago: 'mine' })]);
+          const own = Object.freeze([Object.freeze({ taken_at: '2026-12-25T11:00:00Z' }), Object.freeze({ taken_ago: 'mine', taken_at: '2026-12-25T11:00:00Z' })]);
           expect((await answer(async () => own)).result).toEqual([{ taken_at: '2026-12-25T11:00:00Z', taken_ago: '1 h ago' }, own[1]]);
           expect(own[0]).toEqual({ taken_at: '2026-12-25T11:00:00Z' });
         });
@@ -851,6 +851,7 @@ describe('mcp-responder dispatch', () => {
         expect((await records.list('intake')).filter((r) => r.status === 'TAKEN')).toEqual([]);
         const answer = await call('medications.doses.act', { ...take, early: true });
         expect(answer.result.tell_user).toMatch(/^✅ A: today's 20:00 dose is marked as taken\. You won't be reminded of it\./);
+        expect(answer).toMatchObject({ result: { doses: [{ taken_at: '2026-12-24T17:00:00+01:00', taken_ago: 'just now' }] }, counted_at: '2026-12-24T17:00:00+01:00 (Thursday)' });
         expect((await records.list('intake')).filter((r) => r.status === 'TAKEN')).toMatchObject([{ recordId: dose, taken_at: '2026-12-24T16:00:00.000Z' }]);
       });
 
@@ -1093,7 +1094,7 @@ describe('mcp-responder dispatch', () => {
       for (const params of [{}, { topic: 'medications' }, { operation_id: 'medications.log_past' }]) {
         const help = await dispatcher.handle('mcp_help', params);
         expect(help.clock_times).toContain('without Z or offset');
-        expect(JSON.stringify(help).match(/never work it out from two clock times/g)).toHaveLength(1);
+        expect(JSON.stringify(help).match(/never work it out from two clock times.*For any other time, count with the offsets/g)).toHaveLength(1);
       }
     });
 

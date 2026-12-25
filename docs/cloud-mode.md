@@ -1234,7 +1234,7 @@ Claude Desktop ──stdio── cmd/mcpshim ──wss:// ciphertext ──► c
   (`"14 h 5 min ago"`), counted between the two instants, because models subtract the clock times and are an hour
   off after a clock change. Such an answer carries `counted_at`, the clock it was counted at, in the form of
   `current_time`; on Telegram that is the time the message was sent. `time_passed` in every `mcp_help` answer says
-  to repeat the phrase and to call again later. Never stored; sent back with a row, the phrase is ignored.
+  to repeat the phrase and to call again later, and to count any other time with the offsets. Never stored; sent back with a row, the phrase is ignored.
 - **The `mcp_call` envelope** (canonical definition: `createDispatcher` in `web/cloud/js/mcp-responder.js`): `operation_id` (with
   `op` kept as a back-compat alias), `params`, `path_params`, `body`, `mode`, `intent`. The three
   definitions that must stay in lockstep are `web/cloud/js/mcp-responder.js`,

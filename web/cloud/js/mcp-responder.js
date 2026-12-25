@@ -53,7 +53,7 @@ const LOCAL_TIME_HINT = 'Pass a clock time the user says as said, without Z or o
 // model gives 13 hours for 20:05+02:00 to 09:05+01:00.
 const TIME_PASSED_HINT = 'To say how long ago a dose was, give its taken_ago, last_taken_ago or takenAgo as it is; never work it out '
   + 'from two clock times. It was counted at the counted_at of that answer: if the user asks again later, call again '
-  + 'instead of adding the minutes.';
+  + 'instead of adding the minutes. For any other time, count with the offsets: they differ across a clock change.';
 
 // A medicine's start and end hold a day as well as a moment: the edit form reads
 // their date part, the dose plan the instant. medications.js stores a bare day
