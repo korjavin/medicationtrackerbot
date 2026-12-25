@@ -14,7 +14,7 @@ invariants:
   - A snoozed dose, an hourly repeat and an Undo on the Today widget ring as well
   - A dose that has rung does not ring again within 30 minutes, also after a correction by seconds
   - After the 5 hours, a dose that is still open rings again at its real time
-  - "Known limits: a dose due more than 5 s before Android tells the app of the change is missed; when the phone is restarted within the 30 minutes a dose can ring twice; Snooze pressed in the shade before the change keeps its old time until the app has taken it over"
+  - "Known limits: a dose due more than 5 s before Android tells the app of the change is missed; when the phone restarts after the change, or starts with a wrong clock that is corrected later, a dose that rang in the hour before can ring again; Snooze pressed in the shade before the change keeps its old time until the app has taken it over"
 covered_by:
   android: manual  # partial: NotificationsTest aClockSetBackSilencesNoDoseAndRingsNoneTwiceWithinHalfAnHour covers the shell's rule; android/qa/scenarios/clock-set-back.mjs does the steps on an emulator; not covered: a real phone
 source: [med-wxc5]

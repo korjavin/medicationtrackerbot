@@ -209,7 +209,9 @@ class Notifications(private val activity: Activity, private val diag: (String) -
                 JSONObject().put("fireAtUnix", it.optLong("fireAtUnix")).put("tag", it.optString("tag")).put("medIds", it.optJSONArray("medIds")).put(UP, up)
             }
             save(context, s.edit().putLong(POSTED, last).putInt(NEXT_ID, id).putString(SHOWN, JSONArray(still + fresh).toString())
-                .putString(HEARD, JSONArray(heard).toString()))
+                .putString(HEARD, JSONArray(heard).toString())
+                // An Undo's ring is over: with the clock set back it would come again beside the dose's own row.
+                .putString(ROWS, JSONArray(objects(rows).filterNot { it.has(AGAIN) && it in due }).toString()))
             arm(context)
         }
     }
@@ -372,8 +374,8 @@ class Notifications(private val activity: Activity, private val diag: (String) -
          */
         private fun toRing(c: Context, rows: List<JSONObject>, now: Long): List<JSONObject> {
             val posted = mark(c, now)
-            val heard = heard(store(c))
             val up = SystemClock.elapsedRealtime() / 1000
+            val heard = heard(store(c)).filter { it.optLong(UP) <= up } // else from before a boot we were not told of
             return rows.filter { row ->
                 val at = row.optLong("fireAtUnix")
                 at > posted && heard.none {

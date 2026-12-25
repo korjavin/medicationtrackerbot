@@ -592,6 +592,10 @@ class NotificationsTest {
         rangThenBack(600)
         told(Intent.ACTION_LOCKED_BOOT_COMPLETED)
         assertEquals("a restart of the phone: rather twice than never", 602L, alarm())
+        rangThenBack(600)
+        prefs().edit().putString("heard", prefs().getString("heard", "")!!.replace(Regex("\"up\":\\d+"), "\"up\":99999999")).commit()
+        told()
+        assertEquals("a restart the app was not told of", 602L, alarm())
         for (by in listOf(2400L, 5 * 3600L)) {
             rangThenBack(by)
             assertEquals("$by s: the dose at its real time", by + 2, alarm())
@@ -623,6 +627,9 @@ class NotificationsTest {
         ahead(18_000, at = 3600)
         Notifications.again(c, "a.test", med(now - 10))
         assertTrue("the widget's Undo rings now, not at the old mark: ${alarm()}", alarm()!! in 0..5)
+        Notifications.Fire().onReceive(c, Intent())
+        assertEquals("rang", listOf("s:100"), nm.activeNotifications.map { it.tag })
+        assertEquals("and leaves only the dose's own row", listOf(now + 3600), times(JSONArray(prefs().getString("rows", "[]")), "s:100"))
         Notifications.clear(c)
     }
 
