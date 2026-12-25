@@ -21,6 +21,6 @@ invariants:
   - A record stored before keeps its time
 covered_by:
   web: web/cloud/js/tests/mcp-responder.test.js  # what the app does with the time; which form a model sends is not covered
-  android: web/cloud/js/tests/mcp-responder.test.js  # shared web code, no native part
+  android: manual  # partial: android/qa/scenarios/voice-dose.mjs (emulator) covers a dose "at 12:00" and one still ahead, as the tool calls of a voice call; what the app does with the other times is shared web code: web/cloud/js/tests/mcp-responder.test.js; by hand: a real voice call and the Telegram steps
   ios: web/cloud/js/tests/mcp-responder.test.js  # shared web code, no native part
 source: [med-ls9g]
