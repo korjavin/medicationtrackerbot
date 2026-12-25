@@ -1227,6 +1227,8 @@ Claude Desktop ──stdio── cmd/mcpshim ──wss:// ciphertext ──► c
   times kept as a number of milliseconds (`source_start_ms`, a reminder's `snoozed_until`); the
   app's own pages and what is stored are untouched, and a time sent back in that form is passed on in UTC.
   The zone's name (`tz`, `timeZone`) is left out of the answer; only `medications.tz_plan.current` names zones.
+  `current_time` in every `mcp_help` answer has the same form plus the weekday (`2026-12-25T10:10:00+01:00 (Friday)`):
+  beside a clock in UTC, models counted the time passed an hour short.
 - **The `mcp_call` envelope** (canonical definition: `createDispatcher` in `web/cloud/js/mcp-responder.js`): `operation_id` (with
   `op` kept as a back-compat alias), `params`, `path_params`, `body`, `mode`, `intent`. The three
   definitions that must stay in lockstep are `web/cloud/js/mcp-responder.js`,

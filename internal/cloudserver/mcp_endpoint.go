@@ -83,7 +83,7 @@ func buildHostedMCPServer(client *mcpshim.Client) *sdkmcp.Server {
 
 	sdkmcp.AddTool(server, &sdkmcp.Tool{
 		Name:        "mcp_help",
-		Description: "Discover the Med Tracker operations this connector can run. No arguments returns the terse catalog (id, topic, method, risk, one-line description, required write fields) plus a usage protocol; topic= or query= return a filtered terse list; operation_id / operation_ids return full params/body schemas. Every response includes current_time (UTC) for resolving relative dates." + hostedToolDescriptionSuffix,
+		Description: "Discover the Med Tracker operations this connector can run. No arguments returns the terse catalog (id, topic, method, risk, one-line description, required write fields) plus a usage protocol; topic= or query= return a filtered terse list; operation_id / operation_ids return full params/body schemas. Every response includes current_time (the user's local time with its offset) for resolving relative dates." + hostedToolDescriptionSuffix,
 	}, func(ctx context.Context, _ *sdkmcp.CallToolRequest, input mcpshim.HelpInput) (*sdkmcp.CallToolResult, any, error) {
 		return call(ctx, "mcp_help", input)
 	})

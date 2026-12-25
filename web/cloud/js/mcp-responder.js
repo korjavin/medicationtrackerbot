@@ -47,8 +47,8 @@ function withCloudParams(op) {
 // the generated ops and the cloud ones. No "YYYY-MM-DD" in it: isDateOnly reads
 // descriptions.
 const LOCAL_TIME_HINT = 'Pass a clock time the user says as said, without Z or offset: "today 12:00", "yesterday 23:30" '
-  + 'or "2026-12-24T12:00". The app applies their time zone; never convert it yourself. Use Z only for a time you work '
-  + 'out from current_time ("an hour ago").';
+  + 'or "2026-12-24T12:00". The app applies their time zone; never convert it yourself. Only a time you work out '
+  + 'from current_time ("an hour ago") keeps the offset or Z that current_time has.';
 
 // A medicine's start and end hold a day as well as a moment: the edit form reads
 // their date part, the dose plan the instant. medications.js stores a bare day
@@ -95,12 +95,13 @@ export const USAGE_PROTOCOL = 'Decision rule: (1) Discover — call mcp_help wit
 // currentTimeHint mirrors the removed bot-mode helper of the same name: a
 // tool-only agent has no other clock, and the wired writes take an explicit
 // timestamp (health.bp.create/health.weight.create require measured_at), so an
-// unstamped response invites a guessed year. Same layout as Go's, weekday
-// included.
-function currentTimeHint(nowMs) {
+// unstamped response invites a guessed year. In the person's own zone, like every
+// time in an answer: beside 00:10+01:00, a clock in UTC gets the time passed
+// counted an hour short (bd med-detv).
+function currentTimeHint(nowMs, timeZone) {
   const d = new Date(nowMs);
-  const weekday = d.toLocaleDateString('en-US', { weekday: 'long', timeZone: 'UTC' });
-  return `${d.toISOString().replace(/\.\d{3}Z$/, 'Z')} (${weekday}, UTC)`;
+  const weekday = d.toLocaleDateString('en-US', { weekday: 'long', timeZone });
+  return `${localMoment(d.toISOString().replace(/\.\d{3}Z$/, 'Z'), timeZone)} (${weekday})`;
 }
 
 // Prototype-free so a caller-supplied id like "toString"/"constructor" misses
@@ -720,8 +721,11 @@ export function createDispatcher({ router, now = Date.now, saidAt }) {
   async function handle(method, params) {
     if (method === 'mcp_help') {
       // Stamped here, where every mcp_help variant converges, so no branch
-      // can ship an unclocked response.
-      return { ...buildHelp(params), current_time: currentTimeHint(clock()), clock_times: LOCAL_TIME_HINT };
+      // can ship an unclocked response. The catalog needs no zone, so a failed
+      // read leaves the clock in UTC, which is still the right moment.
+      let timeZone = 'UTC';
+      try { timeZone = await accountTimeZone(); } catch { /* UTC */ }
+      return { ...buildHelp(params), current_time: currentTimeHint(clock(), timeZone), clock_times: LOCAL_TIME_HINT };
     }
     if (method === 'mcp_call') {
       // Full mcp_call envelope: operation_id is

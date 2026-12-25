@@ -20,7 +20,7 @@ invariants:
   - "The dose told after midnight is on the evening just past; no dose or reading is ever stored for a time still ahead"
   - The medicine shows the first and last day as said; both days have both doses, the day before and the day after have none
   - A record stored before keeps its time
-  - Asked for the last dose, the assistant names the clock time and day the app shows, not the UTC ones, also across a clock change; the time passed is right
+  - Asked for the last dose, the assistant names the clock time and day the app shows, not the UTC ones, also across a clock change; the time passed is right, also when the assistant adds it unasked
 covered_by:
   web: web/cloud/js/tests/mcp-responder.test.js  # what the app does with the time; which form a model sends, and what it says about an answer, is not covered
   android: manual  # partial: android/qa/scenarios/voice-dose.mjs (emulator) covers a dose "at 12:00" and one still ahead, as the tool calls of a voice call; what the app does with the other times is shared web code: web/cloud/js/tests/mcp-responder.test.js; by hand: a real voice call and the Telegram steps

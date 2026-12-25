@@ -503,6 +503,45 @@ describe('mcp-responder dispatch', () => {
         expect(normalizeRelativeDates(op, { date: 'at 9:00+01:00' }, 0, 'UTC').input).toEqual({ date: 'at 9:00+01:00' });
       });
 
+      // Beside a dose at 00:10+01:00, a clock in UTC made models count an hour short.
+      it.each([
+        ['just after midnight, the day before in UTC', 'Europe/Berlin', '2026-12-24T23:10:00Z', '2026-12-25T00:10:00+01:00 (Friday)'],
+        ['summer', 'Europe/Berlin', '2026-07-10T06:05:00.789Z', '2026-07-10T08:05:00+02:00 (Friday)'],
+        ['late evening, the day after in UTC', 'America/New_York', '2026-12-25T03:40:00Z', '2026-12-24T22:40:00-05:00 (Thursday)'],
+        ['the first 02:30 of the autumn night', 'Europe/Berlin', '2026-10-25T00:30:00Z', '2026-10-25T02:30:00+02:00 (Sunday)'],
+        ['the second 02:30', 'Europe/Berlin', '2026-10-25T01:30:00Z', '2026-10-25T02:30:00+01:00 (Sunday)'],
+        ['UTC', 'UTC', '2026-12-25T09:10:00Z', '2026-12-25T09:10:00Z (Friday)'],
+      ])('and mcp_help the clock itself: %s', async (_label, account, at, want) => {
+        const { records, dispatcher } = await setup({ account, device: 'Asia/Kolkata', at });
+        expect((await dispatcher.handle('mcp_help', {})).current_time).toBe(want);
+        // For Telegram it is the time the message was sent, not the present.
+        const later = () => Date.parse(at) + 8 * 3600000;
+        const late = createDispatcher({ router: createApiRouter(null, { records, now: later, timeZone: 'Asia/Kolkata' }), now: later, saidAt: () => Date.parse(at) });
+        expect((await late.handle('mcp_help', {})).current_time).toBe(want);
+      });
+
+      it('and in UTC when the zone cannot be read: the catalog needs none', async () => {
+        const router = Object.assign(() => {}, { accountTimeZone: async () => { throw new Error('store busy'); } });
+        const dispatcher = createDispatcher({ router, now: () => Date.parse('2026-12-24T23:10:00Z') });
+        expect((await dispatcher.handle('mcp_help', {})).current_time).toBe('2026-12-24T23:10:00Z (Thursday)');
+      });
+
+      it.each([
+        ['Europe/Berlin', '2026-12-24T23:10:00Z', '2026-12-24T22:10:00.000Z'],
+        ['America/New_York', '2026-07-10T03:40:00Z', '2026-07-10T02:40:00.000Z'],
+        // 02:30+01:00: an hour before is 01:30+01:00 on its clock, the first 02:30 on the wall.
+        ['Europe/Berlin', '2026-10-25T01:30:00Z', '2026-10-25T00:30:00.000Z'],
+      ])('an hour ago, worked out on that clock, is stored as that moment: %s %s', async (account, at, want) => {
+        const { records, dispatcher, call } = await setup({ account, device: 'UTC', at });
+        const [, wall, offset] = /^(\S+?)([+-]\d\d:\d\d) /.exec((await dispatcher.handle('mcp_help', {})).current_time);
+        const said = new Date(Date.parse(`${wall}Z`) - 3600000).toISOString().slice(0, 19) + offset;
+        const med = (await call('medications.create', { name: 'Ibuprofen', dosage: '1', schedule: '{"type":"as_needed"}' })).result;
+        await call('medications.log_past', { medication_id: med.id, taken_at: said });
+        await call('health.bp.create', { measured_at: said, systolic: 120, diastolic: 80 });
+        await call('food.log.create', { eaten_at: said, name: 'Egg', weight: 50, calories: 70 });
+        expect([(await records.list('intake'))[0].taken_at, (await records.list('bp'))[0].measured_at, (await records.list('foodlog'))[0].eaten_at]).toEqual([want, want, want]);
+      });
+
       it('a refusal that names a planned dose does so too', async () => {
         const { call } = await setup({ account: 'Europe/Berlin', device: 'UTC', at: '2026-07-10T12:00:00Z' });
         await call('medications.create', { name: 'Ibuprofen', dosage: '1', schedule: '{"type":"daily","times":["20:00"]}', start_date: '2026-07-10' });
@@ -1218,11 +1257,10 @@ describe('mcp_help wire contract (generated catalog)', () => {
     ['id drill-in', { operation_id: 'health.bp.create' }],
     ['unknown id', { operation_id: 'nope.not.real' }],
   ])('stamps current_time on the %s mcp_help variant', async (_label, params) => {
-    const dispatcher = createDispatcher({
-      router: () => {}, now: () => Date.UTC(2026, 6, 10, 2, 30, 0),
-    });
+    const router = Object.assign(() => {}, { accountTimeZone: async () => 'America/New_York' });
+    const dispatcher = createDispatcher({ router, now: () => Date.UTC(2026, 6, 10, 2, 30, 0) });
     const result = await dispatcher.handle('mcp_help', params);
-    expect(result.current_time).toBe('2026-07-10T02:30:00Z (Friday, UTC)');
+    expect(result.current_time).toBe('2026-07-09T22:30:00-04:00 (Thursday)');
   });
 
   // A catalogued op the router cannot serve is an internal inconsistency, not
