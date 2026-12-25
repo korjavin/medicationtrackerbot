@@ -342,12 +342,12 @@ class MainActivity : Activity() {
      */
     private fun save(e: SharedPreferences.Editor) = FullDisk.save(this, prefs, e)
 
-    /** The slot, written at once (A6: a cold start can die right after). null clears it. */
-    private fun setInvite(url: String?, at: Long = System.currentTimeMillis()) {
-        save(prefs.edit().apply {
+    /** The slot, written at once (A6: a cold start can die right after). null clears it. False: not on the disk. */
+    private fun setInvite(url: String?, at: Long = System.currentTimeMillis()): Boolean {
+        slotWrites++
+        return save(prefs.edit().apply {
             if (url == null) remove(Invite.URL_KEY).remove(Invite.AT_KEY) else putString(Invite.URL_KEY, url).putLong(Invite.AT_KEY, at)
         })
-        slotWrites++
     }
 
     /**
@@ -1069,6 +1069,10 @@ class MainActivity : Activity() {
                     ?: return answer(null, "invalid hosts")
                 val changed = LocalOrigin.decodeHosts(prefs.getString(LocalOrigin.HOSTS_KEY, null)) != hosts
                 prefs.edit().putString(LocalOrigin.HOSTS_KEY, LocalOrigin.encodeHosts(hosts)).apply()
+                // Also to a full phone's disk (bd med-vy29), off this thread. Refused even so is no error: the next document
+                // gets this list all the same, and an error would keep the page on the old, maybe wider one. The page sends
+                // its list at every start.
+                LocalLog.worker.execute { save(prefs.edit()) }
                 answer(JSONObject().put("changed", changed))
             }
             // The page erased its own storage (local-policy.js); the shell's share is the host mirror and reminders.
@@ -1099,11 +1103,11 @@ class MainActivity : Activity() {
                     prefs.edit().remove(LocalOrigin.HOSTS_KEY).remove(LEAVE_HOST_KEY).apply()
                     move.clear()
                     leave.clear()
-                    setInvite(null) // A4: no claim token left behind after Erase
+                    val cleared = setInvite(null) // A4: no claim token left behind after Erase; with it the two above
                     Notifications.clear(this)
                     // Only after our server deleted the install record (bd med-egb3): key material goes (pass stays) before the answer.
                     if (LocalOrigin.dropsAttest(msg.optJSONObject("args")?.opt("dropAttest"))) attest.drop()
-                    runCatching { if (reset && aside) answer(true) else answer(null, "write failed") }
+                    runCatching { if (reset && aside && cleared) answer(true) else answer(null, "write failed") }
                 }
             }
             // none | has-data | lost for the local origin (bd med-4kmt.5): the page decides, the shell stores.
