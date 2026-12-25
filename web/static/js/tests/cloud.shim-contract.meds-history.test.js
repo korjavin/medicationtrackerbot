@@ -189,11 +189,11 @@ describe('cloud shim contract — intake state machine (web/domain/medintake.js)
     // the last one cancels it.
     // A webpush-only user's verbosity is their lock-screen choice: no Telegram
     // channel, so no text (no names) is uploaded at all.
-    const fiveDoseEnv = (slotIso, delivery, verbosity, { medRemindersOff = false, archived = [] } = {}) => {
+    const fiveDoseEnv = (slotIso, delivery, verbosity, { medRemindersOff = false } = {}) => {
         const ids = [1, 2, 3, 4, 5];
         return loadCloudShimFrontendEnv({
             seedRecords: {
-                medication: ids.map((id) => seedMedication({ recordId: id, name: `Med${id}`, ...(archived.includes(id) ? { archived: true } : {}) })),
+                medication: ids.map((id) => seedMedication({ recordId: id, name: `Med${id}` })),
                 intake: ids.map((id) => seedIntake({ recordId: `intake-${id}`, medication_id: id, scheduled_at: slotIso })),
                 reminderdeliverypref: [{ recordId: 'reminderdeliverypref', clientTs: 1, deleted: false, delivery, verbosity }],
                 ...(medRemindersOff ? { medreminderpref: [{ recordId: 'medreminderpref', clientTs: 1, deleted: false, enabled: false }] } : {})
@@ -293,7 +293,7 @@ describe('cloud shim contract — intake state machine (web/domain/medintake.js)
     // start a relay chain either.
     it.each([
         ['med reminders are off', { medRemindersOff: true }, '3'],
-        ['the undone dose\'s med is archived', { archived: [3] }, null],
+        ['the undone dose\'s med is archived', { archived: true }, null],
     ])('undo after a full take sends no ensure when %s', async (_label, opts, rearmIds) => {
         const slotMs = Math.floor((Date.now() - 30 * 60 * 1000) / 60000) * 60000;
         env = fiveDoseEnv(new Date(slotMs).toISOString(), 'telegram', 'generic', opts);
@@ -307,6 +307,9 @@ describe('cloud shim contract — intake state machine (web/domain/medintake.js)
         try {
             await window.apiCall('/api/doses/act', 'POST', { action: 'take', occ_ids: [1, 2, 3, 4, 5].map((id) => `intake-${id}`) });
             await vi.waitFor(() => expect(refire('cancel-refire')).toHaveLength(1));
+            if (opts.archived) {
+                await window.apiCall('/api/medications/3', 'POST', { ...(await window.apiCall('/api/medications')).find((m) => m.id === 3), archived: true });
+            }
             await window.apiCall('/api/doses/act', 'POST', { action: 'undo', occ_ids: ['intake-3'] });
             if (rearmIds) {
                 // Still due in the app: the pending chain (if any) is retargeted, never created.

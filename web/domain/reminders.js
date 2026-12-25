@@ -544,9 +544,9 @@ function medsById(meds) {
 // [fromMs, toMs] (bd med-wi09.1) — the same rows Home's next-intake, the
 // Schedule tab and GET /api/doses read, so a reminder can never name a dose the
 // app does not show. The projection already hides a tombstoned slot (a dose
-// deleted on purpose: deleteFutureIntakes, or medications.js's
-// cancelPendingIntakesForMedication on archive — bd med-x7x2), which is why
-// `intakes` must arrive RAW. History (`scheds` / `transitions`, bd
+// deleted on purpose: deleteFutureIntakes — bd med-x7x2), which is why
+// `intakes` must arrive RAW, and a stored open row an archive cancelled (bd
+// med-2ss1). History (`scheds` / `transitions`, bd
 // med-wi09.12) adds the old-generation doses a boundary kept past a switch —
 // no stored row carries them any more — and hides the slots it cancelled.
 // medById holds live, unarchived meds only: a stored future row of a deleted
@@ -568,6 +568,7 @@ function doseRows({ meds, medById, intakes, scheds, transitions, tzPlan, timeZon
     lineage: lineageTable([...transitions, ...scheds]),
     regenerated,
     cutMs,
+    scheds,
     regenFromMs: regenerationStartMs({ transitions, intakes, timeZone, cutMs, nowMs: now }),
   }).filter((r) => medById.has(String(r.medId)));
 }

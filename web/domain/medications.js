@@ -331,19 +331,6 @@ export function createMedicationsDomain({
     return { for_name: name, substances: group.substances, revision, data_date: dataDate, sha256 };
   }
 
-  // Ported from handleUpdateMedication's archive branch: delete pending
-  // intakes for the medication (client has no reminder-message cleanup to
-  // mirror — that's Telegram-specific).
-  async function cancelPendingIntakesForMedication(medId) {
-    const intakes = await records.list(INTAKE_RECORD_TYPE);
-    for (const intake of intakes) {
-      if (!intake.deleted && String(intake.medication_id) === String(medId)
-        && (intake.status === 'PENDING' || intake.status === 'UNTAKEN')) {
-        await records.del(INTAKE_RECORD_TYPE, intake.recordId);
-      }
-    }
-  }
-
   async function create(input) {
     const name = (input && input.name ? String(input.name) : '').trim();
     const dosage = input && input.dosage ? String(input.dosage) : '';
@@ -417,10 +404,6 @@ export function createMedicationsDomain({
     const { rxcui, normalizedName, performed } = await searchRxNorm(name);
     const ema = await emaFor(existing, name, input && input.ema_substances);
 
-    if (archived) {
-      await cancelPendingIntakesForMedication(id);
-    }
-
     // An unchanged name keeps its saved US match only when no lookup ran (EU
     // register picked, no port) or it failed. A lookup that ran and found no
     // unique exact match clears it, so a wrong legacy approximate match heals
@@ -481,8 +464,10 @@ export function createMedicationsDomain({
     }
     if (archived !== !!existing.archived) {
       // The archive flip is history too (bd med-wi09.12): doses are derived,
-      // so this row — not a tombstone per stored dose — is what cancels the
-      // open ones and keeps the archived days empty (lineage.js regenerate).
+      // so this row is what cancels the open ones and keeps the archived days
+      // empty (lineage.js regenerate; stored open rows: medintake.js
+      // projectOccurrences). Never a tombstone per stored dose: that would also
+      // delete a Take another device has not synced yet (bd med-2ss1).
       // Un-archiving a med archived before these rows existed first records
       // that archive, at the med's last write.
       const own = (await records.list(MEDSCHED_RECORD_TYPE)).filter((h) => String(h.medication_id) === String(existing.recordId));
@@ -497,7 +482,9 @@ export function createMedicationsDomain({
   }
 
   // remove mirrors handleDeleteMedication: only archived medications can be
-  // hard-deleted, and only if no intake (of any status) references them.
+  // hard-deleted, and only if no answered dose (taken, skipped, a manual log)
+  // references them. Open rows stay stored, hidden by the projection: a
+  // tombstone would delete another device's Take too (bd med-2ss1).
   async function remove(id) {
     const all = await records.list(MEDICATION_RECORD_TYPE);
     const med = all.find((m) => String(m.recordId) === String(id) && !m.deleted);
@@ -509,7 +496,8 @@ export function createMedicationsDomain({
     }
 
     const intakes = await records.list(INTAKE_RECORD_TYPE);
-    const hasHistory = intakes.some((i) => !i.deleted && String(i.medication_id) === String(id));
+    const hasHistory = intakes.some((i) => !i.deleted && String(i.medication_id) === String(id)
+      && (i.status === 'TAKEN' || i.status === 'SKIPPED' || String(i.recordId).startsWith('intake-manual-')));
     if (hasHistory) {
       const err = new Error('Cannot delete medication with intake history');
       err.code = 'has_intake_history';
@@ -547,13 +535,13 @@ export function createMedicationsDomain({
 
   // POST /restock — a refill row in the stock ledger (stock.js). An untracked
   // med starts tracking at that amount, like the old COALESCE-to-0 restock.
-  async function restock(medId, quantity, note) {
-    return stock.refill(medId, quantity, note);
+  async function restock(medId, quantity, note, saidAt) {
+    return stock.refill(medId, quantity, note, saidAt);
   }
 
   // POST /stock-audit — a count: the new starting point for the stock.
-  async function stockAudit(medId, count) {
-    return stock.audit(medId, count);
+  async function stockAudit(medId, count, saidAt) {
+    return stock.audit(medId, count, saidAt);
   }
 
   // listRestocks mirrors handleListRestocks: newest-first for one medication —
