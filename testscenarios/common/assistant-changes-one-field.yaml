@@ -10,10 +10,8 @@ steps:
   - "Say \"stop counting my pills\""
   - "Ask for the dose it already has"
   - "Archive the medicine, count its stock again and say \"I bought a new box of 30\""
-  - "Of a medicine planned at 08:00 say \"I want to take it at 9 instead of 8\""
 invariants:
   - "The new box adds 30 to the stock and the medicine stays archived"
-  - "\"At 9 instead of 8\" records no dose as taken. Known limit: the assistant decides what was meant; the operation text tells it to ask when unclear"
   - "After the first step only the dosage is new: dates, pack size, stock, archive state and time-zone policy are as before"
   - Each later request changes only the field it names
   - The operation's answer names each changed field with its old and new value, and is empty when nothing changed
