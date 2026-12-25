@@ -224,7 +224,7 @@ def enq(since_line=0):
     for l in catlines()[since_line:]:
         m = re.search(r'^\s*(\d+\.\d+).*notification_enqueue: \[(\d+),(\d+),([^,]+),([^,]+),([^,]*),', l)
         if m and m[4] == PKG and m[6] != 'ranker_group': r.append((float(m[1]), m[6]))
-    return r
+    return sorted(set(r))
 
 
 def alarms(): return [datetime.fromtimestamp(int(x) / 1000, timezone.utc).strftime('%d %H:%M:%S') for x in re.findall(r'Alarm\{[^\n]*origWhen (\d+)[^\n]*' + re.escape(PKG) + r'\}', sh('dumpsys alarm'))]
@@ -625,7 +625,13 @@ def oldrings():
     sh('input keyevent KEYCODE_HOME'); mark = len(catlines()); log('alarms old', alarms())
     waitring('Keflex', '10:12, ends tomorrow, old build', 2400); waitring('Zithro', '10:14, no end, old build', 400); time.sleep(5)
     t = [x[1] for x in enq(mark)]; log('old build rang', t)
+    check(all(t.count(slot(h)) == 1 for h in ('10:12', '10:14')), 'old build: 10:12 and 10:14 are in the log, once each', t)
     limit(slot('10:10') not in t, 'old build without an update, no clock jump: a course ending today does not ring today (10:10)', f'posted {t}; tomorrow-end 10:12 and no-end 10:14 rang')
+
+
+def row_morning():
+    adb('uninstall', PKG); clock('2026-12-25 09:48:00'); install(OLD); start(); firstrun(); allow_reminders()
+    addmed('Doxy', '1mg', '10:10', end='2026-12-25'); addmed('Keflex', '1mg', '10:12', end='2026-12-26'); addmed('Zithro', '1mg', '10:14'); oldrings()
 
 
 def row_seed(): seed(False); takeaspirin(); backup('before')
@@ -714,7 +720,14 @@ def row_boxes():
 def main():
     global H
     adb('root'); time.sleep(3); adb('wait-for-device'); sh('logcat -G 16M'); adb('logcat', '-c')
-    cat = subprocess.Popen(['adb', 'logcat', '-b', 'all', '-v', 'epoch'], stdout=open(CATLOG, 'w'), stderr=subprocess.DEVNULL)
+    open(CATLOG, 'w').close(); stop = threading.Event(); cat = [None]
+    def capture():  # logcat can end by itself in a long run: go on from the last line
+        while not stop.is_set():
+            at = [l.split()[0] for l in catlines()[-400:] if re.match(r'\s*\d{10}\.\d+ ', l)][-1:]
+            if at: log('LOGCAT RESTARTED from', at[0])
+            cat[0] = subprocess.Popen(['adb', 'logcat', '-b', 'all', '-v', 'epoch'] + (['-T', at[0]] if at else []), stdout=open(CATLOG, 'a'), stderr=subprocess.DEVNULL)
+            cat[0].wait(); time.sleep(.5)
+    threading.Thread(target=capture, daemon=True).start()
     for c in ('settings put global hide_error_dialogs 1', 'settings put system time_12_24 24', 'settings put system screen_off_timeout 1800000', 'svc power stayon false',
               'settings put global package_verifier_enable 0', 'setprop persist.sys.timezone UTC'): sh(c)
     time.sleep(45); H = int(re.findall(r'x(\d+)', sh('wm size'))[-1]); log('screen', H, 'sdk', sh('getprop ro.build.version.sdk'), re.findall(r'Current WebView.*', sh('dumpsys webviewupdate')))
@@ -728,7 +741,8 @@ def main():
             results.append({'row': ROW[0], 'ok': False, 'what': f'STOPPED: {e}', 'detail': traceback.format_exc()[-900:]}); log('STOPPED', traceback.format_exc())
             try: shot('stopped')
             except Exception: pass
-    ROW[0] = 'end'; time.sleep(3); cat.terminate()
+    ROW[0] = 'end'; sh('log -t updtest END-OF-TEST'); time.sleep(4); stop.set(); cat[0].terminate()
+    check(any('END-OF-TEST' in l for l in catlines()), 'the log runs to the end of the test')
     bad = [l for l in catlines() if re.search(r'ANR in ' + re.escape(PKG) + r'|Process: ' + re.escape(PKG) + r'|am_(crash|anr): .*' + re.escape(PKG) + r'|(Fatal signal|\*\*\* \*\*\*).*' + re.escape(PKG) + r'|Renderer process.*crash', l)]
     check(not bad, 'no crash or hang of our app in the log', bad[:5]); 
     json.dump(results, open(f'{OUT}/results.json', 'w'), indent=1, ensure_ascii=False)
