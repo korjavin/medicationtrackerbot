@@ -2110,12 +2110,12 @@ export function installApiShim(ctx, {
   // notification is saved after the zone change is recorded (bd med-kr75).
   if (portFactory) {
     cloudReminders.followLocalZone(shared.followZone);
-    // An open screen asks for nothing, and no event tells of a new zone. One
-    // check per change: one that fails is made again by the next request.
+    // An open screen asks for nothing, and no event tells of a new zone. A
+    // check that fails gives the old zone back, so the next tick makes it again.
     const phoneZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
     let seen = phoneZone();
     targetWindow.setInterval(() => {
-      if (phoneZone() !== seen) { seen = phoneZone(); shared.followZone(); }
+      if (phoneZone() !== seen) shared.followZone().then((zone) => { seen = zone; });
     }, 5000);
   }
   // Snapshotted on purpose — every use below reads integrations or a product
