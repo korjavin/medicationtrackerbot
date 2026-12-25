@@ -240,8 +240,11 @@ is called out as unix-seconds or milliseconds, it is an **RFC3339 string**.
 ```
 
 - **medication** — `id` (number, FK glue), `name`, `dosage`, `schedule`, `archived`
-  (bool), `supplement` (bool), `start_date` (RFC3339|null), `end_date`
-  (RFC3339|null), `rxcui` (str), `normalized_name` (str), `inventory_count`
+  (bool), `supplement` (bool), `start_date` / `end_date`
+  (str|null) — the instant bounds the doses, the text before the `T` is the day shown. A day picked
+  in the form is stored with minutes and offset, no seconds (bd med-69lj): `2026-12-31T00:00+01:00` /
+  `2026-12-31T23:59+01:00`. A value sent with a time is kept as sent, and older records hold
+  `…T00:00:00.000Z` or a bare day, so accept every ISO 8601 form — `rxcui` (str), `normalized_name` (str), `inventory_count`
   (num|null), `tz_shift_policy` (`flexible`|`medium`|`strict`), `created_at` (RFC3339),
   optional `pack_size` (positive integer|null, bd med-wi09.13), optional `ema` (the saved
   EU register reference, bd med-3u28.10: `{for_name, substances, revision, data_date,
