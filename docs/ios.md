@@ -537,10 +537,7 @@ On the release build, before Submit (about 30 minutes):
   use the system sheet (the Face ID string is for local mode's lock only).
 - **Privacy manifest:** `ios/App/PrivacyInfo.xcprivacy` — no tracking, the
   `UserDefaults` required-reason API (`CA92.1`, the stored account host), and
-  the collected types below. Keep it in step with the label. The file is
-  behind the label in two places: `NSPrivacyCollectedDataTypeDeviceID` must
-  become linked, and `NSPrivacyCollectedDataTypeOtherUsageData` (linked, not
-  tracking, App Functionality) is missing.
+  the collected types below. Keep it in step with the label.
 
 ### Encryption export
 
