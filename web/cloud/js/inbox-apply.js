@@ -713,7 +713,7 @@ function noteTGEvent(event) {
   if (!op || guessed || (error && error.message === DRY_RUN_REFUSED)) outcome = 'unsure';
   else if (error || result.failed > 0) outcome = 'failed';
   else if (!stored) outcome = already ? 'already' : 'unsure';
-  else if (result.requested_count > (result.cancelled_count ?? result.deleted_count)) outcome = 'unsure';
+  else if (result.requested_count > (result.cancelled_count ?? result.deleted_count + (result.skipped_count || 0))) outcome = 'unsure';
   // A medication call that resolved with fewer failed doses than it named: the
   // others are in the app, taken now or before, whether or not this call wrote.
   const inApp = !error && OP_RISK.has(op) && op.startsWith('medications.') && (result.failed || 0) < Math.max(1, named);

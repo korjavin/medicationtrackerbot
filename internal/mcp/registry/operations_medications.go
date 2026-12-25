@@ -304,13 +304,14 @@ output({"reverted": 2})`,
   "type": "object",
   "required": ["intake_ids"],
   "properties": {
-    "intake_ids": {"type": "array", "items": {"type": "integer"}, "description": "One or more PENDING intake ids whose scheduled_at is in the future. Past or non-PENDING intakes are silently skipped to preserve history. The scheduler recreates regular doses on schedule."}
+    "intake_ids": {"type": "array", "items": {"type": ["string", "integer"]}, "description": "The occId of each coming dose to skip, from medications.doses.list. Only an open dose whose time is still ahead; any other id is passed over, and the counts show it."}
   }
 }`),
-			Description:     "Delete future PENDING intakes (e.g. accidentally created doses). Each id must be PENDING and scheduled in the future; otherwise it is silently skipped to protect history. Use medications.history to find candidate ids first.",
-			ResponseSummary: "Object {status:\"deleted\", deleted_count, requested_count}.",
-			Example: `api.call("medications.intake.delete", body={"intake_ids": [123]})
-output({"deleted": 123})`,
+			Description:     "SKIPS the named coming doses. It never deletes a planned dose: each one stays in the history as skipped, sends no reminder, leaves the stock as it is, and the person can set it back in the app before its time. Tell the person \"skipped\", with the medicine and the time of each dose from the answer. To stop a medicine, offer to archive it or to give it an end date (medications.update), never a row of skips. medications.doses.act with action \"skip\" does the same. Find the ids with medications.doses.list.",
+			ResponseSummary: "Object {status, skipped_count, deleted_count, requested_count, doses: [{medication, scheduled_at, status: 'SKIPPED'}]}; doses lists what was skipped. status is 'skipped' when any dose was; deleted_count counts leftover entries that no schedule lists any more, which are removed. skipped_count + deleted_count below requested_count: the other ids were passed over.",
+			ResponseExample: `{"status": "skipped", "skipped_count": 1, "deleted_count": 0, "requested_count": 1, "doses": [{"medication": "Metformin", "scheduled_at": "2026-10-24T07:00:00.000Z", "status": "SKIPPED"}]}`,
+			Example: `result = api.call("medications.intake.delete", body={"intake_ids": ["intake-3-1792825200"]})
+output(result)`,
 		},
 		{
 			ID:              "medications.trigger_next_intake",

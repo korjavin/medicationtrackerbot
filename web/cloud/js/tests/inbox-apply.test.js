@@ -4562,6 +4562,7 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
                 ['doses.act', call('medications.doses.act', { action: 'skip', occ_ids: [at(EVENING)] })],
                 ['intake.update', call('medications.intake.update', { updates: [{ id: at(EVENING), status: 'SKIPPED' }] })],
                 ['medications.skip', call('medications.skip', { intake_id: at(EVENING) })],
+                ['medications.intake.delete', call('medications.intake.delete', { intake_ids: [at(EVENING)] })],
             ])('skipping it needs no word (%s)', async (_name, skip) => {
                 const records = await vaultAt();
                 const domain = createIntakeDomain({ records, now: () => DRAIN_MS - 1000, timeZone: 'UTC', via: 'app' });
@@ -5255,7 +5256,7 @@ describe('inbox-apply.js — a tap on a deleted dose slot', () => {
             medication: [
                 { recordId: 'med-a', deleted: false, name: 'Lisinopril', schedule: '{"type":"daily","times":["00:00"]}', inventory_count: 30 },
             ],
-            // The tombstone deleteFutureIntakes leaves behind: recordId + deleted,
+            // The tombstone deleteFutureIntakes left before bd med-kjl9: recordId + deleted,
             // no body (sync.js records.del).
             intake: [{ recordId: `intake-med-a-${SLOT_UNIX}`, deleted: true }],
         });

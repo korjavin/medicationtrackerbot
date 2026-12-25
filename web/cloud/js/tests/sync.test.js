@@ -6275,6 +6275,35 @@ describe('a stock move keeps a medicine edit made on another device (med-vd9k)',
     expect(await settle()).toEqual([{ ...EDITED, ...after }, { ...EDITED, ...after }]);
   }, 30000);
 
+  // bd med-kjl9: the assistant "removes" a coming dose that the phone, not yet
+  // synced, marked taken early. A tombstone would beat the Take on every device.
+  // Two answers of the same rank: the later one counts, the other stays on the row
+  // as its conflict (mergeIntake rule 4), as with any skip against a take.
+  it.each([
+    ['before', { status: 'SKIPPED', conflict: { status: 'TAKEN', taken_at: expect.any(String) } }, 30],
+    ['after', { status: 'TAKEN', conflict: { status: 'SKIPPED' } }, 29],
+  ])('a coming dose taken on an offline phone %s the assistant removes it elsewhere is not lost', async (order, kept, stock) => {
+    const { phone, laptop, settle } = await medicineOnTwoDevices(server, ctx);
+    const id = `intake-1-${Math.floor(Date.now() / 864e5) * 86400 + 2 * 86400}`; // 00:00 the day after tomorrow
+    const take = async () => {
+      offline = true;
+      expect(await phone.api('/api/doses/act', 'POST', { occ_ids: [id], action: 'take' })).toMatchObject({ updated: 1 });
+      offline = false;
+    };
+    const wait = () => new Promise((r) => { setTimeout(r, 5); });
+    if (order === 'before') { await take(); await wait(); }
+    await laptop.api('/api/medications/delete-intake', 'POST', { intake_ids: [id] });
+    await laptop.flush();
+    if (order === 'after') { await wait(); await take(); }
+    await settle(false);
+    for (const d of [phone, laptop]) {
+      d.use();
+      const row = (await d.sync.recordsPort(ctx).listRaw('intake')).find((r) => r.recordId === id);
+      expect(row).toMatchObject({ deleted: false, ...kept });
+      expect((await d.med()).inventory_count).toBe(stock);
+    }
+  }, 30000);
+
   // What the other device did stays done; the phone only took a dose or refilled.
   it.each([
     ['archived, then Take', 0, { archived: true }, (m) => m.archived === true],

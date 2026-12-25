@@ -1329,13 +1329,39 @@ describe('ledger v2 — doses regenerated from the cut (bd med-wi09.12)', () => 
         expect(horizon(await records.listRaw('intake'))).toHaveLength(0);
     });
 
+    it('medications.intake.delete: skips the planned doses it names, deletes a stored row no schedule lists, passes over the rest (bd med-kjl9)', async () => {
+        const at = day(18, 9);
+        const [past, next, orphan, snoozed, taken] = [slot(day(18, 8)), slot(day(19, 8)), slot(day(19, 15)), slot(day(20, 8)), slot(day(21, 8))];
+        const records = createInMemoryRecordsPort({
+            medication: [med()], ledgercut: [cutRow(day(18, 0))],
+            intake: [
+                pending(orphan, day(19, 15)),
+                pending(snoozed, day(20, 8), { snoozed_until: iso(day(20, 9)) }),
+                pending(taken, day(21, 8), { status: 'TAKEN', taken_at: iso(day(18, 7)), rev: 1, via: 'app' }),
+            ],
+        });
+        const domain = createIntakeDomain({ records, now: () => at, timeZone: TZ, via: 'mcp' });
+        const ids = [past, next, orphan, snoozed, taken, slot(day(19, 16)), next];
+        expect(await domain.deleteFutureIntakes(ids)).toEqual({
+            status: 'skipped', skipped_count: 2, deleted_count: 1, requested_count: 7,
+            doses: [day(19, 8), day(20, 8)].map((ms) => ({ medication: 'Metformin', scheduled_at: iso(ms), status: 'SKIPPED' })),
+        });
+        const rows = new Map((await records.listRaw('intake')).map((r) => [r.recordId, r]));
+        expect(rows.get(next)).toMatchObject({ status: 'SKIPPED', rev: 1, via: 'mcp' });
+        expect(rows.get(orphan)).toMatchObject({ deleted: true });
+        expect(rows.get(taken)).toMatchObject({ status: 'TAKEN' });
+        expect([...rows.keys()].sort()).toEqual([next, orphan, snoozed, taken].sort());
+        // Asked again: nothing left to do.
+        expect(await domain.deleteFutureIntakes(ids)).toMatchObject({ skipped_count: 0, deleted_count: 0, doses: [] });
+    });
+
     it('a deleted dose stays deleted once it comes due: the tombstone hides the regenerated slot', async () => {
         const SLOT_MS = day(18, 8);
         const records = createInMemoryRecordsPort({ medication: [med()], ledgercut: [cutRow(day(18, 0))] });
         let at = day(18, 7); // an hour before the slot
         const domain = createIntakeDomain({ records, now: () => at, timeZone: TZ });
-        // A forecast dose with no row: delete writes the tombstone at its id.
-        expect((await domain.deleteFutureIntakes([slot(SLOT_MS)])).deleted_count).toBe(1);
+        // What medications.intake.delete left at a planned slot before bd med-kjl9.
+        await records.del('intake', slot(SLOT_MS));
 
         at = day(18, 9);
         expect(await domain.occurrences({ fromMs: day(18, 0), toMs: at })).toEqual([]);

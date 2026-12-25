@@ -1211,8 +1211,8 @@ export const CATALOG = [
     "method": "POST",
     "path": "/api/medications/delete-intake",
     "risk": "write",
-    "description": "Delete future PENDING intakes (e.g. accidentally created doses). Each id must be PENDING and scheduled in the future; otherwise it is silently skipped to protect history. Use medications.history to find candidate ids first.",
-    "response_summary": "Object {status:\"deleted\", deleted_count, requested_count}.",
+    "description": "SKIPS the named coming doses. It never deletes a planned dose: each one stays in the history as skipped, sends no reminder, leaves the stock as it is, and the person can set it back in the app before its time. Tell the person \"skipped\", with the medicine and the time of each dose from the answer. To stop a medicine, offer to archive it or to give it an end date (medications.update), never a row of skips. medications.doses.act with action \"skip\" does the same. Find the ids with medications.doses.list.",
+    "response_summary": "Object {status, skipped_count, deleted_count, requested_count, doses: [{medication, scheduled_at, status: 'SKIPPED'}]}; doses lists what was skipped. status is 'skipped' when any dose was; deleted_count counts leftover entries that no schedule lists any more, which are removed. skipped_count + deleted_count below requested_count: the other ids were passed over.",
     "required": [
       "intake_ids"
     ],
@@ -1225,12 +1225,16 @@ export const CATALOG = [
         "intake_ids": {
           "type": "array",
           "items": {
-            "type": "integer"
+            "type": [
+              "string",
+              "integer"
+            ]
           },
-          "description": "One or more PENDING intake ids whose scheduled_at is in the future. Past or non-PENDING intakes are silently skipped to preserve history. The scheduler recreates regular doses on schedule."
+          "description": "The occId of each coming dose to skip, from medications.doses.list. Only an open dose whose time is still ahead; any other id is passed over, and the counts show it."
         }
       }
-    }
+    },
+    "response_example": "{\"status\": \"skipped\", \"skipped_count\": 1, \"deleted_count\": 0, \"requested_count\": 1, \"doses\": [{\"medication\": \"Metformin\", \"scheduled_at\": \"2026-10-24T07:00:00.000Z\", \"status\": \"SKIPPED\"}]}"
   },
   {
     "id": "medications.intake.update",

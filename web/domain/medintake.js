@@ -854,16 +854,14 @@ export function createIntakeDomain({ records, now, timeZone, via = 'app', onBoun
   // getIntake for a batch: one intake load and at most one projection (over
   // the span of the checked ids and their lineage canonicals) per call,
   // however many ids (F6).
-  // `gateStored: false` (deleteFutureIntakes): a cleanup of stored rows takes
-  // a stored row as it is, hidden or not.
-  async function resolver(ids, { gateStored = true } = {}) {
+  async function resolver(ids) {
     const stored = await loadIntakes();
     const byId = new Map(stored.map((i) => [String(i.recordId), i]));
     // Checked against the projection: an unstored id (it must list that occId)
     // and a stored OPEN row (an old client's prediction the projection hides —
     // a lineage-cancelled slot, an orphan — is not a dose to act on, bd
     // med-wi09.4). Evidence rows and manual logs are always their own truth.
-    const isOpenSlot = (row) => gateStored && OPEN_STATUSES.has(row.status) && !String(row.recordId).startsWith(MANUAL_ID_PREFIX);
+    const isOpenSlot = (row) => OPEN_STATUSES.has(row.status) && !String(row.recordId).startsWith(MANUAL_ID_PREFIX);
     const checked = [];
     const want = [];
     for (const id of ids) {
@@ -1565,20 +1563,30 @@ export function createIntakeDomain({ records, now, timeZone, via = 'app', onBoun
     return { status: 'cancelled', cancelled_count: cancelledCount, requested_count: intakeIds.length };
   }
 
-  // Ported from handleDeleteFutureIntake: only a PENDING intake scheduled
-  // strictly in the future can be hard-deleted; past history is preserved.
-  async function deleteFutureIntakes(intakeIds) {
+  // Takes named coming doses off the plan (an MCP op; no page calls it). Only an
+  // open dose strictly ahead; past history is preserved. A dose the schedule
+  // lists is skipped, never tombstoned: a tombstone beats the Take another
+  // device has not sent yet (mergeIntake rule 1, bd med-kjl9). Only a stored row
+  // the projection hides (an old client's orphan), or an undone manual log, is
+  // deleted. `dose` runs the skip: the shell passes its own path around act.
+  async function deleteFutureIntakes(intakeIds, { dose = act } = {}) {
     const nowMs = now();
-    let deletedCount = 0;
     const ids = uniqueIds(intakeIds);
-    const resolve = await resolver(ids, { gateStored: false });
-    for (const id of ids) {
-      const intake = resolve.get(id);
-      if (!intake || !OPEN_STATUSES.has(intake.status) || Date.parse(intake.scheduled_at) <= nowMs) continue;
-      await records.del(INTAKE_RECORD_TYPE, id);
-      deletedCount++;
-    }
-    return { status: 'deleted', deleted_count: deletedCount, requested_count: intakeIds.length };
+    const resolve = await resolver(ids);
+    const ahead = (row) => !!row && OPEN_STATUSES.has(row.status) && Date.parse(row.scheduled_at) > nowMs;
+    const listed = ids.filter((id) => !String(id).startsWith(MANUAL_ID_PREFIX) && ahead(resolve.get(id)));
+    const rest = new Set(ids.filter((id) => !listed.includes(id)).map(String));
+    const orphans = resolve.stored.filter((row) => rest.has(String(row.recordId)) && ahead(row));
+    for (const row of orphans) await records.del(INTAKE_RECORD_TYPE, row.recordId);
+    const { doses } = await dose({ occIds: listed, action: 'skip' });
+    const names = new Map((await loadMeds()).map((m) => [String(m.recordId), m.name]));
+    return {
+      status: doses.length ? 'skipped' : 'deleted',
+      skipped_count: doses.length,
+      deleted_count: orphans.length,
+      requested_count: intakeIds.length,
+      doses: doses.map((d) => ({ medication: names.get(String(d.medication_id)), scheduled_at: d.scheduled_at, status: d.status })),
+    };
   }
 
   // Ported from handleTriggerNextIntake: confirm-or-create each member of the

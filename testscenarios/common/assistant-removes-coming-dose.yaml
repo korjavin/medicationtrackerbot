@@ -1,0 +1,24 @@
+id: assistant-removes-coming-dose
+title: A coming dose the assistant removes is skipped, not deleted, and can be set back
+platforms: [web, android, ios]
+preconditions:
+  - Two devices on one account with the same scheduled medicine, its stock counted, and an assistant connected
+steps:
+  - Ask the assistant to remove tomorrow's dose
+  - Open Medications, Timeline, unfold tomorrow, tap the dose, choose "Not taken" and update
+  - Take the second device offline and take the dose of the day after tomorrow there
+  - Ask the assistant to remove that same dose, then bring the second device online and let both sync
+invariants:
+  - The assistant says that the dose was skipped, with the medicine and the time, never that it was deleted
+  - The removed dose shows as Skipped, does not ring on any device or in Telegram, and the stock stays as it is
+  - Set back before its time, the dose is planned again and rings at its time
+  - The dose taken on the second device is not lost; the later of the two answers counts on both devices, and the stock went down at most once
+# Known limits:
+#   - a dose more than 30 days ahead cannot be skipped yet; the assistant's answer counts it as not done
+#   - a device still running an app version from before this fix deletes the dose instead
+#   - when the skip is the later answer, the dose shows as Skipped; the take stays stored on it but no page shows it
+covered_by:
+  web: web/static/js/tests/cloud.shim-contract.meds-history.test.js  # "a dose of tomorrow skipped by"; two devices: web/cloud/js/tests/sync.test.js
+  android: web/static/js/tests/cloud.shim-contract.meds-history.test.js  # the same page code
+  ios: web/static/js/tests/cloud.shim-contract.meds-history.test.js  # the same page code
+source: [med-kjl9]
