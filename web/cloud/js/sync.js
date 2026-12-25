@@ -1404,6 +1404,7 @@ async function bootstrap(ctx, { reduceAcked = true, epoch, seen, overtaken = fal
     return null;
   };
   await getKData(ctx); // no keys: fail before the fetch
+  const heldBump = await getRecord(IMPORT_BUMP_RECORD_ID); // before another tab can store the one in this snapshot
   let snapRes;
   try {
     snapRes = await timedFetch('/api/sync/snapshot');
@@ -1450,6 +1451,8 @@ async function bootstrap(ctx, { reduceAcked = true, epoch, seen, overtaken = fal
       && (body.snapshot_seq > now.lastSnapshotSeq || now.integrityErrors > 0);
     records = await readSnapshot(ctx, body).catch(() => null);
     if (records) {
+      const bump = records.find((r) => r.recordId === IMPORT_BUMP_RECORD_ID);
+      if (bump && bump.clientTs !== heldBump?.clientTs) importUnseen = true;
       if (own) {
         // This import is in it: it did land and only the answer was lost, so
         // there is nothing to tell. In doubt, tell.

@@ -97,6 +97,14 @@ describe('records of every type', () => {
   }, 60000);
 });
 
+// Imports made meanwhile are of a build before the bump's `id` (med-y5xo).
+function withoutId() {
+  const real = IDBObjectStore.prototype.put;
+  return vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (v, ...key) {
+    return real.call(this, v?.recordId === '__vault_import_bump__' ? { ...v, id: undefined } : v, ...key);
+  });
+}
+
 describe('a snapshot that carries an import', () => {
   // The importer's rows replace: an unsent edit is laid over them and is sent.
   it.each([
@@ -122,10 +130,7 @@ describe('a snapshot that carries an import', () => {
         return server.fetch(url, init);
       });
     }
-    const real = IDBObjectStore.prototype.put;
-    const spy = noId && vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (v, ...key) {
-      return real.call(this, v?.recordId === '__vault_import_bump__' ? { ...v, id: undefined } : v, ...key);
-    });
+    const spy = noId && withoutId();
     await uploadStore(b.sync, ctx);
     if (spy) spy.mockRestore();
     expect(server.bumps).toBe(1);
@@ -144,6 +149,57 @@ describe('a snapshot that carries an import', () => {
     await sync1(a, ctx);
     expect(await queued(a)).toEqual([]);
     expect(server.tags().some((t) => t.startsWith('note:'))).toBe(true);
+  }, 60000);
+
+  it('another tab stores its bump while this one decrypts it: the unsent edit stays', async () => {
+    const server = syncServer(); const ctx = await fixtureAccount();
+    const a = await start(server, ctx); const b = await start(server, ctx);
+    const tab = await device(server, ctx, a.idb);
+    await put(a, ctx, 'note', { recordId: 'note-1', v: 'unsent' }, 150);
+    await put(b, ctx, 'note', { recordId: 'note-1', v: 'imported' }, 200);
+    await put(b, ctx, 'note', { recordId: 'note-2', v: 'imported' }, 200);
+    const gate = () => { let open; const p = new Promise((res) => { open = res; }); return { p, open }; };
+    const answered = gate(); const applies = gate(); const replaced = gate();
+    let tabPull;
+    vi.stubGlobal('fetch', async (url, init) => {
+      if (String(url).endsWith('/snapshot') && init?.method === 'POST') {
+        server.appendStatus = () => 503;
+        vi.stubGlobal('fetch', async (...req) => { // the tab: told of the bump alone, then slow
+          const res = await server.fetch(...req);
+          if (String(req[0]).includes('/ops') && req[1]?.method !== 'POST') { answered.open(); await applies.p; }
+          return res;
+        });
+        tab.use();
+        tabPull = tab.sync.pullOnOpen(ctx);
+        await answered.p;
+        vi.stubGlobal('fetch', server.fetch);
+        b.use();
+      }
+      return server.fetch(url, init);
+    });
+    const spy = withoutId();
+    await uploadStore(b.sync, ctx);
+    spy.mockRestore();
+    expect(server.snapshots.length).toBe(1);
+    const until = async (id) => { while (!(await row(a, id))) await new Promise((res) => { setTimeout(res, 1); }); };
+    const decrypt = crypto.subtle.decrypt.bind(crypto.subtle);
+    let raced = false;
+    vi.spyOn(crypto.subtle, 'decrypt').mockImplementation(async (...args) => {
+      if (!raced && args[2].byteLength > 0 && server.requests.at(-1) === 'GET snapshot') {
+        raced = true;
+        vi.stubGlobal('fetch', async (...req) => { await replaced.p; return server.fetch(...req); });
+        applies.open();
+        await until('__vault_import_bump__');
+        until('note-2').then(replaced.open);
+      }
+      return decrypt(...args);
+    });
+    a.use();
+    await a.sync.pullOnOpen(ctx);
+    await tabPull;
+    expect(raced).toBe(true);
+    expect(await row(a, 'note-1')).toMatchObject({ v: 'unsent', clientTs: T + 150 });
+    expect(await queued(a)).toEqual(['note-1']);
   }, 60000);
 });
 
