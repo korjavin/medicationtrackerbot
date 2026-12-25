@@ -95,6 +95,15 @@ export function localWallToUtcMs(wallAsUtc, timeZone) {
   return wallAsUtc - (valid.length ? Math.max(...valid) : before);
 }
 
+// "2026-12-31T23:59" with the offset `timeZone` has then: "2026-12-31T23:59+01:00".
+// The text keeps the said day and time, the instant is localWallToUtcMs's.
+export function wallWithOffset(wall, timeZone) {
+  const wallMs = Date.parse(`${wall}Z`);
+  const offset = Math.round((wallMs - localWallToUtcMs(wallMs, timeZone)) / 60000);
+  const hhmm = new Date(Math.abs(offset) * 60000).toISOString().slice(11, 16);
+  return `${wall}${offset < 0 ? '-' : '+'}${hhmm}`;
+}
+
 function weekdayAllowed(weekday, days) {
   return Array.isArray(days) && days.includes(weekday);
 }

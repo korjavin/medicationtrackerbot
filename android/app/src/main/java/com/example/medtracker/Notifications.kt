@@ -196,8 +196,8 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             // A row without a tag gets its own id, so none replaces another still in the shade; a tagged
             // row posts under its tag, so a repeat replaces its predecessor (and alerts again).
             var id = s.getInt(NEXT_ID, 1)
-            // Taken on the widget a moment ago: no ring, although the row is still there for an Undo.
-            val shown = latestPerTag(due).filterNot { TodayWidget.covers(context, h, it) }
+            // Taken on the widget a moment ago: no ring, unless an Undo asks for it ([again]).
+            val shown = latestPerTag(due).filterNot { TodayWidget.silences(context, h, it) }
             for (row in shown) {
                 val tag = row.optString("tag").ifEmpty { null }
                 post(context, h, tag, if (tag != null) 0 else id, row)
@@ -269,6 +269,10 @@ class Notifications(private val activity: Activity, private val diag: (String) -
          * refused the mark, and the row then rings again at each start within this time. Slow starts fit in.
          */
         private const val CARRY = 300L
+        /** On a row [again] put back. */
+        private const val AGAIN = "again"
+        /** A row this close says the same as the one [again] puts back. */
+        private const val SOON = 60L
         /** [armAfterRestart]'s look back. */
         private const val LOST = 60L
         /** Until then after a boot nothing may have armed the rows that came due meanwhile. */
@@ -375,7 +379,10 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             val carried = if (openTags == null || s.getString(HOST, null) != host) emptyList() else {
                 val live = tags(openTags) + objects(items).mapNotNull { tag(it.opt("tag")) }
                 val from = maxOf(s.getLong(POSTED, 0) + 1, now - CARRY)
-                objects(rows(c)).filter { it.optLong("fireAtUnix") in from..now && it.optString("tag") in live }
+                objects(rows(c)).filter {
+                    val again = it.has(AGAIN) // may be due a few seconds ahead
+                    it.optLong("fireAtUnix") in from..(if (again) now + SLACK + 1 else now) && it.optString("tag") in live && !(again && soon(keep, it, from, now))
+                }
             }
             carried.forEach { keep.put(it) }
             // Counts only: tells a page's list from the other callers of [arm].
@@ -573,6 +580,31 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             manager(c).cancel(tag, 0)
             arm(c)
             return true
+        }
+
+        /** [rows] has a reminder of [row]'s tag for all its doses, not rung yet (from [from] on) and due within [SOON]. */
+        private fun soon(rows: JSONArray, row: JSONObject, from: Long, now: Long) = objects(rows).any {
+            it.optString("tag") == row.optString("tag") && it.optLong("fireAtUnix") in from..now + SOON &&
+                strings(it.optJSONArray("medIds")).containsAll(strings(row.optJSONArray("medIds")))
+        }
+
+        /**
+         * Undo of a widget Take that silenced [row]: back in the list as due now, so [Fire] posts it once, also after
+         * a restart. Not another vault's, not one missed by more than [STALE], not for doses since taken, skipped or snoozed
+         * in the shade, and not beside a row that says the same within [SOON].
+         */
+        internal fun again(c: Context, host: String, row: JSONObject) {
+            val s = store(c)
+            val now = System.currentTimeMillis() / 1000
+            val rows = rows(c)
+            val from = s.getLong(POSTED, 0) + 1
+            if (s.getString(HOST, null) != host || row.optLong("fireAtUnix") < now - STALE) return
+            if (soon(rows, row, maxOf(from, now - STALE), now)) return arm(c).let {} // no alarm when a full phone lost the mark
+            val back = JSONObject(row.toString()).put("fireAtUnix", maxOf(now, from)).put(AGAIN, true)
+            val open = queued(s, host).fold(JSONArray().put(back)) { list, a -> edit(list, a, emptySet()) }
+            if (open.length() == 0) return
+            s.edit().putString(ROWS, rows.put(back).toString()).commit()
+            arm(c)
         }
 
         /**

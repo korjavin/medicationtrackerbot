@@ -1,5 +1,6 @@
 // Take, Undo and Log on the Today widget (bd med-3p2h.3), local mode, the page's own lists (bd med-3p2h.1), no stubs:
 // 1. Take with the app closed and no network, then Undo: the dose is open again, nothing is queued;
+//    1b. a reminder that comes due in the Undo minute is silent, and after Undo it rings once (bd med-3p2h.9);
 // 2. Take again: after its minute it is in the reminder queue on the disk, still without the app;
 // 3. the app opens (offline): one TAKEN record at the time of the tap, the stock down by one;
 // 4. a dose taken in the app, tapped again on the widget (an older list): still one record, the stock unchanged;
@@ -181,6 +182,25 @@ export default async function widgetTake(ctx) {
       expect(!(await queue()).includes(TAKE), 'Undo left a Take in the queue');
     });
 
+    await ctx.step('1b. a reminder due in the Undo minute: silent, after Undo it rings once', async () => {
+      const fires = async () => [...(await shell('logcat -d -s Notifications:I')).matchAll(/fire posted (\d+) of \d+/g)].map((m) => Number(m[1]));
+      const before = (await fires()).length;
+      const since = async () => (await fires()).slice(before);
+      await setClock(t1000 + 3600 - 25); // the dose's repeat after an hour
+      await device.tap({ text: 'Take' });
+      await ctx.waitFor({ text: 'Undo' }, 15_000);
+      expect((await since()).length === 0, 'the reminder came before the Take');
+      await until('the reminder due', async () => (await since()).length, 45_000);
+      expect((await since()).join() === '0', `rang in the minute: ${await since()}`);
+      await device.tap({ text: 'Undo' });
+      await until('the reminder after Undo', async () => (await since()).length > 1, 30_000);
+      await sleep(10_000);
+      r.ringsAroundUndo = await since();
+      expect(r.ringsAroundUndo.join() === '0,1', `rings ${r.ringsAroundUndo}, not one after Undo`);
+      expect(!(await presses()).includes('atMs') && !(await queue()).includes(TAKE), 'Undo left a Take');
+      await ctx.shot('undo-rang');
+    });
+
     await ctx.step('2. Take again: in the queue after its minute, without the app', async () => {
       r.pressedAt = await deviceNow();
       await device.tap({ text: 'Take' });
@@ -265,7 +285,10 @@ export default async function widgetTake(ctx) {
       const scale = await shell('settings get system font_scale');
       await shell('settings put system font_scale 2.0');
       await closeApp();
-      await setClock((await deviceNow()) + 1); // redraws: the layout is chosen by the text size at drawing
+      const drawn = async () => (await shell('logcat -d -s TodayWidget:I')).split(' drew ').length;
+      const before = await drawn();
+      await setClock((await deviceNow()) + 5); // redraws: the layout is chosen by the text size at drawing; Android tells apps only of a change above 1 s
+      await until('the redraw in large text', async () => (await drawn()) > before);
       expect(await shows(waits, 15_000), 'no waiting row in large text');
       await sleep(2000);
       await ctx.shot('queue-full-large');

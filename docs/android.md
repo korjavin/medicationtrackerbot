@@ -566,6 +566,11 @@ tap beside the button opens the app on Today.
   removed, or when the clock was set back. The row leaves once the press is on the queue's disk; until a
   newer list arrives the widget counts the dose as taken. A list of the same second as the page's acknowledgement does not end
   that; if it still has the dose open, the shell asks the live page for one more list a second later. A reminder of exactly those doses does not ring in the minute.
+- **Undo after such a silent reminder** (bd med-3p2h.9): the saved press keeps the row, and Undo puts it back among
+  the stored reminders as due now, so the reminders' own alarm rings it once, also after an app restart. Not when
+  the page has a reminder for those doses within the next minute (that one rings), nor when one of its
+  doses was taken elsewhere since (its text names that dose too; the rest waits for the next repeat). A phone restart ends the minute: the Take is handed over.
+  A phone too full to note the silenced reminder rings it at its time instead; once the minute is over a Take that waits for room keeps it silent.
 - **Phone full at the end of the minute:** the press stays with its time, the row says "phone full, not
   saved yet" (past midnight too, and never "All done today" with it), and every later hand-over tries
   again. So does a Take that finds the queue at its 50: no other press is dropped for it, the row says "open the
@@ -587,6 +592,10 @@ tap beside the button opens the app on Today.
   other value, `null` included, refuses the list.
 - **Redraw without the app:** one inexact `setAndAllowWhileIdle` alarm at the next moment the frame
   changes, `TIMEZONE_CHANGED`, `TIME_SET`, and every 30 minutes as a backstop.
+- **Known limit, text size:** after a change of the phone's text size the widget keeps its old layout until the next
+  redraw (the next dose boundary, an app start or some 30 minutes); until then a name can be cut off above its Take button.
+- **Known limit, time zone:** a change of the phone's time zone in the Undo minute can leave the widget without a
+  usable list; the saved Take is then handed over at the next app start or 30-minute update, later than the minute but with the time of the tap.
 - **Colours** follow the phone's theme (`res/values*/widget.xml`); the app itself stays dark only.
 - **QA:** `android-qa` scenarios `today-widget` and `widget-take`, on the debug-only `QaWidgetHost` instead of a launcher.
 
@@ -3017,6 +3026,38 @@ A Play install and this APK share the package but not the signature:
 uninstall one before installing the other (the vault is on the server and
 unlocks again with the passkey, but local-mode data would be lost). Updating
 means installing the newer release over the old one.
+
+## Test version next to the real app
+
+Every other build has the real package: it replaces the installed app, or demands an uninstall,
+which deletes what is kept only on the phone. For trying something new, Actions → **Android test app**
+(`android-test-app.yml`, bd med-3p2h.11) → Run workflow → pick the branch builds one that
+is installed **next to** the app; the run's artifact `medtracker-test-app` holds the APK (7 days).
+
+- It is the release build with `ANDROID_TEST_APP=1` (`app/build.gradle.kts`): package `<real>.test`,
+  name *TEST Med Tracker*, widget *TEST Today*, and `src/testapp/AndroidManifest.xml` over the main
+  manifest. Signed with the stable debug key, so a newer test version installs over an older one.
+  A dispatch without that key fails. It signs whatever the picked branch holds: dispatch reviewed branches only.
+- The workflow has no Play step, no release secret and no write permission.
+- **Only without an account.** Not in it: sign-in and passkeys (bound to the real package), invite
+  and add-device links (they stay the real app's), push, the free trial, and writing to Health
+  Connect (the real app would import those readings). Reading from Health Connect works.
+- Its records, reminders, widget and permissions are its own. Its icon and its reminders say
+  *TEST Med Tracker* (the workflow changes the title in the bundled `reminders.js`); texts inside it, and the
+  test notification from Settings, still say "Med Tracker". A medicine entered in both
+  apps reminds twice.
+- `android/check-test-app.sh` checks the built APK in every run; QA scenario `test-app` installs it
+  next to the app on the emulator: reminders of both, an update, the removal.
+
+For the person who tests:
+
+1. Open the `.apk` file on the phone and tap *Install* (allow it if Android asks). Your own app stays as it is;
+   the new one is called **TEST Med Tracker**.
+2. Open it and add a made-up medicine, not one you really take. Its reminders come next to your real ones.
+3. Some buttons are there but don't work in this version: signing in, invites, "Turn on sync" and writing to
+   Health Connect.
+4. When you are done, uninstall **TEST Med Tracker**, not Med Tracker. If you install it again later, Android may
+   bring back your old test entries.
 
 ## Known limitations
 

@@ -1741,7 +1741,8 @@ mode, gated on the bridge platform being `ios` or `android`
   stash with no user records). A cloud restore not yet on the server says why before
   the reload (`importAll` → `{ upload }`, sync.js `forceSnapshot`: retrying
   offline, paused until a passkey re-auth, or refused for size/quota and never
-  landing by itself), so the other copy is kept until then. A failed local
+  landing by itself; overtaken by another device's restore is said after the
+  reload instead), so the other copy is kept until then. A failed local
   restore resumes the Health import; a successful one keeps its tally.
   The account → local move (bd med-o7zq.36.4) needs no file: the local boot
   takes the leave stash below and restores it through the same `restoreVault`

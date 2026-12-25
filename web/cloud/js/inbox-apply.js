@@ -19,8 +19,8 @@
 //     vault we ask the relay to edit its "⏳ Queued" placeholder into a
 //     confirmation WE composed — the relay forwards that string verbatim, the
 //     same contract it already has for outbound reminder text.
-import { createIntakeDomain, dosesAtInstant } from '../../domain/medintake.js';
-import { scheduleYieldsDoses } from '../../domain/medschedule.js';
+import { createIntakeDomain, dosesAtInstant, PLANNED_MEDICINE } from '../../domain/medintake.js';
+import { localDateTimeParts } from '../../domain/medschedule.js';
 import { loadLineage, settledInLineage } from '../../domain/lineage.js';
 import { createBPDomain } from '../../domain/bp.js';
 import { createWeightDomain } from '../../domain/weight.js';
@@ -620,6 +620,25 @@ const canonicalArgs = (args) => JSON.stringify(args, (key, v) => {
     ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, v[k]])) : v;
 });
 
+// Call `o`'s arguments, but each time that call `c` was refused for (it was still
+// ahead) is only a clock time in the person's zone, without its day. No time is
+// "now"; with `allNow` every one of them is.
+function argsButDay(o, c, allNow) {
+  const [input, ...updates] = [o.input, ...(Array.isArray(o.input.updates) ? o.input.updates : [])].map((row, i) => {
+    const out = { ...row };
+    for (const { name } of c.ahead.filter((a) => a.row === i)) {
+      const ms = Date.parse(out[name]);
+      if (allNow || !out[name] || String(out[name]).trim().toLowerCase() === 'now') out[name] = 'now';
+      else if (!Number.isNaN(ms)) {
+        const { hour, minute } = localDateTimeParts(ms, c.timeZone);
+        out[name] = `${hour}:${minute}:${ms % 60000}`;
+      }
+    }
+    return out;
+  });
+  return canonicalArgs([o.pathParams, updates.length ? { ...input, updates } : input]);
+}
+
 // noteTGEvent files one agent event on the running message. Reads are ignored;
 // a write call ends up as
 //   saved  — it resolved, stored something and reported no failed item
@@ -671,6 +690,7 @@ function noteTGEvent(event) {
     round, op, outcome, conflict, idle, doses, args: canonicalArgs([request.path_params, input]), inApp,
     takes: op === LOG_PAST || (takeOrSkip && input.action !== 'skip'), medId: String(input.medication_id), takenAt: input.taken_at,
     refused: !!error && error.code === PLANNED_MEDICINE,
+    ahead: error ? error.ahead : undefined, pathParams: request.path_params, input, timeZone: request.timeZone,
   });
 }
 
@@ -730,6 +750,8 @@ async function repeatedDoses(run, records) {
 // request. Identical calls of one round need as many saves. A repeat, in a later
 // round, of a call that had saved is fine when it found nothing left to store
 // (the same workout status twice); one that failed may be a second entry, lost.
+// One difference is allowed: a time refused as still ahead ("today 23:00" sent
+// at 00:30) is made good by the same clock time on another day, one save each.
 const inPlace = (c) => c.outcome === 'saved' || c.outcome === 'already';
 
 // takenAfter: the doses of its medicine that calls of later rounds took, new or
@@ -743,7 +765,7 @@ function takenAfter(calls, c) {
   };
 }
 
-// takenInstead: a log_past refused by refusePlannedDose is made good by other
+// takenInstead: a log_past refused by the domain (refuseUnclearDose) is made good by other
 // calls: later rounds took, for that medicine, as many doses (planned ones, or
 // extra ones with `extra`) as were refused from this round on. The same time
 // refused again in a later round is one dose; twice in one round it is two.
@@ -762,10 +784,30 @@ function takenInstead(calls, c) {
   return planned.size + extra >= wanted.size;
 }
 
+// savedOnAnotherDay: a call refused for a time still ahead, and every failed call
+// that differs from it only in that time, has a save of its own in a later round:
+// one with the same clock time, or one with "now", which the refusal asks for.
+function savedOnAnotherDay(calls, c) {
+  const now = argsButDay(c, c, true);
+  const alike = calls.filter((o) => o.op === c.op && argsButDay(o, c, true) === now);
+  return alike.every((o) => {
+    if (inPlace(o)) return true;
+    const missing = { [now]: 0 }; // per clock time: failed calls less later saves
+    for (const x of alike.filter((y) => y.round >= o.round)) {
+      const key = argsButDay(x, c);
+      const saved = x.outcome === 'saved' && x.round > o.round;
+      missing[key] = (missing[key] || 0) + (saved ? -1 : Number(!inPlace(x)));
+    }
+    const { [now]: nows, ...others } = missing;
+    return Object.values(others).reduce((n, m) => n + Math.max(0, m), nows) <= 0;
+  });
+}
+
 function unsavedCalls(calls) {
   return calls.filter((c) => {
     if (inPlace(c)) return false;
     if (c.refused) return !takenInstead(calls, c);
+    if (c.ahead) return !savedOnAnotherDay(calls, c);
     const same = calls.filter((o) => o.op === c.op && o.args === c.args);
     if (c.idle && same.some((o) => o.outcome === 'saved' && o.round < c.round)) return false;
     return same.filter((o) => o.outcome === 'saved' && o.round > c.round).length
@@ -1394,34 +1436,16 @@ export function createInboxRouter(ctx, { records, now, timeZone }) {
     }
     return res;
   };
-  const router = createApiRouter(ctx, {
+  return createApiRouter(ctx, {
     records: {
       ...records, put: writing(put), del: writing(records.del),
       ...(records.update ? { update: writing(records.update) } : {}),
     },
     now, timeZone, origin: ORIGIN_EXTERNAL, via: 'telegram', canFloor: async () => false,
   });
-  const guarded = async (path, method, body, ...rest) => {
-    if (method === 'POST' && path.split('?')[0] === '/api/medications/log-past') await refusePlannedDose(records, body);
-    return router(path, method, body, ...rest);
-  };
-  return Object.assign(guarded, router); // the router's own methods (floorTimeZone, …)
 }
 
-// refusePlannedDose: log_past always adds a row, so for a medicine with planned
-// doses it could store a dose a second time that is taken already or still will
-// be (bd med-r30u). The assistant has to say that it means an extra one; the
-// app's own Log sheet and other MCP clients don't come through here. The model
-// reads the message, so it names both ways on: no guessing, no repeated call.
 const LOG_PAST = 'medications.log_past';
-const PLANNED_MEDICINE = 'planned_medicine';
-async function refusePlannedDose(records, body) {
-  const { medication_id: id, extra } = body || {};
-  if (String(extra) === 'true') return;
-  const med = (await records.list('medication')).find((m) => !m.deleted && String(m.recordId) === String(id));
-  if (!med || !scheduleYieldsDoses(med.schedule)) return;
-  throw Object.assign(new Error('Nothing was stored: this medicine has planned doses. For a planned dose, find it with medications.doses.list and call medications.doses.act with action "take" and the same taken_at, also when it is listed as taken. Only if the user clearly says it was an extra dose, or no planned dose fits, call medications.log_past again with "extra": true. Do not repeat this call unchanged.'), { code: PLANNED_MEDICINE });
-}
 
 // reconcileChains (a phone notification's Take / Snooze, bd med-inf4.5): called
 // as reconcileChains({ intake, reminders }, [slotMs]) after the slot action,

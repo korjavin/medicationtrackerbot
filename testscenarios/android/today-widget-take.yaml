@@ -6,12 +6,14 @@ preconditions:
   - The app is closed
 steps:
   - Tap Take, then Undo within the minute
+  - Tap Take shortly before the dose's next reminder, wait until its time has passed, then tap Undo; once more without Undo
   - Tap Take again and wait for the minute to end, then open the app
   - Take a dose in the app while the widget still offers it (the phone's clock set back, or an older list), then tap Take on the widget
   - Fill the phone completely and tap Take; then with the phone full only after the tap
   - Tap Take and remove the last widget within the minute
 invariants:
   - After Undo the dose is open again and the app records nothing
+  - A reminder that comes due in the Undo minute stays silent; after Undo it comes once, soon, also when the app was restarted in between; without Undo it never comes
   - Take counts at once on the widget; the app records the dose once, at the time of the tap, and the stock drops once
   - A dose taken on the reminder, in the app and on the widget is one dose and one stock change
   - A phone with no room at the tap records nothing, keeps the dose open and opens the app
@@ -21,5 +23,5 @@ invariants:
   - Sign-out, erase or an account switch drops a Take that is still waiting; removing the last widget does not
   - Four hours after its time a dose offers Log, which opens the app and records nothing
 covered_by:
-  android: manual  # partial: TodayWidgetTest and WidgetListTest cover the shell half of every step with failing writes; web/cloud/js/tests/reminders.local-notifications.test.js replays a widget Take of a dose already taken in the app, also with an earlier time; android/qa/scenarios/widget-take.mjs (emulator) does Take, Undo, the minute with the app closed and offline, one dose in the app, one dose on the reminder and the widget in both orders, erase and account switch with a Take in its minute; by hand: a full phone on a device, and that the app opens from the tap there
-source: [med-3p2h.3]
+  android: manual  # partial: TodayWidgetTest and WidgetListTest cover the shell half of every step with failing writes; web/cloud/js/tests/reminders.local-notifications.test.js replays a widget Take of a dose already taken in the app, also with an earlier time; android/qa/scenarios/widget-take.mjs (emulator) does Take, Undo, a reminder due in the Undo minute, the minute with the app closed and offline, one dose in the app, one dose on the reminder and the widget in both orders, erase and account switch with a Take in its minute; by hand: a full phone on a device, and that the app opens from the tap there
+source: [med-3p2h.3, med-3p2h.9]
