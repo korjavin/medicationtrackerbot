@@ -1,10 +1,10 @@
 // bd med-m7ts: an unsent edit meets a newer copy of its record in another
-// device's compaction snapshot. The newer one wins, as it does op by op: real
-// sync.js, one store per device, and a compaction that really ran.
+// device's snapshot, of a compaction or of an import. The newer one wins, as it
+// does op by op: real sync.js, one store per device, and a compaction that really ran.
 // For the person: testscenarios/common/unsent-edit-older-than-snapshot.yaml.
-import { IDBObjectStore } from 'fake-indexeddb';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { device, fixtureAccount, medicineOnTwoDevices, STOCK_SLOT, syncServer, uploadStore } from './helpers/two-devices.js';
+import { managedTypesForImport, mergeRecords, recordsToVault, vaultToRecords } from '../../../domain/vault.js';
 
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.resetModules(); });
 
@@ -28,9 +28,9 @@ const raw = async (d, store) => {
 const row = async (d, id) => (await raw(d, 'records')).find((r) => r.recordId === id);
 const queued = async (d) => (await raw(d, 'pending')).map((p) => p.recordId);
 // `d` sends what it has and, past 500 changes, compacts: an ordinary snapshot.
-async function compact(server, ctx, d) {
+async function compact(server, ctx, d, changes = 500) {
   const before = server.snapshots.length;
-  for (let i = 0; i < 500; i += 1) await put(d, ctx, 'filler', { recordId: `fill-${i}` }, 0);
+  for (let i = 0; i < changes; i += 1) await put(d, ctx, 'filler', { recordId: `fill-${i}` }, 0);
   await sync1(d, ctx);
   expect(server.snapshots.length).toBe(before + 1);
 }
@@ -97,51 +97,59 @@ describe('records of every type', () => {
   }, 60000);
 });
 
-// Imports made meanwhile are of a build before the bump's `id` (med-y5xo).
-let closing = false; // the app is closed before it can move its cursor
-function withoutId() {
-  const real = IDBObjectStore.prototype.put;
-  return vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (v, ...key) {
-    const req = real.call(this, v?.recordId === '__vault_import_bump__' ? { ...v, id: undefined } : v, ...key);
-    if (closing && key[0] === 'localLastSeq') this.transaction._abort('QuotaExceededError');
-    return req;
-  });
+// An import on `d`, as importAll does it (cloud-boot.js): a Replace leaves the
+// file's rows, stamped with the moment it began, and what is newer than that; a
+// Merge ("Keep both") puts the file's rows to those of this device.
+async function importRows(d, ctx, mode, rows, stamp, managed = new Set(rows.map((r) => r.recordType))) {
+  d.use();
+  const mine = (r) => managed.has(r.recordType);
+  await d.sync.replaceAllRecords((here) => (mode === 'merge'
+    ? { records: mergeRecords(here, rows, { now: stamp }) }
+    : { records: [...rows, ...here.filter((r) => (mine(r) ? r.clientTs > stamp : !r.deleted))], dropPendingIds: new Set(here.filter(mine).map((r) => r.recordId)) }
+  ), { armImport: true });
+  return d.sync.forceSnapshot(ctx);
 }
+const fileNote = (id, v = 'file') => ({ recordId: id, recordType: 'note', v, deleted: false, clientTs: T + 200 });
 
 describe('a snapshot that carries an import', () => {
-  // The importer's rows replace: an unsent edit is laid over them and is sent.
-  it.each([
-    ['whose bump was never seen', false],
-    ['whose bump was pulled before it', true],
-    ['whose bump was pulled before it, unreadable at first', true, true],
-    ['of a build before the id (med-y5xo), bump pulled before it, unreadable at first', true, true, true],
-    ['of such a build, the app closed while it stored the bump', true, false, true, true],
-  ])('%s: the unsent edit stays and is sent', async (_what, bumpFirst, garbled, noId, closed) => {
+  it.each(['replace', 'merge'].flatMap((mode) => [
+    [mode, 'whose bump was never seen', false, false],
+    [mode, 'whose bump was pulled before it', true, false],
+    [mode, 'whose bump was pulled before it, unreadable at first', true, true],
+  ]))('of a %s, %s: the newer copy ends on every device', async (mode, _what, bumpFirst, garbled) => {
     const server = syncServer(); const ctx = await fixtureAccount();
-    let a = await start(server, ctx); const b = await start(server, ctx);
-    await put(a, ctx, 'note', { recordId: 'note-1', v: 'unsent' }, 150);
-    await put(b, ctx, 'note', { recordId: 'note-1', v: 'imported' }, 200);
+    let a = await start(server, ctx);
+    const dose = { recordId: 'intake-9-1767225600', medication_id: 9, scheduled_at: '2026-01-01T00:00:00.000Z', source: 'schedule' };
+    await put(a, ctx, 'intake', { ...dose, status: 'TAKEN', taken_at: dose.scheduled_at, rev: 1, via: 'app', acted_at: dose.scheduled_at }, 100);
+    await sync1(a, ctx); // sent: what the whole account had, the file replaces
+    const b = await start(server, ctx);
+    const J = 'gamificationjournal';
+    await put(a, ctx, 'note', { recordId: 'note-older', v: 'unsent' }, 150);
+    await put(a, ctx, 'note', { recordId: 'note-newer', v: 'unsent' }, 250);
+    await put(a, ctx, 'note', { recordId: 'note-added', v: 'unsent' }, 150);
+    await put(a, ctx, J, { recordId: J, seen_discoveries: ['mine'], chapter: 1 }, 150);
+    const journal = { recordId: J, seen_discoveries: ['theirs'], chapter: 2 };
+    if (mode === 'merge') { // the account's own rows stand
+      for (const id of ['note-older', 'note-newer']) await put(b, ctx, 'note', { recordId: id, v: 'file' }, 200);
+      await put(b, ctx, J, journal, 200);
+      await sync1(b, ctx);
+    }
     const pullOnly = async () => { server.appendStatus = () => 503; await sync1(a, ctx); server.appendStatus = null; };
-    b.use();
     if (bumpFirst) { // a pulls after the bump is posted and before its snapshot is
       vi.stubGlobal('fetch', async (url, init) => {
         if (String(url).endsWith('/snapshot') && init?.method === 'POST') {
           vi.stubGlobal('fetch', server.fetch);
-          closing = closed; // the bump's row is stored, the cursor after it is not
           await pullOnly();
-          closing = false;
-          if (closed) a = await device(server, ctx, a.idb);
           expect(await row(a, '__vault_import_bump__')).toBeTruthy();
           b.use();
         }
         return server.fetch(url, init);
       });
     }
-    const spy = noId && withoutId();
-    await uploadStore(b.sync, ctx);
-    if (spy) spy.mockRestore();
-    expect(server.bumps).toBe(1);
-    expect(server.snapshots.length).toBe(1);
+    const rows = mode === 'merge' ? [fileNote('note-file')]
+      : [fileNote('note-older'), fileNote('note-newer'), fileNote('note-file'), { ...journal, recordType: J, deleted: false, clientTs: T + 200 },
+        { ...dose, recordType: 'intake', status: 'PENDING', taken_at: null, deleted: false, clientTs: T + 200 }];
+    expect(await importRows(b, ctx, mode, rows, T + 200)).toBe('synced');
     if (garbled) { // the store is marked, and loads it again after a page reload
       server.snapshotGarbled = true;
       await pullOnly();
@@ -150,63 +158,55 @@ describe('a snapshot that carries an import', () => {
     }
     await pullOnly();
     expect((await a.sync.getSyncStatus(ctx)).integrityErrors).toBe(0); // the import is loaded
-    expect((await row(a, '__vault_import_bump__')).id === undefined).toBe(!!noId);
-    expect(await row(a, 'note-1')).toMatchObject({ v: 'unsent', clientTs: T + 150 });
-    expect(await queued(a)).toEqual(['note-1']);
-    await sync1(a, ctx);
-    expect(await queued(a)).toEqual([]);
-    expect(server.tags().some((t) => t.startsWith('note:'))).toBe(true);
+    // What is older left the queue, except what the journal added.
+    const left = await queued(a);
+    expect(left).toEqual(expect.arrayContaining(['note-newer', 'note-added', J]));
+    expect(await row(a, 'note-older')).toMatchObject({ v: 'file' });
+    // Under the merge the pull before had brought the newer one as an op, which leaves the entry.
+    if (mode === 'replace' || !bumpFirst) expect(left).not.toContain('note-older');
+    await settle(ctx, a, b);
+    for (const d of [a, b, await start(server, ctx)]) {
+      const got = Object.fromEntries((await raw(d, 'records')).filter((r) => r.recordType === 'note').map((r) => [r.recordId, `${r.v}@${r.clientTs - T}`]));
+      expect(got).toEqual({ 'note-older': 'file@200', 'note-newer': 'unsent@250', 'note-added': 'unsent@150', 'note-file': 'file@200' });
+      expect((await row(d, dose.recordId)).status).toBe(mode === 'merge' ? 'TAKEN' : 'PENDING');
+      const j = await row(d, J);
+      expect([j.chapter, ...[...j.seen_discoveries].sort()]).toEqual([2, 'mine', 'theirs']);
+      expect(await queued(d)).toEqual([]);
+    }
   }, 60000);
 
-  it('another tab stores its bump while this one decrypts it: the unsent edit stays', async () => {
+  it('announced and never uploaded, then a compaction above its bump: the newer copy wins', async () => {
     const server = syncServer(); const ctx = await fixtureAccount();
     const a = await start(server, ctx); const b = await start(server, ctx);
-    const tab = await device(server, ctx, a.idb);
     await put(a, ctx, 'note', { recordId: 'note-1', v: 'unsent' }, 150);
-    await put(b, ctx, 'note', { recordId: 'note-1', v: 'imported' }, 200);
-    await put(b, ctx, 'note', { recordId: 'note-2', v: 'imported' }, 200);
-    const gate = () => { let open; const p = new Promise((res) => { open = res; }); return { p, open }; };
-    const answered = gate(); const applies = gate(); const replaced = gate();
-    let tabPull;
-    vi.stubGlobal('fetch', async (url, init) => {
-      if (String(url).endsWith('/snapshot') && init?.method === 'POST') {
-        server.appendStatus = () => 503;
-        vi.stubGlobal('fetch', async (...req) => { // the tab: told of the bump alone, then slow
-          const res = await server.fetch(...req);
-          if (String(req[0]).includes('/ops') && req[1]?.method !== 'POST') { answered.open(); await applies.p; }
-          return res;
-        });
-        tab.use();
-        tabPull = tab.sync.pullOnOpen(ctx);
-        await answered.p;
-        vi.stubGlobal('fetch', server.fetch);
-        b.use();
-      }
-      return server.fetch(url, init);
-    });
-    const spy = withoutId();
-    await uploadStore(b.sync, ctx);
-    spy.mockRestore();
-    expect(server.snapshots.length).toBe(1);
-    const until = async (id) => { while (!(await row(a, id))) await new Promise((res) => { setTimeout(res, 1); }); };
-    const decrypt = crypto.subtle.decrypt.bind(crypto.subtle);
-    let raced = false;
-    vi.spyOn(crypto.subtle, 'decrypt').mockImplementation(async (...args) => {
-      if (!raced && args[2].byteLength > 0 && server.requests.at(-1) === 'GET snapshot') {
-        raced = true;
-        vi.stubGlobal('fetch', async (...req) => { await replaced.p; return server.fetch(...req); });
-        applies.open();
-        await until('__vault_import_bump__');
-        until('note-2').then(replaced.open);
-      }
-      return decrypt(...args);
-    });
-    a.use();
-    await a.sync.pullOnOpen(ctx);
-    await tabPull;
-    expect(raced).toBe(true);
-    expect(await row(a, 'note-1')).toMatchObject({ v: 'unsent', clientTs: T + 150 });
-    expect(await queued(a)).toEqual(['note-1']);
+    server.snapshotStatus = 503;
+    expect(await importRows(b, ctx, 'replace', [fileNote('note-1')], T + 200)).toBe('retrying'); // and b is not opened again
+    server.snapshotStatus = 0;
+    expect(server.bumps).toBe(1);
+    const c = await start(server, ctx);
+    await put(c, ctx, 'note', { recordId: 'note-1', v: 'theirs' }, 220);
+    await compact(server, ctx, c, 2000); // past a bump it waits this long for the import
+    await settle(ctx, a, c);
+    for (const d of [a, c, await start(server, ctx)]) expect(await row(d, 'note-1')).toMatchObject({ v: 'theirs', clientTs: T + 220 });
+    expect(await queued(a)).toEqual([]);
+  }, 60000);
+
+  it('that overtook this device\'s own import: what was edited after that import follows the same rule', async () => {
+    const server = syncServer(); const ctx = await fixtureAccount();
+    const a = await start(server, ctx); const b = await start(server, ctx);
+    server.opsDown = true;
+    expect(await importRows(a, ctx, 'replace', ['note-older', 'note-newer'].map((id) => ({ ...fileNote(id, 'own file'), clientTs: T + 100 })), T + 100)).toBe('retrying');
+    server.opsDown = false;
+    await put(a, ctx, 'note', { recordId: 'note-older', v: 'unsent' }, 150);
+    await put(a, ctx, 'note', { recordId: 'note-newer', v: 'unsent' }, 250);
+    expect(await importRows(b, ctx, 'replace', [fileNote('note-older'), fileNote('note-newer')], T + 200)).toBe('synced');
+    await settle(ctx, a, b);
+    expect(await a.sync.importWasOvertaken()).toBe(true);
+    for (const d of [a, b, await start(server, ctx)]) {
+      expect(await row(d, 'note-older')).toMatchObject({ v: 'file', clientTs: T + 200 });
+      expect(await row(d, 'note-newer')).toMatchObject({ v: 'unsent', clientTs: T + 250 });
+      expect(await queued(d)).toEqual([]);
+    }
   }, 60000);
 });
 
@@ -296,5 +296,80 @@ describe('a medicine, through the app', () => {
     await compact(server, ctx, laptop);
     await both(false);
     for (const d of [phone, laptop, await start(server, ctx)]) expect(await row(d, dose.recordId)).toMatchObject({ deleted: true });
+  }, 60000);
+
+  // A backup made on the laptop, changed by `edit`, and restored there with Replace.
+  const backup = async (d, ctx) => { d.use(); return JSON.parse(JSON.stringify(recordsToVault(await d.sync.readAllLiveRecords(ctx), { now: Date.now() }))); };
+  const tick = () => new Promise((r) => { setTimeout(r, 5); });
+  const restore = async (d, ctx, vault) => {
+    await tick();
+    const stamp = Date.now();
+    expect(await importRows(d, ctx, 'replace', vaultToRecords(vault, { now: stamp }), stamp, managedTypesForImport(vault))).toBe('synced');
+    await tick();
+  };
+
+  it.each([['before', '200mg'], ['after', '50mg']])('an unsent dose change made %s a Replace on the laptop: %s on every device, in the reminders too', async (when, dosage) => {
+    const server = syncServer(); const ctx = await fixtureAccount();
+    const { phone, laptop, settle: both } = await medicineOnTwoDevices(server, ctx);
+    const vault = await backup(laptop, ctx);
+    vault.data.medications.items[0].dosage = '200mg';
+    const change = () => offline(server, phone, async () => {
+      await phone.api('/api/medications/1', 'POST', { ...(await phone.med()), dosage: '50mg' });
+      await phone.api('/api/medications', 'POST', { name: 'B', dosage: '1mg', schedule: TIMES('09:00') }); // not in the file
+    });
+    if (when === 'before') await change();
+    await restore(laptop, ctx, vault);
+    if (when === 'after') await change();
+    await both(false);
+    const third = await start(server, ctx);
+    for (const d of [phone, laptop, third]) {
+      const meds = (await raw(d, 'records')).filter((r) => r.recordType === 'medication');
+      expect(meds.map((m) => `${m.name} ${m.dosage}`).sort()).toEqual([`A ${dosage}`, 'B 1mg']);
+      expect(await queued(d)).toEqual([]);
+      const { local } = await reminders(d, ctx, server);
+      expect([...new Set(local)].sort()).toEqual([`00:00 💊 Time to take: A (${dosage})`, '09:00 💊 Time to take: B (1mg)']);
+    }
+  }, 60000);
+
+  // Doses follow mergeIntake (web/domain/medintake.js), not the stamps.
+  const LATER = (Math.floor(Date.now() / 86400e3) + 2) * 86400; // still to ring
+  const EARLIER = '2026-01-01T00:00:01.000Z';
+  const now = () => new Date().toISOString();
+  it.each([
+    ['does not have', null, 'TAKEN'],
+    ['has open', () => ({ status: 'PENDING' }), 'TAKEN'],
+    ['has as missed', () => ({ status: 'MISSED', rev: 1, via: 'mcp', acted_at: EARLIER }), 'TAKEN'],
+    ['has as missed, without a revision', () => ({ status: 'MISSED' }), 'TAKEN'],
+    ['has as skipped before that', () => ({ status: 'SKIPPED', rev: 1, via: 'app', acted_at: EARLIER }), 'TAKEN'],
+    // These two are the dose rule's answer, not this change's: the same without
+    // an import. The second loses a take made after the undo (rev 2 beats rev 1).
+    ['has as skipped after that', () => ({ status: 'SKIPPED', rev: 1, via: 'app', acted_at: now() }), 'SKIPPED'],
+    ['has as taken and undone elsewhere, unseen here', () => ({ status: 'UNTAKEN', rev: 2, via: 'app', acted_at: EARLIER }), 'UNTAKEN'],
+  ])('a dose taken offline before a Replace whose file %s', async (_what, inFile, status) => {
+    const server = syncServer(); const ctx = await fixtureAccount();
+    const { phone, laptop, settle: both } = await medicineOnTwoDevices(server, ctx);
+    const vault = await backup(laptop, ctx);
+    const slots = [STOCK_SLOT, LATER];
+    await offline(server, phone, async () => {
+      for (const s of slots) await phone.api('/api/doses/act', 'POST', { occ_ids: [`intake-1-${s}`], action: 'take' });
+    });
+    await tick();
+    vault.data.medications.intakes = inFile ? slots.map((s) => ({
+      record_id: `intake-1-${s}`, medication_id: 1, scheduled_at: new Date(s * 1000).toISOString(), taken_at: null, snoozed_until: null, source: 'schedule', ...inFile(),
+    })) : [];
+    await restore(laptop, ctx, vault);
+    await both(false);
+    const third = await start(server, ctx);
+    for (const d of [phone, laptop, third]) {
+      for (const s of slots) expect(await row(d, `intake-1-${s}`)).toMatchObject({ status, deleted: false });
+      expect(await queued(d)).toEqual([]);
+      const { openMedSlots } = await import('../reminders.js');
+      const records = d.sync.recordsPort(ctx);
+      const open = await openMedSlots(ctx, slots.map((s) => s * 1000), { records, timeZone: 'UTC' });
+      expect([...open]).toEqual(status === 'UNTAKEN' ? expect.arrayContaining(slots.map((s) => s * 1000)) : []);
+      const { createApiRouter } = await import('../apishim.js');
+      const api = createApiRouter(ctx, { origin: 'ui', timeZone: 'UTC', win: {}, rxnorm: null });
+      expect((await api('/api/medications', 'GET'))[0].inventory_count).toBe(status === 'TAKEN' ? 28 : 30);
+    }
   }, 60000);
 });
