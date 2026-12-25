@@ -216,7 +216,8 @@ export function makePair(ctx) {
       };
       await sleep(2000);
       // Killed in the new log's fill: a live process, some of the rows there, not all.
-      const killed = shell(`for i in $(seq 1200); do n=$(stat -c %s ${file} 2>/dev/null); if ls ${dir} | grep -q '^aside-' && [ "\${n:-0}" -gt 300000 ]; then p=$(pidof ${pkg}) && kill -9 $p && echo killed; exit; fi; sleep 0.05; done; echo timeout`);
+      // The set-aside file is looked for first: from then on `active` is the new log, not the old one just before its rename (run 51700337874).
+      const killed = shell(`for i in $(seq 1200); do if ls ${dir} | grep -q '^aside-' && n=$(stat -c %s ${file} 2>/dev/null) && [ "\${n:-0}" -gt 300000 ]; then p=$(pidof ${pkg}) && kill -9 $p && echo killed; exit; fi; sleep 0.05; done; echo timeout`);
       await Promise.all([killed, phone.start().catch(() => {})]);
       expect((await killed) === 'killed', `not killed in the fill: ${await killed}`);
       const [filled, old] = (await shell(`stat -c %s ${file} ${dir}/aside-*`)).split(/\s+/).map(Number);
