@@ -93,8 +93,16 @@ export default async function clockSetBack(ctx) {
     ctx.log('clock-set-back', JSON.stringify(t));
     for (const [k, v] of Object.entries(want)) if (t[k] !== v) failures.push(`${t.name}: ${k}=${t[k]}, not ${v}`);
   };
-  /** The clock runs to `slot` again from 20 s before it; how often the dose then rings. */
-  const comesAgain = async (slot, name) => {
+  /**
+   * The clock runs to `slot` again from 20 s before it; how often the dose then rings. `later`: as if the 5 hours had
+   * really passed. Only the clock moves over them here, so the shell's note of when a dose rang is moved back by hand.
+   */
+  const comesAgain = async (slot, name, later = false) => {
+    if (later) {
+      await close();
+      await shell(`run-as ${pkg} sed -i 's/\\(up&quot;:\\)[0-9]*/\\1-18000/g' ${DE_PREFS}`);
+      expect((await shell(`run-as ${pkg} cat ${DE_PREFS}`)).includes('up&quot;:-18000'), 'no note of a ring to move back');
+    }
     await mark(name);
     await setClock(slot - 20);
     await until(slot + 15);
@@ -119,7 +127,7 @@ export default async function clockSetBack(ctx) {
       const log = await lines(`${name}-b`);
       const t = { name, a, back, b, gap: gap(log, to), aRang, bRang: rings(log, b), bInShade: await inShade(b), aAtOnce: rings(log, a), log };
       await ctx.shot(name);
-      t.aAgain = await comesAgain(a, `${name}-again`);
+      t.aAgain = await comesAgain(a, `${name}-again`, !!again);
       t.aRepeat = await comesAgain(a + HOUR, `${name}-repeat`);
       done(t, { aRang: 1, bRang: 1, bInShade: true, aAtOnce: 0, aAgain: again, aRepeat: 1 });
     });
@@ -143,7 +151,7 @@ export default async function clockSetBack(ctx) {
     await until(b + 20);
     const log = await lines(`${name}-b`);
     const t = { name, a, b, gap: gap(log, to), aRang: rings(ahead, a), bAhead: rings(ahead, b), bRang: rings(log, b), bInShade: await inShade(b), aAtOnce: rings(log, a), ahead, log };
-    t.aAgain = await comesAgain(a, `${name}-again`);
+    t.aAgain = await comesAgain(a, `${name}-again`, true);
     done(t, { aRang: 1, bRang: 1, bInShade: true, aAtOnce: 0, aAgain: 1 });
   });
 
@@ -162,6 +170,10 @@ export default async function clockSetBack(ctx) {
 
   await ctx.step('back by 5 h: a snooze, a repeat and an Undo on the widget', async () => {
     const name = 'snooze-repeat-undo';
+    // As widget-take does it, without the launcher, which stops responding and covers the widget.
+    const home = () => shell(`am force-stop com.google.android.apps.nexuslauncher; am start -W -f 0x10008000 -n ${pkg}/com.example.medtracker.QaWidgetHost`);
+    await home(); // the shell keeps the page's widget list only once there is a widget
+    await ctx.waitFor({ text: "Open the app to see today's doses" }, 30_000);
     const page = await start();
     // Only this case's doses, or the widget's Take could be another one's.
     await page.evaluate(async () => {
@@ -196,11 +208,10 @@ export default async function clockSetBack(ctx) {
     t.repeatRang = await comesAgain(t.repeat, `${name}-repeat`);
     const last = await next(t.repeat);
 
-    // The widget: as widget-take does it, without the launcher, which stops responding and covers it.
     const { device } = ctx;
     await close();
     await setClock(last - 45);
-    await shell(`am force-stop com.google.android.apps.nexuslauncher; am start -W -f 0x10008000 -n ${pkg}/com.example.medtracker.QaWidgetHost`);
+    await home();
     await ctx.waitFor({ text: 'Take' }, 30_000);
     await setClock(last - 15);
     await mark(`${name}-undo`);
