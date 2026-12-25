@@ -921,7 +921,8 @@ def main():
             results.append({'row': ROW[0], 'ok': False, 'what': f'STOPPED: {e}', 'detail': traceback.format_exc()[-900:]}); log('STOPPED', traceback.format_exc())
             try: shot('stopped')
             except Exception: pass
-    ROW[0] = 'end'; sh('log -t updtest END-OF-TEST'); time.sleep(4); stop.set(); cat[0].terminate()
+    ROW[0] = 'end'; f = sh(f'ls -A /data/data/{PKG}/no_backup'); check('log' not in f.split(), 'LOCAL_LOG is off in this build: the app made no log folder', (version(), f))
+    sh('log -t updtest END-OF-TEST'); time.sleep(4); stop.set(); cat[0].terminate()
     check(any('END-OF-TEST' in l for l in catlines()), 'the log runs to the end of the test')
     bad = [l for l in catlines() if re.search(r'ANR in ' + re.escape(PKG) + r'|Process: ' + re.escape(PKG) + r'|am_(crash|anr): .*' + re.escape(PKG) + r'|(Fatal signal|\*\*\* \*\*\*).*' + re.escape(PKG) + r'|Renderer process.*crash', l)]
     check(not bad, 'no crash or hang of our app in the log', bad[:5]); 
