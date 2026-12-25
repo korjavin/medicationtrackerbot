@@ -2461,6 +2461,60 @@ describe("local-only mode, the app's own log (med-4kmt.14.3)", () => {
                 expect(bodyOf('w-80')).toBeUndefined();
             });
 
+            // Bd med-3p2h.13: names in the reminders and in the home-screen widget's list. The phone's half is
+            // mirrored from Notifications.kt schedule / clear and TodayWidget.kt set: a list is kept only for the
+            // vault that set reminders since the last clear.
+            it.each([
+                ['before the reminders are handed over', 'supportsActions'],
+                ['on the answer to the reminders', 'schedule'],
+                ['on the way to the widget', 'isSupported'],
+                ['on its last list to the widget', 'set'],
+            ])('a run still waiting %s when the phone is reset: no medicine name comes back', async (_, at) => {
+                await withLog();
+                await port().put('medication', { recordId: 'm1', clientTs: Date.now(), deleted: false, name: 'Candecor', dosage: '8mg', schedule: '{"type":"daily","times":["09:00","21:00"]}', created_at: '2025-12-01T00:00:00Z' });
+                const phone = { vault: false, rows: [], list: null };
+                const names = () => JSON.stringify(phone).includes('Candecor');
+                const after = []; // what reached the phone once it was reset
+                let hold = false;
+                let release;
+                let waits = false;
+                const held = new Promise((resolve) => { release = resolve; });
+                const step = async (name) => { if (hold && name === at) { waits = true; await held; } };
+                const local = env.window.LocalNotifications;
+                local.supportsActions = async () => { await step('supportsActions'); return true; };
+                local.schedule = async (items) => {
+                    after.push('schedule');
+                    Object.assign(phone, { vault: true, rows: items });
+                    await step('schedule');
+                    return items.length;
+                };
+                vi.stubGlobal('HomeWidget', {
+                    isSupported: async () => { await step('isSupported'); return true; },
+                    set: async (list) => {
+                        after.push('widget');
+                        phone.list = phone.vault ? list : null;
+                        await step('set');
+                        return { stored: phone.vault };
+                    },
+                });
+                shell.on['local.reset'] = () => { after.length = 0; Object.assign(phone, { vault: false, rows: [], list: null }); };
+                const show = () => env.window.document.dispatchEvent(new env.window.Event('visibilitychange'));
+                show();
+                await vi.waitFor(() => expect(JSON.stringify(phone.list)).toContain('Candecor'));
+                hold = true;
+                show();
+                show(); // and one queued behind it
+                await vi.waitFor(() => expect(waits).toBe(true));
+                expect(names()).toBe(true);
+                expect((await erase()).erased).toBe(true);
+                expect(names()).toBe(false);
+                release();
+                show(); // the page lives on until the reload
+                await wait(200);
+                expect(after).not.toContain('schedule');
+                expect(phone).toEqual({ vault: false, rows: [], list: null });
+            });
+
             // The sender is stopped by the erase, and the erase fails before the
             // sender is through with that: at one of these steps, whichever it is.
             it('fails while the stopped sender still winds up: what waits is sent all the same', async () => {
