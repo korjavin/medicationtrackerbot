@@ -1492,7 +1492,7 @@ describe('features/elevenlabs-call.js — cloud dynamic MCP client-tools', () =>
         const later = first + kept.length < all.length;
         expect(said.lists).toEqual([{ list: 'result', omitted: all.length - kept.length,
             ...(older ? { oldest_kept: kept[0].plannedAt } : {}), ...(later ? { latest_kept: kept.at(-1).plannedAt } : {}) }]);
-        expect(said.hint).toMatch(later ? /or that nothing is planned after latest_kept/ : /never say there were none before oldest_kept/);
+        expect(said.hint).toMatch(later ? /or that nothing is planned after its latest_kept.*only one of the two, nothing is missing at its other end/ : /never say there were none before oldest_kept/);
     });
 
     it('a list that starts with the newest row and reaches ahead is cut at both ends', async () => {
@@ -1513,6 +1513,15 @@ describe('features/elevenlabs-call.js — cloud dynamic MCP client-tools', () =>
         expect(said.result.length).toBeGreaterThan(1);
         expect(said.result).toEqual(full.result.slice(-said.result.length));
         expect(said.lists).toEqual([{ list: 'result', omitted: 14 - said.result.length, oldest_kept: said.result[0].logs[0].eaten_at }]);
+    });
+
+    it('trackers go by the day they were added, not by their last entry', async () => {
+        const at = (d) => new Date(Date.parse('2026-12-01T08:00:00Z') + d * 864e5).toISOString();
+        // The later one was added, the longer ago it was last used.
+        const rows = Array.from({ length: 100 }, (_, i) => ({ id: i, createdAt: at(i / 10), note: 'n'.repeat(150), earlierLogs: [{ at: at(23 - i / 10) }] }));
+        const said = await voiceAnswer(async () => ({ status: 'ok', result: rows, counted_at: '2026-12-25T10:00:00Z (Friday)' }));
+        expect(said.result).toEqual(rows.slice(-said.result.length));
+        expect(said.lists).toEqual([{ list: 'result', omitted: 100 - said.result.length, oldest_kept: said.result[0].createdAt }]);
     });
 
     it('a huge diary note leaves the blood pressure readings of the brief alone', async () => {

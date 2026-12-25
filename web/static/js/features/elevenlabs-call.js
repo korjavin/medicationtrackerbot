@@ -201,16 +201,16 @@
         const OLDEST_HINT = 'the oldest rows of these lists were left out, but they exist: never say there were none before oldest_kept, '
             + 'say from when on you can see them. Where the operation takes a smaller window (days/limit) or a query, ask with that';
         // A list that reaches ahead (planned doses) can lose rows at both ends.
-        const LATEST_HINT = 'the rows furthest from now were left out of these lists, but they exist: never say there was nothing before oldest_kept '
-            + 'or that nothing is planned after latest_kept, and at these two times there may be more rows. Say what time you can see. For the rest ask for a '
+        const LATEST_HINT = 'the rows furthest from now were left out of these lists, but they exist: never say there was nothing before a list\'s oldest_kept '
+            + 'or that nothing is planned after its latest_kept, and at that very time there may be more rows. If a list has only one of the two, nothing is missing at its other end. For the rest ask for a '
             + 'shorter time (from/to, days, limit) where the operation takes one';
-        // The rows' own time or day: the first field, also one level down or in the first row of an inner list (a day's food),
-        // by which the whole list is in order. `near` has the rows' places, the one nearest to now first; the nearest n are
+        // The rows' own time or day: the first field by which the whole list is in order; the row's own fields before those one
+        // level down or in the first row of an inner list (a day's food). `near` has the rows' places, the one nearest to now first; the nearest n are
         // always one piece of the list, which begins at `from[n]`.
         const timeOf = (rows, now) => {
             const inner = (v) => (Array.isArray(v) ? v[0] : v);
             const flat = rows.map((r) => (r && typeof r === 'object'
-                ? Object.assign({}, ...Object.values(r).map(inner).filter((v) => v && typeof v === 'object'), r) : {}));
+                ? Object.assign({}, r, ...Object.values(r).map(inner).filter((v) => v && typeof v === 'object'), r) : {}));
             for (const key of Object.keys(flat[0] || {})) {
                 const of = (i) => String(flat[i][key]);
                 const at = flat.map((_, i) => (/^\d{4}-\d\d-\d\d/.test(of(i)) ? Date.parse(of(i)) : NaN));
