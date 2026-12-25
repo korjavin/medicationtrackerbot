@@ -202,6 +202,27 @@ describe('inbox.js — one mailbox key per account', () => {
         await b.pull();
         expect(await b.ensure()).toBeNull();
         expect([await b.key(), mailbox.puts]).toEqual([null, 0]);
+
+        // Nor does this device make its store the account's saved state.
+        const had = server.snapshots.length;
+        for (let i = 0; i < 510; i += 1) {
+            await b.sync.writeRecord(ctx, 'weight', { recordId: `w-${i}`, clientTs: 1 + i, deleted: false, weight: 70 }, undefined, { flush: false });
+        }
+        await b.pull();
+        await b.pull();
+        expect(await b.ensure()).toBeNull();
+        expect([server.snapshots.length, mailbox.puts]).toEqual([had, 0]);
+    });
+
+    it.each([['smallest', 0], ['largest', 1 - 2 ** -53]])('a new key never ties with the whole number of an older build (%s fraction)', async (_what, random) => {
+        const at = Date.parse('2026-12-01T08:00:00Z');
+        vi.spyOn(Date, 'now').mockReturnValue(at);
+        vi.spyOn(Math, 'random').mockReturnValue(random);
+        const records = fakeRecords();
+        await ensureInboxKey(ctx, { records, fetchImpl: async () => ({ ok: true }) });
+        const [{ clientTs }] = await records.list('inboxkey');
+        expect(clientTs).toBeGreaterThan(at);
+        expect(clientTs).toBeLessThan(at + 1);
     });
 
     it('two keys made in the same millisecond: both devices keep the same one', async () => {
@@ -937,7 +958,7 @@ describe('inbox.js — drainInbox', () => {
             expect(fetch.mock.calls.filter(([url]) => !String(url).startsWith('/api/sync/'))).toEqual([]);
             fetch.mockImplementation(answers);
             expect(await drain()).toEqual({ applied: 1, failed: 0 });
-            expect((await taken()).map((r) => r.scheduled_at)).toEqual([slotIso]);
+            expect((await taken()).map((r) => Date.parse(r.taken_at))).toEqual([SLOT * 1000]); // the tap, an hour before the drain
             expect((await recordsPort(vaultCtx).list('medication'))[0].inventory_count).toBe(29);
             expect(await drain()).toEqual({ applied: 0, failed: 0 });
         });

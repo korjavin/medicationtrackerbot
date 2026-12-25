@@ -1719,6 +1719,11 @@ async function maybeSnapshot(ctx) {
   if (meta.importBumpSeq !== null && meta.localLastSeq - meta.importBumpSeq < SNAPSHOT_FORCE_OPS) return;
   const floor = Math.max(meta.lastSnapshotSeq, meta.snapshotErrorSeq ?? 0);
   if (meta.localLastSeq - floor < SNAPSHOT_THRESHOLD) return;
+  // The account's mailbox key was in a change this device could not read: its
+  // store would become an account without one (bd med-rm4d). Bounded the same
+  // way, or an account whose key is lost for good would never get another.
+  if (meta.inboxKeyUnreadSeq > meta.lastSnapshotSeq && meta.localLastSeq - meta.inboxKeyUnreadSeq < SNAPSHOT_FORCE_OPS
+    && !(await getRecord('inboxkey'))) return;
   // A negative age (clock stepped back) counts as elapsed, never a stall.
   const sinceLast = meta.lastSnapshotAt === null ? Infinity : Date.now() - meta.lastSnapshotAt;
   if (sinceLast >= 0 && sinceLast < MIN_SNAPSHOT_INTERVAL_MS

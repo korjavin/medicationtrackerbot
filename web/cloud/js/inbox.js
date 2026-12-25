@@ -74,8 +74,9 @@ async function accountIsHere(ctx) {
 //   - two devices can still mint at once; the later key then wins on both. The
 //     stamp is the real time, not the floor of derived rows (docs/cloud-mode.md
 //     guard 3): the bodies differ, so on a tie each device would keep its own.
-//     The random part of a millisecond keeps two new keys from tying (1 in 4096
-//     within the same millisecond), and never ties with an older build's stamp;
+//     Hence the fraction of a millisecond, k/2048 with k from 1 to 2047, which a
+//     double of this size holds exactly: no tie with an older build's whole
+//     number, and 1 in 2047 between two new keys of the same millisecond;
 //     A key that never got uploaded loses to the one in use since;
 //   - the key is uploaded and read again BEFORE its public half is published:
 //     the upload may have brought another device's key, and a key that only this
@@ -113,7 +114,7 @@ async function ensureKey(ctx, {
   if (!here || (fresh && here.keyUnread)) return null;
   if (fresh) { // if absent: another tab may have been quicker
     await records.putIfAbsent(INBOXKEY_RECORD_TYPE, {
-      recordId: INBOXKEY_RECORD_ID, clientTs: Date.now() - here.skewMs + Math.random(), deleted: false, privateKey: toBase64(fresh),
+      recordId: INBOXKEY_RECORD_ID, clientTs: Date.now() - here.skewMs + (1 + Math.floor(Math.random() * 2047)) / 2048, deleted: false, privateKey: toBase64(fresh),
     });
   }
   if (!(await flush(ctx))) return null;
