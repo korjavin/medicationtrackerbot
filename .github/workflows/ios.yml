@@ -75,7 +75,7 @@ on:
 # Class/test names one test: the two of food-entries take 15 min each.
 env:
   MEAL_NOFIX: 403a662a663b8d041a233f79f570f347a33d90e9
-  MEAL_FIX: c2e8254e640a0484adae9d5d29bda8a23f3e07ef
+  MEAL_FIX: af1b099b47befdb7bc399545ee76059128392192
   QA_PARTS: >-
     {"account": ["FlowQAOfflineAccountTests", "FlowQAAccountGoneTests", "FlowQACeremonyExitTests"],
      "core": ["FlowQACoreLocalTests", "FlowQATests", "HealthWriteBackTests"],
