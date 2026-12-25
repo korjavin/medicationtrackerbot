@@ -610,21 +610,29 @@ const TG_CONSENT_TEXT = 'Not saved yet. Tap Allow, then send your message again.
 const TG_NOTHING_SAVED_TEXT = 'Nothing new was saved. It may already be recorded: check the app before you log or take anything again. If you asked a question, open the app: answers aren\'t shown here while notifications are private.';
 
 // The model's answer without the app's own lines: only the app may say them (bd
-// med-wedn). Also with other spaces, bold, or without the emoji; then only as a
-// sentence of its own, or "can be updated in the app" would lose its end.
-// The gap before the first word is bounded, or a long run of "_" would take
-// quadratic time.
-const APP_LINES = [TG_ALREADY_TEXT, TG_ONCE, TG_SAVED_LINE, TG_NOTHING_LINE, TG_NO_RECORD_LINE, TG_NOT_SAVED_TEXT, TG_UNSURE_TEXT, TG_NOTHING_SAVED_TEXT].map((line) => {
-  const gap = '[\\s\\u200B*_]';
+// med-wedn). Also with other spaces, markdown, or without the emoji; then only as
+// a sentence of its own, or "can be updated in the app" would lose its end. The
+// gap before the first word is bounded, or a long run of "_" would take quadratic
+// time; longer runs of spaces are cut first.
+const APP_LINES = [TG_ALREADY_TEXT, TG_ONCE, TG_SAVED_LINE, TG_NOTHING_LINE, TG_NO_RECORD_LINE, TG_NOT_SAVED_TEXT, TG_PARTLY_SAVED_TEXT, TG_UNSURE_TEXT, TG_NOTHING_SAVED_TEXT].map((line) => {
+  const gap = '[\\s\\u200B\\u200D\\u2060*_`~#]';
   const words = line.replace(/[✅ℹ\uFE0F]/gu, '').trim().replace(/\.$/, '').split(' ')
     .map((w) => w.replace(/[.]/g, '\\.').replace("'", "['’]")).join(`${gap}+`);
-  const end = '[.!*_]*';
-  return new RegExp(`[✅ℹ]\\uFE0F?${gap}*${words}(?![\\p{L}\\p{N}])${end}|(^|[\\n.!?…:;)\\]"*_>-])${gap}{0,30}${words}(?:[.!]${end}|[*_]*(?=\\s*(?:\\n|$)))`, 'giu');
+  const end = '[.!*_`~]*';
+  return new RegExp(`[✅ℹ]\\uFE0F?${gap}*${words}(?![\\p{L}\\p{N}])${end}|(^|[\\n.!?…:;)\\]*_\`~#>•—–✔☑👍\\uFE0F-])${gap}{0,30}${words}(?:[.!]${end}|[*_\`~]*(?=\\s*(?:\\n|$|\\p{Extended_Pictographic})))`, 'giu');
 });
-// "✅ Done." only at the start of a line: "Monday: ✅ Done" may be a real answer.
-APP_LINES.push(/(^|\n)[\s\u200B*_]{0,30}✅[\s\u200B*_]*Done(?:[*_]*[.!][.!*_]*|[*_]*(?=[^\S\n]*(?:\n|$)))/giu);
-const withoutAppLines = (text) => APP_LINES.reduce((t, re) => t.replace(re, (_m, before) => before || ''), text)
-  .replace(/\n{3,}/g, '\n\n').trim();
+// "✅ Done." only as the whole answer or, with its full stop, as the first words:
+// anywhere else it can be the real answer, "Morning pill: ✅ Done".
+APP_LINES.push(/^[\s*_]*✅[\s\u200B*_]*Done(?:[*_]*[.!][.!*_]*(?![.!*_])|[*_\s]*$)/giu);
+function withoutAppLines(answer) {
+  let text = answer.replace(/(?:[^\S\n]|\u200B){9,}/g, ' ').trim();
+  // Again while it changes: a line can stand inside another one.
+  for (let before = null, n = 0; before !== text && n < 5; n += 1) {
+    before = text;
+    text = APP_LINES.reduce((t, re) => t.replace(re, (_m, start) => (typeof start === 'string' ? start : '')), text).trim();
+  }
+  return text.replace(/\n{3,}/g, '\n\n');
+}
 
 const OP_RISK = new Map(CATALOG.map((op) => [op.id, op.risk]));
 // The last words only read operations end in (list, read, stats…): a guessed

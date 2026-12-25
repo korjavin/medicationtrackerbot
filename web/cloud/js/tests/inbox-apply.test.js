@@ -2793,8 +2793,19 @@ describe('inbox-apply.js — the assistant says Done only when it saved (med-w6g
         ['the record line', `Hello!\n${NO_RECORD_LINE}`, 'Hello!'],
         ['"Done" with its emoji', '✅ Done.\nAnything else?', 'Anything else?'],
         ['a list of what is done stays', 'Monday: ✅ Done\nTuesday: open', 'Monday: ✅ Done Tuesday: open'],
+        ['the same on lines of its own', 'Today:\nMorning pill\n✅ Done\nEvening pill\n⏳ Open', 'Today: Morning pill ✅ Done Evening pill ⏳ Open'],
+        ['the same from the first line on', '✅ Done\n✅ Done\n❌ Missed', '✅ Done ✅ Done ❌ Missed'],
+        ['a workout stays', 'Workout:\n✅ Done. 3 sets of squats\n✅ Done. Bench', 'Workout: ✅ Done. 3 sets of squats ✅ Done. Bench'],
+        ['backticks', 'Hi. ✅ `Updated in the app.`', 'Hi.'],
+        ['struck through', 'Hi. ✅ ~~Updated in the app.~~', 'Hi.'],
+        ['a heading', 'Hi.\n# Updated in the app.', 'Hi.'],
+        ['another emoji after it', 'Hi. Updated in the app 👍', 'Hi. 👍'],
+        ['one line inside another', 'Hi. ✅ Updated ✅ Updated in the app. in the app.', 'Hi.'],
+        ['a quoted text stays', 'The bot says "Not saved. Try again, or log it in the app." then.', 'The bot says "Not saved. Try again, or log it in the app." then.'],
+        ['the text for a part', `Hm. Not everything was saved. Check the app before you send it again.`, 'Hm.'],
         ['the text for a failure', `Hm. ${NOT_SAVED_TEXT}`, 'Hm.'],
         ['the text for a doubt', `Hm.\n${UNSURE_TEXT}`, 'Hm.'],
+        ['many spaces before it', `Hello.\n${' '.repeat(40)}Updated in the app.`, 'Hello.'],
         ['many spaces', `✅ Updated${' '.repeat(40)}in the app. Hi`, 'Hi'],
         ['ordinary words stay', 'Your weight can be updated in the app. The plan was updated in the app settings.', 'Your weight can be updated in the app. The plan was updated in the app settings.'],
     ])('the model cannot write the app\'s own lines: %s', async (_name, answer, kept) => {
@@ -4405,6 +4416,7 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
                         both(...[1, 2, 3].map((n) => logPast({ extra: true }, MSG_UNIX - n))), claim], UNSURE_TEXT, 3],
                     ['two in one step, one refused again, one of them stored', [both(logPast(), early(at(EVENING), {})), early(at(EVENING), {}), logPast({ extra: true }), claim], UNSURE_TEXT, 1],
                     ['three doses refused, two of them stored', [both(logPast({}, MSG_UNIX - 1800), logPast()), early([at(EVENING), at(EVENING + 86400)], {}), both(logPast({ extra: true }, MSG_UNIX - 1800), logPast({ extra: true })), claim], UNSURE_TEXT, 2],
+                    ['an early one and an extra one still ahead refused, one extra dose', [early(at(EVENING), {}), logPast({ extra: true }, MSG_UNIX + 86400), logPast({ extra: true }), claim], UNSURE_TEXT, 1],
                     ['the same dose twice in one call, one extra dose', [early([at(EVENING), at(EVENING)], {}), logPast({ extra: true }), claim], UNSURE_TEXT, 1],
                     ['the same dose twice in one step, one extra dose', [both(early(at(EVENING), {}), early(at(EVENING), {})), logPast({ extra: true }), claim], UNSURE_TEXT, 1],
                 ];
@@ -4412,6 +4424,8 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
                     const p = await run(script, { records: await vaultAt({ verbosity, times }) });
                     expect([name, p.replies(), (await p.taken()).length]).toEqual([name, [text], doses]);
                 }
+                const each = await run([early(at(EVENING), {}), logPast({ extra: true }, MSG_UNIX + 86400), both(logPast({ extra: true }), logPast({ extra: true }, MSG_UNIX - 1)), claim], { records: await vaultAt({ verbosity }) });
+                expect([each.replies(), (await each.taken()).length]).toEqual([[verbosity === 'generic' ? DONE_TEXT : `${claim.content}\n\n${SAVED_LINE}`], 2]);
                 // The dose that is there stood in for the other one.
                 const tapped = { events: [button(MSG_UNIX - 60)] };
                 const there = await run([early(at(EVENING), {}), act(), claim], { records: await vaultAt({ verbosity }), ...tapped });
@@ -4663,8 +4677,8 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
                 expect(await p.taken()).toEqual([PLANNED]);
             });
 
-            it('a reset while the conversation is stored: no answer', async () => {
-                const p = await offline([done()]);
+            it('a reset while the conversation is stored: no answer, and the next pass runs the message', async () => {
+                const p = await offline([done(), act()]);
                 p.uploads = true;
                 const { put } = p.records;
                 p.records.put = async (type, record) => {
@@ -4674,6 +4688,13 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
                 expect(await p.pass()).toEqual(HELD);
                 expect(p.wiped).toBe(true);
                 expect(p.replies()).toEqual([]);
+
+                Object.assign(p.records, { put });
+                p.wiped = false;
+                (await p.records.list('tgagentrun')).forEach((r) => p.records.del('tgagentrun', r.recordId)); // the reset took it
+                expect(await p.pass()).toEqual({ applied: 1, failed: 0 });
+                expect(p.replies()).toEqual([DONE_TEXT]);
+                expect(await p.taken()).toEqual([PLANNED]);
             });
         });
 
