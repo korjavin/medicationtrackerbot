@@ -728,6 +728,16 @@ describe('Meds timeline v2 (TL1–TL4)', () => {
             expect(reads.filter((p) => p.includes('status=taken,skipped'))).toHaveLength(1);
         });
 
+        // Yesterday + the day before are shown; 10-20, the UTC date of the second value, is one day too many.
+        it.each(['2026-10-21T00:00:00.000Z', '2026-10-21T00:00+02:00'])('the paging floor is the start day itself, not the day before (%s)', async (startDate) => {
+            const { document, window } = env;
+            serveRange(window, []);
+            window.medications = [{ ...MEDS[0], start_date: startDate }];
+            await window.loadTimeline();
+            expect(historyDays(document)).toEqual(['2026-10-22', '2026-10-21']);
+            expect(button(document.getElementById('med-timeline-list').lastElementChild, 'Show 3 earlier days')).toBeUndefined();
+        });
+
         it('a failed intake-floor read leaves paging open and keeps the last known floor', async () => {
             const { document, window } = env;
             const old = berlin(1, '2026-09-23', '08:20', 'taken', { takenAt: '2026-09-23T06:25:00.000Z' });

@@ -4942,6 +4942,20 @@ describe('a course\'s first and last day are planned in full', () => {
             expect(document.getElementById('med-dosage').value).toBe('9mg');
         });
 
+        it('a value stored in another zone keeps its bytes when nothing changed', async () => {
+            const [start, end] = ['2026-12-29T00:00+01:00', '2026-12-31T23:59+01:00'];
+            const got = await resave('America/New_York', Date.parse('2026-12-30T17:00:00Z'), { start, end });
+            expect(await stored()).toEqual([start, end]);
+            expect(got.after).toEqual(got.before);
+        });
+
+        it.each(ZONES)('an end day picked anew is stored also when it is already over (%s)', async (timeZone, offset) => {
+            await resave(timeZone, Date.parse('2026-12-30T17:00:00Z'), { end: '2027-01-02T00:00:00.000Z' }, (document) => {
+                document.getElementById('med-end-date').value = '2026-12-29';
+            });
+            expect(await stored()).toEqual([null, `2026-12-29T23:59${offset}`]);
+        });
+
         it.each(ZONES)('a day picked anew is the whole day, whatever was stored (%s)', async (timeZone, offset) => {
             await resave(timeZone, Date.parse('2026-12-30T17:00:00Z'), { start: '2026-12-29T00:00:00.000Z', end: '2027-01-01T04:59:59Z' }, (document) => {
                 document.getElementById('med-start-date').value = '2026-12-28';
