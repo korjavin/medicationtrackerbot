@@ -19,16 +19,17 @@ async function undoFoodAIItems(items, summary, originalCount) {
         // There is no /api/food/log/:id on the wire — apiCall routes
         // through the shim (installApiShim's food.remove).
         try {
-            const res = await apiCall(`/api/food/log/${it.id}`, 'DELETE');
+            // throwUnsure: the text beside Retry is the one message; a second delete changes nothing.
+            const res = await apiCall(`/api/food/log/${it.id}`, 'DELETE', null, { throwUnsure: true, deleting: true });
             return { item: it, ok: !!res };
-        } catch (_) {
-            return { item: it, ok: false };
+        } catch (e) {
+            return { item: it, ok: false, unsure: e && e.saveUnsure ? e.message : '' };
         }
     }));
 
     const allOk = results.every(r => r.ok);
-    const anyOk = results.some(r => r.ok);
-    if (anyOk) {
+    // An uncertain delete may have gone through: the list must show it.
+    if (results.some(r => r.ok || r.unsure)) {
         try {
             await window.DataStore.invalidateTags(['food', 'gamification']);
             if (typeof todayFoodKey === 'function' && window.DataStore.clearCached) {
@@ -45,7 +46,7 @@ async function undoFoodAIItems(items, summary, originalCount) {
         const remaining = results.filter(r => !r.ok).map(r => r.item);
         if (summary && typeof summary.showError === 'function') {
             summary.showError(
-                'Could not undo all items. Tap retry to try again.',
+                results.map(r => r.unsure).find(Boolean) || 'Could not undo all items. Tap retry to try again.',
                 () => undoFoodAIItems(remaining, summary, total),
             );
         }

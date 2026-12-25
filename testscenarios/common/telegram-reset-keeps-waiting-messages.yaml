@@ -1,0 +1,26 @@
+id: telegram-reset-keeps-waiting-messages
+title: Reset local sync keeps the Telegram messages still waiting for the app
+platforms: [web, android, ios]
+preconditions:
+  - An account with the Telegram bot linked and a medication that is due
+  - For the messages a device can't open, a test account with two of them waiting
+steps:
+  - Close the app, tap Take on the Telegram reminder, then open the app offline and go online in Settings → Backup
+  - Tap Reset local sync, read the dialog and confirm
+  - Look at the dose after the reload
+  - Tap Take on another Telegram reminder with the app closed, reset local sync, and cut the connection while the records are still loading; then go online and leave the app open
+  - With the app open in two tabs, send the bot a message with two readings and reset in the other tab while the assistant works on it
+  - On the device that can't open two messages, open Settings → Backup and tap Delete these messages, once offline and once online
+invariants:
+  - The reset dialog lists the Telegram messages still waiting for the app among what stays
+  - After the reset the dose is taken once, at the time of the tap, and the stock went down once
+  - A reset or a new device whose loading breaks off never makes the waiting messages unreadable, here or on another device; they are handled without a reload once the connection is back
+  - Telegram never says "Done" for readings the reset removed. Each is saved once in the end, or the answer says that it may not have been saved
+  - The notice about messages this device can't open is there only when there are some, says how many, and advises the other devices first
+  - Only the counted messages are deleted, after the dialog; one that arrives meanwhile and all records stay
+  - Offline, the notice says how many weren't deleted and stays; nothing says "deleted"
+covered_by:
+  web: web/cloud/js/tests/inbox.test.js  # the notice and dialog: web/static/js/tests/settings.importexport.test.js
+  android: web/cloud/js/tests/inbox.test.js  # shared web code, no native part
+  ios: web/cloud/js/tests/inbox.test.js  # shared web code, no native part
+source: [med-rxhu, med-rm4d]

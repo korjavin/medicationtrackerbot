@@ -12,7 +12,7 @@
 // ciphertext into a durable IndexedDB outbox, and drain via retry/backoff
 // POST /api/feedback.
 import { toBase64, utf8 } from './crypto.js';
-import { openDb } from './localdb.js';
+import { withStore, reqToPromise } from './sync.js';
 import { getFeedbackRecipient } from './feedback-config.js';
 
 // Overridable module loader for the vendored typage (age-encryption) ESM.
@@ -76,17 +76,12 @@ export async function encryptToRecipient(bytes, recipient) {
 // --- durable outbox (medtracker-cloud DB, 'feedback_outbox' store) ----------
 // Stores only age-ciphertext rows keyed by client_id — plaintext is encrypted
 // at enqueue time so it never persists. Mirrors sync.js's put/getAll/delete
-// shape on the shared localdb handle.
+// shape on sync.js's one connection, never one of its own: on a full phone an
+// opening asked for before the engine closed the database can still be carried
+// out after it, and the records are lost (bd med-4kmt.20).
 
 function outboxTx(mode, fn) {
-  return openDb().then((db) => new Promise((resolve, reject) => {
-    const tx = db.transaction('feedback_outbox', mode);
-    const store = tx.objectStore('feedback_outbox');
-    const req = fn(store);
-    tx.oncomplete = () => resolve(req && req.result);
-    tx.onerror = () => reject(tx.error);
-    tx.onabort = () => reject(tx.error);
-  }).finally(() => db.close()));
+  return withStore('feedback_outbox', mode, (store) => reqToPromise(fn(store)));
 }
 
 export function putFeedbackItem(item) {

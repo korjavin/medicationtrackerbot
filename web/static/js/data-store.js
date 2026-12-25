@@ -160,6 +160,11 @@
         // a window from its fetch (Today's next_intake card) does not get that
         // window re-opened by a local patch; only commit(serverPayload) or a
         // real fetch re-stamps it (bd med-5igh).
+        //
+        // `opts.readThrough`: with nothing cached there is nothing to protect, so
+        // reads go through while this write is pending, its mutator replayed over
+        // them. Only for a mutator that may meet its own result: a delete, never
+        // an add. Any other write pending on the key holds reads back as usual.
         async applyOptimistic(key, mutator, tags = [], opts = {}) {
             if (!key || typeof mutator !== 'function') {
                 return { commit: async () => {}, rollback: async () => {} };
@@ -215,6 +220,7 @@
                 priorSnapshot = hasValue(prior) ? deepCloneSnapshot(prior) : prior;
 
                 const next = mutator(prior);
+                entry.readThrough = opts?.readThrough === true && !hasValue(prior);
 
                 pendingOptimistic.set(key, (pendingOptimistic.get(key) || 0) + 1);
                 if (!pendingMutators.has(key)) pendingMutators.set(key, []);
@@ -433,7 +439,9 @@
             // delete Undo window) still fetches, and the pending mutators are
             // replayed over the result so the held row stays gone.
             const pending = (pendingOptimistic.get(key) || 0) > 0;
-            if (pending && !deferredEvict.has(key)) {
+            // Likewise when every pending write lets reads through (opts.readThrough).
+            if (pending && !deferredEvict.has(key)
+                && !pendingMutators.get(key).every((m) => m.readThrough)) {
                 fetchGeneration.set(key, (fetchGeneration.get(key) || 0) + 1);
                 return null;
             }
@@ -482,7 +490,7 @@
             return await request;
         },
 
-        async loadSWR(options) {
+        async loadSWR(options, rereads = 2) {
             const {
                 key,
                 tags = [],
@@ -525,6 +533,12 @@
                 const pendingOptimisticActive = (pendingOptimistic.get(key) || 0) > 0;
                 const wasSuperseded = fresh === null
                     && (genAfter > genBefore + expectedBump || pendingOptimisticActive);
+                // Nothing painted yet: a read thrown away is not a failed one, and
+                // the callers show an error for a load that paints nothing. So
+                // read once more, over whatever superseded it (bd med-4kmt.20).
+                if (wasSuperseded && !hasValue(cached) && rereads > 0) {
+                    return await this.loadSWR(options, rereads - 1);
+                }
                 if (!wasSuperseded && (allowNullFresh || hasValue(fresh)) && onFresh) {
                     await onFresh(fresh, cached);
                 }

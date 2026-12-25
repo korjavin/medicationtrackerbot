@@ -83,11 +83,22 @@ function _pad2(n) {
 // (features/today-loader.js, bd med-ry7b.7) all count it. While a write's
 // optimistic flip is pending fetchFresh yields null and the flipped rows are
 // read back instead of the pre-write projection.
-async function readPendingDoses(nowMs = Date.now()) {
-    const path = `/api/doses?status=due,snoozed&to=${new Date(nowMs).toISOString()}`;
+function readPendingDoses(nowMs = Date.now()) {
+    return _readDoseRows(MEDS_TIMELINE_PENDING_KEY, `/api/doses?status=due,snoozed&to=${new Date(nowMs).toISOString()}`);
+}
+
+// The rows, fresh or else cached; null = they could not be read. With neither
+// it reads once more: an invalidation meanwhile throws a good read away and
+// empties the cache (bd med-4kmt.20).
+async function _readDoseRows(key, path) {
     const fetchRows = () => Promise.resolve().then(() => apiCall(path)).catch(() => null);
-    const fresh = await window.DataStore.fetchFresh(MEDS_TIMELINE_PENDING_KEY, fetchRows, ['history']).catch(() => null);
-    return Array.isArray(fresh) ? fresh : readCachedPendingDoses();
+    for (let reads = 0; reads < 2; reads++) {
+        const fresh = await window.DataStore.fetchFresh(key, fetchRows, ['history']).catch(() => null);
+        if (Array.isArray(fresh)) return fresh;
+        const cached = await Promise.resolve().then(() => window.DataStore.getCached(key)).catch(() => null);
+        if (Array.isArray(cached)) return cached;
+    }
+    return null;
 }
 
 // The cached pending set, no fetch: Today's first paint.
@@ -145,8 +156,8 @@ function _buildMedsLogButton(med) {
 }
 
 // Course dates as row copy: "since Sep 12", "until Oct 1", "Sep 12 – Oct 1";
-// '' when open on both ends. The editor stores a picked day as UTC midnight
-// and reads it back via split('T')[0], so format that date part as a
+// '' when open on both ends. The picked day is the text before the "T"
+// (medications.js stores it with an offset), so format that date part as a
 // wall-clock day, never the instant (med-aec1).
 function _formatMedDay(iso) {
     const parts = String(iso || '').split('T')[0].split('-').map(Number);
@@ -168,13 +179,20 @@ function _formatMedDateRange(startIso, endIso) {
 const MEDS_WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const MEDS_WEEKDAYS_LONG = ['Sundays', 'Mondays', 'Tuesdays', 'Wednesdays', 'Thursdays', 'Fridays', 'Saturdays'];
 
+// Only readable times and days are shown. With a schedule_warning (medications.js,
+// bd med-8tj5) a daily one with some days, or an unknown type, rings every day.
 function _myMedsWhen(med, schedule) {
     const type = schedule && schedule.type;
     if (type === 'as_needed') return 'When needed';
-    if (type !== 'daily' && type !== 'weekly') return String(med.schedule || '');
-    const times = (Array.isArray(schedule.times) ? schedule.times : []).join(', ');
-    if (type === 'daily') return times;
-    const days = Array.isArray(schedule.days) ? schedule.days : [];
+    const warning = med.schedule_warning;
+    const readable = (list, ok) => (Array.isArray(list) ? list : []).filter(ok);
+    const times = readable(schedule && schedule.times, (t) => typeof t === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(t)).join(', ');
+    if (warning === 'no_reminders' || (warning && !times)) return 'Set when you take it';
+    const days = readable(schedule && schedule.days, (d) => typeof d === 'number' && MEDS_WEEKDAYS[d]);
+    if (type !== 'weekly') {
+        const plain = type === 'daily' && (!schedule.days || (days.length === schedule.days.length && new Set(days).size % 7 === 0));
+        return !warning || plain ? times : `Every day ${times}`;
+    }
     const names = days.length === 1 ? MEDS_WEEKDAYS_LONG[days[0]] : days.map((d) => MEDS_WEEKDAYS[d]).join(', ');
     return [names, times].filter(Boolean).join(' ');
 }
@@ -184,8 +202,22 @@ const _medsTracked = (med) => med.inventory_count !== null && med.inventory_coun
 // "17 left · lasts 8 days" / "stock not tracked"; '' at Out (its chip says it).
 function _myMedsStock(med, schedule) {
     if (!_medsTracked(med)) return 'stock not tracked';
-    if ((schedule && schedule.type) === 'as_needed') return med.inventory_count > 0 ? `${med.inventory_count} left` : '';
+    // How long it lasts is not known with a schedule_warning.
+    if ((schedule && schedule.type) === 'as_needed' || med.schedule_warning) return med.inventory_count > 0 ? `${med.inventory_count} left` : '';
     return _stockMeta(med);
+}
+
+// By calendar day: a course is over from the day after its end date.
+function _medEnded(med, now) {
+    const end = String(med.end_date || '').split('T')[0];
+    return !!end && end < `${now.getFullYear()}-${_pad2(now.getMonth() + 1)}-${_pad2(now.getDate())}`;
+}
+
+// The app plans no dose from the schedule, or not the said ones (bd med-8tj5).
+function _scheduleChip(med, now) {
+    if (!med.schedule_warning || _medEnded(med, now)) return null;
+    const text = med.schedule_warning === 'no_reminders' ? 'No reminders' : 'Check schedule';
+    return window.WGChip.create({ text, state: 'warn', small: true, icon: 'alert' });
 }
 
 // "N left", or Out's own label ("Out", "Out · 3 over") with no chip.
@@ -203,15 +235,13 @@ function _myMedsAgo(iso, now) {
 // Not in use: "Ended 2 Oct" for a course that ended, else "Last N days ago",
 // else "Never taken"; "· N left" when tracked.
 function _myMedsIdleMeta(med, now) {
-    const end = String(med.end_date || '').split('T')[0];
-    const ended = end && end < `${now.getFullYear()}-${_pad2(now.getMonth() + 1)}-${_pad2(now.getDate())}`;
-    const head = ended ? `Ended ${_formatMedDay(med.end_date)}`
+    const head = _medEnded(med, now) ? `Ended ${_formatMedDay(med.end_date)}`
         : med.last_taken_at ? `Last ${_myMedsAgo(med.last_taken_at, now)}` : 'Never taken';
     return _medsTracked(med) ? `${head} · ${_myMedsLeft(med)}` : head;
 }
 
 // A My meds row (kit .wg-row): title "Name · dose", meta = opts.meta (default:
-// when the med is taken), opts.chip, then the tags — course dates, Rx, EU,
+// when the med is taken), opts.chips, then the tags — course dates, Rx, EU,
 // Supplement, Archived, sync. opts.trail: the row's own buttons. Tap edits;
 // swipe / the ⋯ More button carry Edit / Delete (+ "Log a dose" on live rows
 // without their own Log button). opts.more false drops the More button.
@@ -233,7 +263,7 @@ function _buildMedsRow(med, parsedSchedule, opts = {}) {
     const meta = _medsEl('span', 'wg-row__meta wg-meds-row__meta');
     const text = opts.meta !== undefined ? opts.meta : _myMedsWhen(med, parsedSchedule);
     if (text) meta.appendChild(_medsEl('span', 'wg-meds-row__schedule', text));
-    if (opts.chip) meta.appendChild(opts.chip);
+    meta.append(...(opts.chips || []).filter(Boolean));
     const dates = opts.dates !== false && _formatMedDateRange(med.start_date, med.end_date);
     if (dates) meta.appendChild(_medsEl('span', 'wg-meds-row__dates', dates));
     if (med.normalized_name) {
@@ -290,7 +320,10 @@ function asNeededMeds() {
 // group (MedicationUtils.groupMyMeds) — Needs a refill, Scheduled, When
 // needed, Not in use, the Archived fold — then a neutral Add medication.
 // Taking scheduled doses lives on the Timeline.
+let _medsUnread = false; // module-state: the list's last read failed with nothing cached: empty is not "none"
+
 function renderMeds() {
+    _medsUnread = false;
     // A page torn down while loadMeds awaited its reads has nothing to paint.
     const list = document && document.getElementById('med-list');
     if (!list) return;
@@ -321,10 +354,10 @@ function renderMeds() {
 
     add('Needs a refill', 'refill', g.refill, (m, s) => ({
         meta: whenStock(m, s),
-        chip: _stockChip(m),
+        chips: [_scheduleChip(m, now), _stockChip(m)],
         trail: [_medsButton('wg-meds-stock__update', 'Update', () => openStockSheet(m))],
     }));
-    add('Scheduled', 'scheduled', g.scheduled, (m, s) => ({ meta: whenStock(m, s) }));
+    add('Scheduled', 'scheduled', g.scheduled, (m, s) => ({ meta: whenStock(m, s), chips: [_scheduleChip(m, now)] }));
     add('When needed', 'as-needed', g.asNeeded, (m) => ({
         meta: [m.last_taken_at && `Last ${_myMedsAgo(m.last_taken_at, now)}`, _medsTracked(m) && _myMedsLeft(m)].filter(Boolean).join(' · '),
         trail: [_buildMedsLogButton(m)],
@@ -452,7 +485,7 @@ let _medsTimelineState = { rows: null, pending: null, ahead: MEDS_TIMELINE_AHEAD
 // earliest of every medication's start_date ?? created_at (archived included)
 // and the earliest stored intake (state.intakeFloor: undefined until read, so
 // nothing is hidden yet; pending rows count too). start_date is a picked
-// calendar date stored as UTC midnight, so its date is the UTC one;
+// calendar day, the text before its "T";
 // created_at is an instant, read on the tracked zone. Undated medications are
 // skipped (the intake floor covers their stored rows); null when nothing dates
 // the ledger.
@@ -460,8 +493,7 @@ function _tlFloor(meds, pending, tz, intakeFloor) {
     const dates = [];
     for (const m of meds) {
         if (!m) continue;
-        const start = Date.parse(m.start_date || '');
-        if (Number.isFinite(start)) { dates.push(new Date(start).toISOString().slice(0, 10)); continue; }
+        if (Number.isFinite(Date.parse(m.start_date || ''))) { dates.push(String(m.start_date).split('T')[0]); continue; }
         const made = Date.parse(m.created_at || '');
         if (Number.isFinite(made)) dates.push(_tlDatePart(made, tz));
     }
@@ -541,7 +573,7 @@ function _tlMedLabel(r, ctx) {
     return dosage ? `${name} ${dosage}` : name;
 }
 
-function _tlChip(group, ctx) {
+function _tlChip(group, ctx, withTime = true) {
     const first = group.rows[0];
     switch (group.state) {
     case 'upcoming':
@@ -556,7 +588,7 @@ function _tlChip(group, ctx) {
         return window.WGChip.create({ text: `Snoozed until ${_tlClock(first.snoozedUntil, ctx.tz)}`, state: 'pending', small: true });
     case 'taken': {
         const takenAt = group.rows.map((r) => r.takenAt).filter(Boolean).sort()[0];
-        return window.WGChip.create({ text: takenAt ? `Taken ${_tlClock(takenAt, ctx.tz)}` : 'Taken', state: 'ok', small: true });
+        return window.WGChip.create({ text: takenAt && withTime ? `Taken ${_tlClock(takenAt, ctx.tz)}` : 'Taken', state: 'ok', small: true });
     }
     case 'skipped':
         return window.WGChip.create({ text: 'Skipped', state: 'stale', small: true });
@@ -620,9 +652,11 @@ function _tlOpenEarlySheet(group, ctx) {
 
 // One group = one kit row. Upcoming rows are read-only (Schedule's Take N
 // takes them early); every other row is a button that opens the sheet.
-// readOnly (an unfolded planned day): no sheet, no buttons, whatever the state.
+// planned (an unfolded planned day): only a dose already taken or skipped opens
+// the sheet, with a chip that names no time (bd med-8mv2); the rest is read-only.
 // open: what a tap does instead (the early "Next today" row).
-function _tlRow(group, ctx, { chip = true, readOnly = false, open = null } = {}) {
+function _tlRow(group, ctx, { chip = true, planned = false, open = null } = {}) {
+    const readOnly = planned && !_tlIsDone(group);
     const row = _medsEl('div', 'wg-row wg-timeline__row');
     row.dataset.state = group.state;
     row.dataset.localDate = group.localDate;
@@ -658,7 +692,7 @@ function _tlRow(group, ctx, { chip = true, readOnly = false, open = null } = {})
     if (first.source === 'tz_step' && first.stepNumber) {
         meta.appendChild(_medsEl('span', 'wg-tag', `Step ${first.stepNumber} of ${first.totalSteps || first.stepNumber}`));
     }
-    const chipEl = chip ? _tlChip(group, ctx) : null;
+    const chipEl = chip && !readOnly ? _tlChip(group, ctx, !planned) : null;
     if (chipEl) meta.appendChild(chipEl);
     body.appendChild(meta);
     row.appendChild(body);
@@ -682,7 +716,9 @@ function _tlPatchRows(patches) {
         const id = r && String(r.occId);
         if (!r || !patches.has(id)) return r;
         if (!before.has(id)) before.set(id, r);
-        return { ...r, ...patches.get(id) };
+        const next = { ...r, ...patches.get(id) };
+        // An undone dose is due only once its time has come (bd med-8mv2).
+        return next.state === 'due' && Date.parse(next.plannedAt) > Date.now() ? { ...next, state: 'upcoming' } : next;
     });
     mutate.restore = (ids) => (rows) => rows.map((r) => {
         const id = r && String(r.occId);
@@ -693,20 +729,12 @@ function _tlPatchRows(patches) {
 }
 
 // The timeline's rows (window ∪ pending) for these occIds, as
-// {occId, medId, plannedAt, name}; unknown ids are left out.
+// {occId, medId, plannedAt, tz, name}; unknown ids are left out.
 function _tlDoses(occIds) {
     const state = _medsTimelineState;
     const byOcc = new Map([...(state.pending || []), ...(state.rows || [])].filter(Boolean).map((r) => [String(r.occId), r]));
     return occIds.map((id) => byOcc.get(String(id))).filter(Boolean)
-        .map((r) => ({ occId: String(r.occId), medId: r.medId, plannedAt: r.plannedAt, name: r.name }));
-}
-
-// A dose's medication name off the timeline's rows, or null.
-function _tlDoseName(occId) {
-    const [dose] = _tlDoses([occId]);
-    if (!dose) return null;
-    const med = Array.isArray(medications) ? medications.find((m) => String(m.id) === String(dose.medId)) : null;
-    return (med && med.name) || dose.name || null;
+        .map((r) => ({ occId: String(r.occId), medId: r.medId, plannedAt: r.plannedAt, tz: r.tz, name: r.name }));
 }
 
 // The optimistic row of a past log (no plan behind it) until the re-read.
@@ -807,13 +835,13 @@ async function _applyOptimisticTimeline(mutator) {
 
 // The timeline's own writes (row Take / Skip, bulk, the bulk Undo): flip the
 // rows in place (a take or skip also clears the dose from Today's
-// next-intake card), POST /api/doses/act once per batch ({occIds, takenAt?} —
-// one taken_at each), then settle: the doses that landed stay, only refused
+// next-intake card), POST /api/doses/act once per batch ({occIds, takenAt?,
+// onResult?: gets the answer} — one taken_at each), then settle: the doses that landed stay, only refused
 // ones go back, named in a toast (bd med-2l38). Resolves the occIds (String)
 // that applied — a partial failure keeps the landed ones, so a caller's Undo
-// covers exactly those. doses ({occId, medId, plannedAt}): the caller's own rows for the
-// next-intake clear, for a caller (Today) whose doses the timeline may not
-// have read yet.
+// covers exactly those. doses ({occId, medId, plannedAt, name, tz?}): the caller's own rows for
+// the next-intake clear and the refusal's message, for a caller (Today, the
+// log sheet) whose doses the timeline may not have read yet.
 async function _tlAct(action, batches, doses = null) {
     const nowIso = new Date().toISOString();
     const patch = (takenAt) => ({
@@ -834,7 +862,7 @@ async function _tlAct(action, batches, doses = null) {
     for (const b of batches) {
         let refused;
         try {
-            refused = await _actOnDoses(action, b.occIds, b.takenAt);
+            refused = await _actOnDoses(action, b.occIds, b.takenAt, {}, b.onResult, doses);
         } catch (_) {
             refused = b.occIds;
         }
@@ -871,7 +899,7 @@ async function _tlBulk(action, date) {
     const n = occIds.length;
     safeToast(`${n} dose${n === 1 ? '' : 's'} ${action === 'take' ? 'marked taken' : 'skipped'}`, 'success', {
         detail: _tlDayName(date),
-        action: { label: 'Undo', onClick: () => _tlAct('undo', [{ occIds }]) },
+        action: { label: 'Undo', onClick: () => _tlAct('undo', [{ occIds }], pending) },
         duration: 8000, tapPause: true,
     });
     return true;
@@ -937,8 +965,8 @@ function _tlDaysAgo(date, ctx) {
 
 // TL1 / TL2 · the future: "Show 3 more days ahead" at the very top, then one
 // folded, dashed "Planned" row per day, farthest first ("3 doses · first
-// 08:20"). A tap unfolds that day's doses underneath, still planned: no
-// buttons, no sheet. Fold state lasts the visit.
+// 08:20 · 1 taken"). A tap unfolds that day's doses underneath, still planned:
+// no buttons, a sheet only for a taken or skipped one. Fold state lasts the visit.
 function _tlFutureSection(groups, ctx) {
     const state = _medsTimelineState;
     const section = _medsEl('section', 'wg-section wg-tl-planned wg-timeline__future');
@@ -957,7 +985,7 @@ function _tlFutureSection(groups, ctx) {
 }
 
 // One folded, dashed "Planned" row ("2 doses · first 08:20"; `day` runs
-// latest first) whose tap unfolds those doses underneath, read-only. Keyed by
+// latest first) whose tap unfolds those doses underneath. Keyed by
 // date in the visit's fold state: a future day, or Today's "Later today".
 function _tlFoldedDay(list, date, title, day, ctx) {
     const state = _medsTimelineState;
@@ -976,7 +1004,9 @@ function _tlFoldedDay(list, date, title, day, ctx) {
     const doses = day.reduce((n, g) => n + g.rows.length, 0);
     const firstAt = day[day.length - 1].localTime;
     const several = new Set(day.map((g) => g.localTime)).size > 1;
-    body.appendChild(_medsEl('span', 'wg-row__meta', `${doses} ${doses === 1 ? 'dose' : 'doses'} · ${several ? 'first ' : ''}${firstAt}`));
+    const marked = ['taken', 'skipped'].map((s) => [day.reduce((n, g) => n + (g.state === s ? g.rows.length : 0), 0), s])
+        .map(([n, s]) => (n ? ` · ${n}\u00a0${s}` : '')).join(''); // never "1" / "taken" on two lines
+    body.appendChild(_medsEl('span', 'wg-row__meta', `${doses} ${doses === 1 ? 'dose' : 'doses'} · ${several ? 'first ' : ''}${firstAt}${marked}`));
     row.append(lead, body, _medsEl('span', 'wg-tag', 'Planned'), _medsIcon(open ? 'chev-u' : 'chev-d', 'wg-row__chev'));
     const toggle = () => {
         if (open) state.open.delete(date);
@@ -992,7 +1022,7 @@ function _tlFoldedDay(list, date, title, day, ctx) {
         toggle();
     });
     list.appendChild(row);
-    if (open) day.forEach((g) => list.appendChild(_tlRow(g, ctx, { chip: false, readOnly: true })));
+    if (open) day.forEach((g) => list.appendChild(_tlRow(g, ctx, { planned: true })));
 }
 
 // The focus card's pending slot: the slot of the latest pending dose — the
@@ -1154,6 +1184,11 @@ function renderTimeline({ anchor = false } = {}) {
     const meds = Array.isArray(medications) ? medications : [];
     const all = Array.isArray(state.rows) ? state.rows : [];
     if (meds.length === 0 && all.length === 0) {
+        if (_medsUnread) {
+            list.appendChild(createOfflineEmptyState());
+            syncMedsAddButton();
+            return;
+        }
         const card = _medsEl('div', 'wg-card wg-card--flush');
         card.appendChild(createEmptyState({
             icon: 'pill',
@@ -1334,14 +1369,9 @@ async function _tlRead(list, seq, anchor) {
     if (!Array.isArray(medications) || medications.length === 0) await loadMeds();
     const nowMs = Date.now();
     const iso = (days) => new Date(nowMs + days * 86400000).toISOString();
-    const read = async (key, path) => {
-        const fetchRows = () => Promise.resolve().then(() => apiCall(path)).catch(() => null);
-        const fresh = await window.DataStore.fetchFresh(key, fetchRows, ['history']).catch(() => null);
-        return Array.isArray(fresh) ? fresh : window.DataStore.getCached(key).catch(() => null);
-    };
     const [rows, pending] = await Promise.all([
         // Ahead: at least 8 days, so TL3's "Next:" finds a weekly dose too.
-        read(MEDS_TIMELINE_KEY, `/api/doses?from=${iso(-(state.back + MEDS_TIMELINE_PAGE_DAYS + 1))}&to=${iso(Math.max(state.ahead + MEDS_TIMELINE_PAGE_DAYS + 1, 8))}`),
+        _readDoseRows(MEDS_TIMELINE_KEY, `/api/doses?from=${iso(-(state.back + MEDS_TIMELINE_PAGE_DAYS + 1))}&to=${iso(Math.max(state.ahead + MEDS_TIMELINE_PAGE_DAYS + 1, 8))}`),
         readPendingDoses(nowMs),
     ]);
     // A newer read (a later tap or refresh) owns the screen; a page torn down
@@ -1402,6 +1432,7 @@ function _stockMeta(med) {
 
 // Sheet summary after "App has N": " · 2 a day · lasts 8 days".
 function _stockUsage(med) {
+    if (med.schedule_warning) return '';
     const daily = calculateDailyUsage(med);
     if (!daily) return ' · as needed';
     const days = Math.max(0, Math.floor(med.inventory_count / daily));
@@ -1436,7 +1467,7 @@ function _stockAfter(med, mode, value, count) {
 // Optimistic stock write (CLAUDE.md rule 9): patch the cached + in-memory med,
 // POST the ledger route (Added → /restock, Counted → /stock-audit), then
 // commit with the domain's derived count or roll back. Resolves the updated
-// med, or null when the write failed.
+// med, or null when the write failed; throws what the storage failed (saveUnsure).
 async function _writeStock(med, mode, value) {
     const before = (Array.isArray(medications) ? medications : []).find((m) => m && m.id === med.id) || med;
     const expected = mode === 'counted' ? value : before.inventory_count + value;
@@ -1446,15 +1477,17 @@ async function _writeStock(med, mode, value) {
         : null;
     medications = patch(medications, (m) => _stockAfter(m, mode, value, expected));
     let res = null;
+    let failure = null;
     try {
         res = mode === 'counted'
-            ? await apiCall(`/api/medications/${med.id}/stock-audit`, 'POST', { count: value })
-            : await apiCall(`/api/medications/${med.id}/restock`, 'POST', { quantity: value });
-    } catch (_) { res = null; }
+            ? await apiCall(`/api/medications/${med.id}/stock-audit`, 'POST', { count: value }, { throwUnsure: true })
+            : await apiCall(`/api/medications/${med.id}/restock`, 'POST', { quantity: value }, { throwUnsure: true });
+    } catch (e) { failure = e; }
     if (!res) {
         if (handle) { try { await handle.rollback(); } catch (_) { /* best-effort */ } }
         medications = patch(medications, () => before);
         renderMeds();
+        if (failure && failure.saveUnsure) throw failure;
         return null;
     }
     if (typeof res.inventory_count === 'number' && res.inventory_count !== expected) {
@@ -1640,7 +1673,14 @@ function openStockSheet(med, opts = {}) {
     }
     primary.addEventListener('click', () => withSubmit(primary, async () => {
         if (!valid()) return;
-        const updated = await _writeStock(med, mode, value[mode]);
+        let updated;
+        try {
+            updated = await _writeStock(med, mode, value[mode]);
+        } catch (e) {
+            close(); // "App has 5" may be wrong now: the list behind it reads what is stored
+            tellWriteFailed(e, () => { throw e; });
+            return;
+        }
         if (!updated) {
             safeToast("Stock wasn't updated. Try again.", 'error');
             return;
@@ -1660,6 +1700,7 @@ function openStockSheet(med, opts = {}) {
 }
 
 function renderMedsEmptyState() {
+    _medsUnread = true;
     const list = document.getElementById('med-list');
     if (!list) return;
     list.replaceChildren(createOfflineEmptyState());
@@ -1749,15 +1790,24 @@ async function loadMeds() {
     }
 }
 
+// What Save sends for a date field (bd med-69lj): the picked day; the stored
+// value itself where the day was left alone, so an unchanged Save plans no
+// other dose. Except the 00:00Z older versions wrote, for a day not past yet:
+// that goes out as the day, and the course gets its whole last day.
+async function _medDateToSend(inputId) {
+    const { value, dataset: { stored = '' } } = document.getElementById(inputId);
+    if (!value || value !== stored.split('T')[0]) return value || null;
+    if (!/T00:00:00(\.000)?Z$/.test(stored)) return stored;
+    const settings = await apiCall('/api/settings').catch(() => null);
+    return value >= _tlDatePart(Date.now(), settings?.timezone || undefined) ? value : stored;
+}
+
 async function saveMedication() {
     const name = document.getElementById('med-name').value;
     const dosage = document.getElementById('med-dosage').value;
     const type = document.getElementById('schedule-type').value;
     const archived = document.getElementById('med-archived').checked;
     const supplement = document.getElementById('med-supplement').checked;
-
-    const startDateRaw = document.getElementById('med-start-date').value;
-    const endDateRaw = document.getElementById('med-end-date').value;
 
     // Inventory tracking
     const trackInventory = document.getElementById('med-track-inventory').checked;
@@ -1801,8 +1851,6 @@ async function saveMedication() {
         schedule: JSON.stringify(schedule),
         archived,
         supplement,
-        start_date: startDateRaw ? new Date(startDateRaw).toISOString() : null,
-        end_date: endDateRaw ? new Date(endDateRaw).toISOString() : null,
         inventory_count: inventoryCount,
         pack_size: trackInventory ? (parseInt(document.getElementById('med-pack-size').value, 10) || null) : null,
         tz_shift_policy: tzShiftPolicy
@@ -1812,20 +1860,26 @@ async function saveMedication() {
     const euPick = medEuPickFor(name.trim());
     if (euPick) payload.ema_substances = euPick;
 
+    // Everything the editor holds is read before the first wait: another
+    // medicine may be open in it by the time this save goes on.
+    const editingId = editingMedId;
+    const dates = Promise.all([_medDateToSend('med-start-date'), _medDateToSend('med-end-date')]);
+
     const btn = document.getElementById('med-modal-save-btn');
     await withSubmit(btn, async () => {
+        [payload.start_date, payload.end_date] = await dates;
         // Optimistic: project the new/edited medication into the cached
         // `medications` array so the Meds Schedule list repaints before the
         // POST resolves. Edit replaces the matching row; create appends a
         // synthetic row with a `local_*` id (reconciled by the post-commit
         // loadMeds() refetch which writes authoritative server data).
-        const editingId = editingMedId;
         const localId = `local_optimistic_${Date.now()}`;
         const projected = {
             id: editingId || localId,
             name: payload.name,
             dosage: payload.dosage,
             schedule: payload.schedule,
+            schedule_warning: undefined, // the editor sends a valid one
             archived: !!payload.archived,
             supplement: !!payload.supplement,
             start_date: payload.start_date,
@@ -1854,8 +1908,8 @@ async function saveMedication() {
             // a generic alert, but this catch needs e.status to detect a 409
             // name+dosage duplicate and show a friendlier message.
             const directCall = window.offlineAwareApiCall || window.apiCallDirect;
-            if (editingMedId) {
-                res = await directCall(`/api/medications/${editingMedId}`, 'POST', payload);
+            if (editingId) {
+                res = await directCall(`/api/medications/${editingId}`, 'POST', payload);
             } else {
                 res = await directCall('/api/medications', 'POST', payload);
             }
@@ -1864,7 +1918,7 @@ async function saveMedication() {
             if (e.status === 409) {
                 safeAlert("A medication with this name and dosage already exists. Please use a different name or dosage.");
             } else {
-                safeToast("Error: " + e.message, 'error');
+                safeToast((e.saveUnsure ? "" : "Error: ") + e.message, 'error');
             }
             return;
         }
@@ -1879,7 +1933,7 @@ async function saveMedication() {
         await window.DataStore.invalidateTags(['medications', 'history', 'gamification']);
         await window.DataStore.invalidateKey('next_intake');
 
-        closeModal();
+        if (editingMedId === editingId) closeModal();
         loadMeds();
     });
 }
@@ -1905,7 +1959,7 @@ async function deleteMed(id) {
 
             let res;
             try {
-                res = await apiCall(`/api/medications/${id}`, 'DELETE');
+                res = await apiCall(`/api/medications/${id}`, 'DELETE', null, { deleting: true });
             } catch (e) {
                 if (handle) { try { await handle.rollback(); } catch (_) { /* best-effort */ } }
                 throw e;
@@ -1939,19 +1993,18 @@ function _medsArchived(prev, id) {
 
 // Boot replay of an archive the last page never sent: the journal keeps only
 // the id, so re-read the med (name/dosage stay inside the vault).
-async function _archiveMedById(id) {
+async function _archiveMedById(id, opts) {
     const list = await apiCall('/api/medications?archived=true');
     const med = Array.isArray(list) ? list.find((m) => m && m.id === id) : null;
     if (!med || med.archived) return true;
-    return _archiveMedApi(med);
+    return _archiveMedApi(med, opts);
 }
 
 // The FULL update body for POST /api/medications/:id, built from the med row
-// (bd med-h1wk). The domain update replaces the record: an omitted
-// start_date/end_date clears it, an omitted tz_shift_policy resets to
-// "flexible", an omitted inventory_count stops stock tracking
-// (web/domain/medications.js update). So a write that changes one field
-// sends every field saveMedication sends, with `overrides` on top. A tracked
+// (bd med-h1wk). The domain update keeps a field that is left out and clears
+// one sent as null (web/domain/medications.js update, bd med-f840). A write
+// that changes one field sends every field saveMedication sends, with
+// `overrides` on top. A tracked
 // count is ignored by the domain (stock moves only through the ledger).
 function _medUpdatePayload(med, overrides = {}) {
     return {
@@ -1998,7 +2051,7 @@ async function stopTrackingMed(id) {
 }
 
 // The archive POST. Resolves true on success.
-async function _archiveMedApi(med) {
+async function _archiveMedApi(med, opts) {
     const id = med.id;
     const payload = _medUpdatePayload(med, { archived: true });
 
@@ -2010,7 +2063,7 @@ async function _archiveMedApi(med) {
 
     let res;
     try {
-        res = await apiCall(`/api/medications/${id}`, 'POST', payload);
+        res = await apiCall(`/api/medications/${id}`, 'POST', payload, opts);
     } catch (e) {
         if (handle) { try { await handle.rollback(); } catch (_) { /* best-effort */ } }
         throw e;
@@ -2084,6 +2137,112 @@ function _buildMedConfirmChoice(index, name, med, mode, state) {
     return btn;
 }
 
+// The slot's time as the sheet's title.
+function _medConfirmSlot(scheduledAt) {
+    try {
+        return new Date(scheduledAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    } catch (_) { return String(scheduledAt || ''); }
+}
+
+// What the sheet shows: its doses, or for a tapped reminder (bd med-mjlb) only
+// a text (_sayInMedConfirm), 'checking' (no button) or 'logged' (Close). Clears
+// the last one's texts.
+function _setMedConfirmView(view) {
+    const doses = view === 'doses';
+    ['med-confirm-list', 'med-confirm-time-edit', 'med-confirm-hint', 'med-confirm-foot'].forEach((id) => {
+        document.getElementById(id).classList.toggle('hidden', !doses);
+    });
+    document.getElementById('med-confirm-close-foot').classList.toggle('hidden', view !== 'logged');
+    document.getElementById('med-confirm-note').replaceChildren();
+    if (doses) return;
+    document.getElementById('med-confirm-state').classList.add('hidden');
+    document.getElementById('med-confirm-list').replaceChildren();
+}
+
+// Puts the lines into the open sheet's status region. A screen reader reads out
+// only what changes in a region that is already there, so in a sheet that has
+// just opened the words come a moment later (bd med-mjlb).
+// ponytail: fixed 100 ms, tune if a screen reader still misses the line.
+function _sayInMedConfirm(lines, wasOpen) {
+    const words = lines.map((line) => [line.lastElementChild || line, line.textContent]);
+    if (!wasOpen) words.forEach(([el]) => { el.textContent = ''; });
+    document.getElementById('med-confirm-note').replaceChildren(...lines);
+    if (!wasOpen) setTimeout(() => words.forEach(([el, text]) => { el.textContent = text; }), 100);
+}
+
+// A tapped reminder while the account is asked what other devices logged. The
+// returned line stands for this check: see holdsMedsReminderCheck.
+function showMedsReminderCheck(scheduledAt) {
+    const line = _medsEl('div', 'wg-ptr wg-ptr--busy');
+    line.append(_medsIcon('refresh', 'wg-ico--sm'), _medsEl('span', '', 'Checking if this is already logged…'));
+    line.dataset.reminderCheck = '';
+    const wasOpen = window.ModalManager._isVisible('med-confirm-modal');
+    _setMedConfirmView('checking');
+    document.getElementById('med-confirm-eyebrow').textContent = MED_CONFIRM_EYEBROW.confirm;
+    document.getElementById('med-confirm-title').textContent = _medConfirmSlot(scheduledAt);
+    window.ModalManager.medConfirm.open();
+    _sayInMedConfirm([line], wasOpen);
+    return line;
+}
+
+// Ends the check on screen, if there is one: its answer is dropped.
+function endMedsReminderCheck() {
+    if (!document.querySelector('#med-confirm-note [data-reminder-check]')) return;
+    document.getElementById('med-confirm-note').replaceChildren();
+    closeMedicationConfirmModal();
+}
+
+// May this check still answer? Not once the person closed the sheet or
+// something else was opened in it or over it.
+function holdsMedsReminderCheck(line) {
+    if (!line.isConnected) return false;
+    const top = window.ModalManager._visibleStack().at(-1) === 'med-confirm-modal';
+    if (!top) endMedsReminderCheck();
+    return top;
+}
+
+// 'taken 08:05', on another day 'taken Mon 08:05' (at: '… at 08:05'); 'skipped'
+// has no time, the projection gives none.
+function _loggedDoseText({ state, takenAt }, at = '') {
+    const when = state === 'taken' && takenAt ? new Date(takenAt) : null;
+    if (!when || Number.isNaN(when.getTime())) return state;
+    const day = when.toDateString() === new Date().toDateString() ? '' : `${when.toLocaleDateString('en-GB', { weekday: 'short' })} `;
+    return `${state} ${day}${at}${_medConfirmSlot(when)}`;
+}
+
+// The tapped reminder's doses are all logged: the answer stays until closed (a
+// toast is gone in 3 s, and whoever misses it may take the dose again).
+// logged: [{ med, state: 'taken' | 'skipped', takenAt }]
+function showMedsReminderLogged(logged, scheduledAt) {
+    const text = (t) => _medsEl('p', 'wg-med-confirm-modal__answer', t);
+    let note;
+    if (logged.length === 1) {
+        const [dose] = logged;
+        note = [text(`${dose.med.name} was already ${_loggedDoseText(dose, 'at ')}.${dose.state === 'skipped' ? ' You can change that in Meds.' : ''}`)];
+    } else {
+        note = [text('All doses for this reminder are already logged:'), ...logged.map((d) => text(`${d.med.name} · ${_loggedDoseText(d)}`))];
+    }
+    const wasOpen = window.ModalManager._isVisible('med-confirm-modal');
+    _setMedConfirmView('logged');
+    document.getElementById('med-confirm-eyebrow').textContent = 'Already logged';
+    document.getElementById('med-confirm-title').textContent = _medConfirmSlot(scheduledAt);
+    window.ModalManager.medConfirm.open();
+    _sayInMedConfirm(note, wasOpen);
+}
+
+// Above the doses a tapped reminder still offers: the ones already logged, and
+// that the other devices could not be asked.
+function showMedsReminderNotes({ logged, unchecked, due, wasOpen }) {
+    const lines = [];
+    if (logged.length) lines.push(`Already logged: ${logged.map((d) => `${d.med.name} (${_loggedDoseText(d)})`).join(', ')}.`);
+    if (unchecked) lines.push(`Couldn't check your other devices. ${due > 1 ? 'These doses' : 'This dose'} may already be logged there.`);
+    _sayInMedConfirm(lines.map((line) => {
+        const note = _medsEl('div', 'wg-note wg-note--info');
+        note.append(_medsIcon('info'), _medsEl('span', 'wg-note__body', line));
+        return note;
+    }), wasOpen);
+}
+
 // Every confirm acts only on the sheet's own checked doses by explicit occId
 // (bd med-wi09.2); an unchecked or absent slot-mate is never touched.
 // states (edit mode): each dose's current projection state, index-aligned —
@@ -2097,6 +2256,7 @@ function showMedicationConfirmModal(ids, names, scheduledAt, mode = 'confirm', i
         intakeIds,
     });
 
+    _setMedConfirmView('doses');
     window.ModalManager.medConfirm.open();
 
     const eyebrowEl = document.getElementById('med-confirm-eyebrow');
@@ -2107,16 +2267,10 @@ function showMedicationConfirmModal(ids, names, scheduledAt, mode = 'confirm', i
     const snoozeBtn = document.getElementById('med-confirm-snooze-btn');
     const skipBtn = document.getElementById('med-confirm-skip-btn');
 
-    let timeStr = scheduledAt;
-    try {
-        const d = new Date(scheduledAt);
-        timeStr = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    } catch (_) { /* keep raw */ }
-
     // The eyebrow names the action, the title names the slot (or the med
     // being logged) — they never repeat each other.
     eyebrowEl.textContent = MED_CONFIRM_EYEBROW[mode] || MED_CONFIRM_EYEBROW.confirm;
-    titleEl.textContent = mode === 'log_past' ? (names[0] || '') : String(timeStr || '');
+    titleEl.textContent = mode === 'log_past' ? (names[0] || '') : _medConfirmSlot(scheduledAt);
 
     // "Time taken": edit / log_past start at the given time (edit = the dose's
     // taken_at), confirm starts at now and sends taken_at only once the user

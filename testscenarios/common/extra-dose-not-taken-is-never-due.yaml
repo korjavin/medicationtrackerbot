@@ -1,0 +1,24 @@
+id: extra-dose-not-taken-is-never-due
+title: An extra dose set to "Not taken" does not remind; planned doses still do
+platforms: [web, android, ios]
+preconditions:
+  - Medication reminders are on
+  - One medicine with a schedule and one as-needed medicine
+steps:
+  - Log a dose of each medicine from the Log sheet, outside the schedule
+  - In the Meds timeline open each of the two entries and set it to "Not taken"
+  - Look at Today, the Meds badge and the timeline, and wait more than an hour
+  - Set one of the two entries back to "Taken"
+  - Log a dose of the scheduled medicine at exactly a planned time, then set that entry to "Not taken"
+invariants:
+  - An extra dose set to "Not taken" is not due on Today, in the badge or in "Mark all taken"
+  - No push, Telegram message, repeat or phone reminder asks for it, and one already set goes away
+  - The entry stays in the timeline and can be set back to "Taken"; stock moves once each way
+  - It counts neither as a missed nor as a skipped dose in the doctor brief and the health score
+  - A planned dose of the same medicine stays due and rings, also at the same time and in a grouped reminder
+  - A planned dose set to "Not taken" is due again and reminds as before
+covered_by:
+  web: web/cloud/js/tests/reminders.local-notifications.test.js
+  android: manual  # partial: android/qa/scenarios/extra-dose-not-taken.mjs asserts the rings, the shell's rows, the shade, Today and the timeline; the rest, and a reminder already showing for the extra dose, need a device check
+  ios: manual  # partial: the web test asserts the list handed to the shell; the notification leaving the shade needs a device check
+source: [med-25pa]

@@ -21,6 +21,8 @@ object LocalOrigin {
         "setEgressHosts", "local.reset", "local.leave",
         // none | has-data | lost, kept outside the WebView (bd med-4kmt.5, LocalState.kt).
         "local.state",
+        // Ends the process, and starts the app again when it is in front (bd med-4kmt.19, AppRestart.kt).
+        "app.restart",
         // The anonymous trial (bd med-nt9p.32.8.4, Attest.kt): an account page never reaches it.
         "attest.status", "attest.enroll", "attest.setPass", "attest.assert",
         // The optional app lock's Settings row (bd med-nt9p.32.9, LocalLock.kt).
@@ -31,6 +33,8 @@ object LocalOrigin {
         "leave.take", "leave.clear",
         // Local mode's invite request + attested feedback through the shell (BasePost.kt, bd med-ta2n.27).
         "base.post",
+        // The app's own log of the records (bd med-4kmt.14.1, LocalLog.kt), behind its release gate.
+        "log.info", "log.begin", "log.append", "log.complete", "log.read", "log.erase",
     )
 
     /**
@@ -75,17 +79,20 @@ object LocalOrigin {
         "local.erase",
         // The page's back stack (bd med-y7b4.5, native/back.js): Back goes to the page while it can step.
         "back.state",
+        // The Today widget's list (bd med-3p2h.2, TodayWidget.kt): its listing is the page's gate for sending it.
+        "widget.set",
     )
 
     /** The bridge op shell.ops (bd med-nt9p.32.13): what this shell answers in this mode, for the page's capability probe. */
-    fun ops(local: Boolean): List<String> = (SHARED_OPS + if (local) LOCAL_OPS else ACCOUNT_OPS).sorted()
+    fun ops(local: Boolean): List<String> = (SHARED_OPS + if (local) LOCAL_OPS else ACCOUNT_OPS).filter { opAllowed(it, local) }.sorted()
 
     /** The bridge's caller gate: only the open vault's own top-level https page (the account host, or HOST in local mode). */
     fun bridgeCaller(isMainFrame: Boolean, scheme: String?, host: String?, vault: String?): Boolean =
         isMainFrame && scheme == "https" && vault != null && host?.lowercase() == vault
 
     /** A local-only op answers only in local mode, an account-only op only in account mode; every other op in both. */
-    fun opAllowed(op: String, local: Boolean) = op !in (if (local) ACCOUNT_OPS else LOCAL_OPS)
+    fun opAllowed(op: String, local: Boolean) =
+        op !in (if (local) ACCOUNT_OPS else LOCAL_OPS) && (LocalLog.on || !LocalLog.isOp(op))
 
     /**
      * Visual QA scene start page (debug launch extra wgQAScene, DebugHooks), twin of iOS

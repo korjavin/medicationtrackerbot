@@ -502,6 +502,8 @@ html{overscroll-behavior-y:contain}
 .wg-note>.wg-ico{margin-top:1px;color:var(--wg-fg-2)}
 .wg-note__body{flex:1;min-width:0;display:flex;flex-direction:column;gap:8px;align-items:flex-start}
 .wg-note__body b{font-weight:600}
+/* Small buttons keep their look, the tappable area is full height; the body's gap keeps two rows apart. */
+.wg-note__body .wg-btn--sm{position:relative}.wg-note__body .wg-btn--sm::after{content:"";position:absolute;left:0;right:0;top:50%;height:var(--wg-hit);transform:translateY(-50%)}
 .wg-note--info{background:var(--wg-pending-bg);border-color:var(--wg-pending-line)}.wg-note--info>.wg-ico{color:var(--wg-pending-fg)}
 .wg-note--warn{background:var(--wg-warn-bg);border-color:var(--wg-warn-line)}.wg-note--warn>.wg-ico{color:var(--wg-warn-fg)}
 .wg-note--danger{background:var(--wg-danger-bg);border-color:var(--wg-danger-line)}.wg-note--danger>.wg-ico{color:var(--wg-danger-fg)}
@@ -525,6 +527,7 @@ html{overscroll-behavior-y:contain}
 .wg-disc__chev{color:var(--wg-fg-3);transition:transform var(--wg-dur) var(--wg-ease)}
 .wg-disc[open]>summary .wg-disc__chev{transform:rotate(180deg)}
 .wg-disc__body{display:flex;flex-direction:column;gap:12px;padding:2px 14px 16px;font:400 var(--wg-fs-sm)/1.5 var(--wg-font-ui);color:var(--wg-fg-2);text-wrap:pretty}
+.wg-disc__body>p{margin:0}
 /* key/value stack — labels above values so long IDs wrap inside the gutter (med-i0fj) */
 .wg-kv{margin:0;display:flex;flex-direction:column;gap:12px;min-width:0}
 .wg-kv dt{font:600 var(--wg-fs-eyebrow)/1.2 var(--wg-font-ui);letter-spacing:var(--wg-track-eyebrow);text-transform:uppercase;color:var(--wg-fg-3)}
@@ -703,6 +706,17 @@ html{overscroll-behavior-y:contain}
 
 .wg-held > .wg-shell__foot > .wg-btn--lg {
     min-height: var(--wg-h-lg);
+}
+
+/* DL15 (bd med-4kmt.14.6): one scrolling column at least as tall as the screen,
+   the buttons at its bottom; where the text does not fit they come after it. */
+.wg-held--flow {
+    overflow-y: auto;
+}
+
+.wg-held--flow > .wg-shell {
+    flex: 1 0 auto;
+    overflow: visible;
 }
 
 .wg-held .wg-shell__title:focus {

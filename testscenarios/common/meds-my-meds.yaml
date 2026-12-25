@@ -13,6 +13,7 @@ invariants:
   - A weekly med reads "Sundays 08:20" for one day, "Mon, Wed, Fri 08:20" for several
   - Not in use = no active schedule (as-needed, or the end date has passed) and no dose in 30 days (a never-taken as-needed med counts from its start or creation date, so a new one starts under When needed; a never-taken ended course is Not in use at once); it never shows an Out/Low chip
   - every live as-needed med can be logged from My meds (its row's Log, or "Log a dose" in the overflow)
+  - "A med whose stored schedule the app cannot plan as written says so (bd med-8tj5): \"Set when you take it\" and a No reminders chip when nothing is planned from it, a Check schedule chip when it still rings; the unreadable text is never shown, an ended course gets no chip, and opening the med and saving it repairs the schedule"
   - Archived meds show no stock count, chip or Update anywhere in Meds; the Archived row opens folded on every visit
   - Stop tracking takes one tap, no confirm; the row stays under Not in use without a count; nothing is deleted, and turning Track stock back on in the editor keeps the old refills in the stock history
   - Archiving from the list row keeps the course dates, the time zone policy and stock tracking (bd med-h1wk)
@@ -22,4 +23,4 @@ covered_by:
   web: web/static/js/tests/meds.schedule.test.js  # sub-tabs and the Stock alias: meds.subtabs.test.js; the app-bar count: meds.inventory.test.js
   android: web/static/js/tests/meds.schedule.test.js  # the list is web-rendered in every shell; ledger and full-payload checks in web/static/js/tests/cloud.shim-contract.meds.test.js
   ios: web/static/js/tests/meds.schedule.test.js  # the list is web-rendered in every shell; ledger and full-payload checks in web/static/js/tests/cloud.shim-contract.meds.test.js
-source: [bd med-5uwb.1, bd med-5uwb.2, bd med-h1wk]
+source: [bd med-5uwb.1, bd med-5uwb.2, bd med-h1wk, bd med-8tj5]

@@ -6,11 +6,12 @@
 // clientTs; recordsPort() below exposes the generic list/put/del trio that
 // web/domain/'s domain modules are built on.
 import { encryptRecord, decryptRecord, encryptSnapshot, decryptSnapshot, toBase64, fromBase64, gzip, gunzip, isGzip } from './crypto.js';
-import { cachedDb, dropCachedDb, onCachedDbDropped } from './localdb.js';
+import { cachedDb, dropCachedDb, onCachedDbDropped, onWriteRefused, abortFor, txFailed, TxError } from './localdb.js';
 import { mergeGamificationJournal } from '../../domain/gamification.js';
 import { mergeIntake, LEDGERCUT_RECORD_ID, LEDGERCUT_RECORD_TYPE } from '../../domain/medintake.js';
 import { mergeSleep, sameBody, isLiveSleepDayRow } from '../../domain/healthsource.js';
 import { mergeTzFloor } from '../../domain/settings.js';
+import { deleteTie, finishStands, mergeWorkoutSession, tiedSessions } from '../../domain/workoutsession.js';
 
 // Task 6: the NK (push notification key) is itself a vault record so every
 // enrolled device converges on the same one via the ordinary oplog, exactly
@@ -64,8 +65,9 @@ function timedFetch(url, opts) {
 // Consecutive permanent-error flush opens before syncing pauses (med-0ol.7).
 // #613 stopped the tight loop but a doomed batch still re-POSTs once per open,
 // forever. After this many permanent 4xx failures, flushPending gives up and
-// sets syncWedged so it stops re-posting the un-acceptable batch; the user
-// recovers via resetLocalSync. Transient errors (5xx/offline) never count.
+// sets syncWedged so it stops re-posting the un-acceptable batch. The app says
+// so (cloud-boot syncStopped) and "Try again" sends the queue once more
+// (retryStoppedSync). Transient errors (5xx/offline) never count.
 const WRITE_ERROR_BUDGET = 3;
 
 // record_type_tag is the only wire field the server stores unencrypted
@@ -85,6 +87,12 @@ let offline = false;
 // 401 = server session expired — distinct from network-offline. Pending ops are
 // never dropped; the user re-runs the passkey ceremony to re-mint the session.
 let authExpired = false;
+// Why this device could not store what it pulled last (the error's name; a full
+// disk, mostly), else null (bd med-w614). The cursor stays below the change, so
+// nothing is pushed or compacted until a pull gets past it: a push would be
+// predicted from a cursor known to be behind.
+let storeFailed = null;
+let healTried = false; // pullOnOpen's one reload of a marked store per page load
 // 426 = the server's writer gate (med-wi09.5): this build is too old to write.
 // Not a write error and not offline: pushes pause for the rest of this page
 // load, pulls keep running, 'pending' is kept untouched (and so still exports),
@@ -101,6 +109,9 @@ export function markUpdateRequired() {
   updateRequired = true;
   if (onUpdateRequired) onUpdateRequired();
 }
+// Told when syncWedged is set (startReconnectAutoDrain): mostly a write's own
+// inline push does that, which no drain reports.
+let onSyncStopped = null;
 function isUpdateRequiredStatus(status) {
   return status === 426;
 }
@@ -177,12 +188,49 @@ const SYNC_GEN_KEY = 'syncGen';
 // Fresh per import replace (no epoch), written with its records: a snapshot
 // clears importRejected only if it read the store under the current one.
 const IMPORT_GEN_KEY = 'importGen';
+export const readImportGen = () => withStore('sync_meta', 'readonly', (store) => reqToPromise(store.get(IMPORT_GEN_KEY)));
 // bd med-yrq1 — the forceSnapshotPending marker's import identity is importGen
-// too: a cloud import's replace (armImport) re-arms the marker in the tx that
-// writes its importGen (a flight that cleared it between mark and replace
-// snapshotted the pre-import store), and a flight clears the marker only if
-// importGen still equals what its snapshot read.
-const IMPORT_MARK = { forceSnapshotPending: true, snapshotError: null, snapshotErrorSeq: null, syncWedged: false, writeErrorStreak: 0, importRejected: false };
+// too: a cloud import's replace (armImport) sets it in the tx that writes its
+// importGen, and a flight clears the marker only if importGen still equals what
+// its snapshot read.
+// bd med-y5xo — IMPORT_MARK is the start of an import, whole: it takes the
+// refusal or error of the one before away, a wedge too. Written by that
+// replace and nowhere else. Written again on an import under way it would
+// take away how that one ended.
+// importOvertaken: the importGen of an import that did not reach the account and
+// whose notice nobody has tapped away; a later merge leaves it (keepNotice).
+const IMPORT_MARK = { forceSnapshotPending: true, snapshotError: null, snapshotErrorSeq: null, syncWedged: false, writeErrorStreak: 0, importRejected: false, importSent: null, restoreBlocked: null };
+// bd med-y5xo — the importGen whose marker was armed by a build that moves the
+// cursor only past changes it holds. A pending marker whose importGen is not
+// this one comes from an older build, whose cursor may have jumped past another
+// device's changes (rewindOldImport). NO_IMPORT_GEN: marked by an older build, never replaced.
+const IMPORT_HONEST_KEY = 'importHonest';
+const NO_IMPORT_GEN = 'none';
+// importSent: the seq of the bump the cursor moved onto, whose snapshot upload
+// got no usable answer yet. Whether a snapshot at or above it carries this
+// import: importIdOf. An import that began in an older build and ended there
+// can't be told, so that one counts as overtaken.
+// bd med-pzc6 — an import the server refused stays on this device only, and
+// syncing goes on beside it, until the account's saved state is past this
+// device's cursor. Nothing can be pulled then without loading that over the
+// refused records, so syncing pauses both ways (bootstrap, block):
+// restoreBlocked: { gen, cursor }, the syncGen and localLastSeq at that moment.
+// It counts only while both are
+// unchanged: a reset, a new import, or an older tab that loaded the account
+// anyway ends it. readMeta answers it as syncWedged too, so whatever stops on
+// that stops here; syncWedged is stored with it for tabs of an older build.
+// importRefusedAt: { gen, importGen } at the refusal. The same import under
+// another syncGen = an older tab loaded the account over it: the refused records
+// are gone. No stamp for this importGen = refused by an older build.
+// importMerged: the importGen of an import that was a merge ("Keep both").
+const isBlock = (block, gen, cursor) => !!block && block.gen === (gen ?? 0) && block.cursor === (cursor ?? null);
+const refusal = (epoch, importGen, status) => ({ snapshotError: { status, at: Date.now() }, importRejected: true, importRefusedAt: { gen: epoch.gen, importGen } });
+const IMPORT_ENDED = { forceSnapshotPending: false, importSent: null, importRejected: false, snapshotError: null, snapshotErrorSeq: null };
+// An import the server refused for good, from the stored values (readMeta's
+// importRefused also knows whether its records are still here). The seq-less
+// snapshotError is a refusal from before importRejected existed.
+const importRefused = (stored) => !!stored.importRejected || (!!stored.snapshotError && stored.snapshotErrorSeq == null);
+const importIdOf = (rows) => rows.find((r) => r.recordId === IMPORT_BUMP_RECORD_ID)?.id;
 const epochMoved = (epoch) => epoch !== undefined && epoch.mem !== syncEpoch;
 async function captureEpoch() {
   const mem = syncEpoch;
@@ -198,9 +246,16 @@ function inGen(meta, epoch, fn) {
   const held = { ok: !epochMoved(epoch) };
   if (!held.ok) return held;
   if (epoch === undefined) { fn(); return held; }
+  const imported = meta.get(IMPORT_GEN_KEY);
+  // Also as an older build stores a refusal (importRefused).
+  const refusedNow = {};
+  for (const key of ['importRejected', 'snapshotError', 'snapshotErrorSeq']) {
+    const stored = meta.get(key);
+    stored.onsuccess = () => { refusedNow[key] = stored.result; };
+  }
   const req = meta.get(SYNC_GEN_KEY);
   req.onsuccess = () => {
-    if ((req.result ?? 0) === epoch.gen) fn();
+    if ((req.result ?? 0) === epoch.gen && (!('refusedAsStored' in epoch) || importRefused(refusedNow) === epoch.refusedAsStored) && (!('importGen' in epoch) || (imported.result ?? NO_IMPORT_GEN) === (epoch.importGen ?? NO_IMPORT_GEN))) fn();
     else held.ok = false;
   };
   return held;
@@ -210,17 +265,6 @@ function writeMetaIfEpoch(epoch, patch) {
     for (const [key, value] of Object.entries(patch)) store.put(value, key);
   })).then((held) => held.ok);
 }
-// writeMetaIfEpoch that also skips the patch when an import marked or replaced
-// the store since `importGen` was read with it (bd med-yrq1).
-function writeMetaIfImport(epoch, importGen, patch) {
-  return withStore('sync_meta', 'readwrite', (store) => inGen(store, epoch, () => {
-    const cur = store.get(IMPORT_GEN_KEY);
-    cur.onsuccess = () => {
-      if (cur.result === importGen) for (const [key, value] of Object.entries(patch)) store.put(value, key);
-    };
-  }));
-}
-
 // The operational ctx is {accountId, kData, kMac}: non-extractable leaf keys
 // from the warm-unlock cache (unlock.js warmUnlock); every record and snapshot
 // path goes through here and never sees raw key bytes.
@@ -236,6 +280,7 @@ async function getKData(ctx) {
 // InvalidStateError — drop the cache, reopen once, and retry. Local mode refuses
 // the retry too (localStoreDropped, at the end): the reopened store may be empty.
 async function withDb(fn, { probe = false } = {}) {
+  if (localStoreGone && !probe) throw new LocalStoreGoneError(); // before anything is opened
   const use = (db) => {
     if (localStoreGone && !probe) throw new LocalStoreGoneError();
     return fn(db);
@@ -246,11 +291,14 @@ async function withDb(fn, { probe = false } = {}) {
   } catch (err) {
     if (err && err.name === 'InvalidStateError') {
       if (!probe) localStoreDropped();
+      if (localStoreGone && !probe) throw new LocalStoreGoneError();
       dropCachedDb();
       db = await cachedDb();
       return await use(db);
     }
-    throw err;
+    // A bare failed request (reqToPromise): from here on it can't be mistaken
+    // for a cancelled network call, which has the same name, AbortError.
+    throw err instanceof DOMException ? new TxError({ error: err }) : err;
   }
 }
 
@@ -259,24 +307,25 @@ function withTx(names, fn, options) {
   return withDb((db) => new Promise((resolve, reject) => {
     const tx = db.transaction(names, 'readwrite', options);
     const result = fn(tx);
+    // Handled by the caller only if the transaction completes.
+    Promise.resolve(result).catch(() => {});
     tx.oncomplete = () => resolve(result);
-    tx.onerror = () => reject(tx.error);
-    tx.onabort = () => reject(tx.error);
+    tx.onerror = tx.onabort = (e) => reject(txFailed(tx, e));
   }));
 }
 
-async function withStore(storeName, mode, fn) {
+export async function withStore(storeName, mode, fn) {
   return withDb((db) => new Promise((resolve, reject) => {
     const tx = db.transaction(storeName, mode);
     const store = tx.objectStore(storeName);
     const result = fn(store);
+    Promise.resolve(result).catch(() => {}); // as in withTx
     tx.oncomplete = () => resolve(result);
-    tx.onerror = () => reject(tx.error);
-    tx.onabort = () => reject(tx.error);
+    tx.onerror = tx.onabort = (e) => reject(txFailed(tx, e));
   }));
 }
 
-function reqToPromise(req) {
+export function reqToPromise(req) {
   return new Promise((resolve, reject) => {
     req.onsuccess = () => resolve(req.result);
     req.onerror = () => reject(req.error);
@@ -287,7 +336,7 @@ async function readMeta() {
   return withDb(async (db) => {
     const tx = db.transaction('sync_meta', 'readonly');
     const store = tx.objectStore('sync_meta');
-    const [localLastSeq, lastSnapshotSeq, lastSyncedAt, integrityErrors, forceSnapshotPending, snapshotError, snapshotErrorSeq, writeError, clockSkewMs, writeErrorStreak, syncWedged, lastSnapshotAt, importBumpSeq, importRejected] = await Promise.all([
+    const [localLastSeq, lastSnapshotSeq, lastSyncedAt, integrityErrors, forceSnapshotPending, snapshotError, snapshotErrorSeq, writeError, clockSkewMs, writeErrorStreak, syncWedged, lastSnapshotAt, importBumpSeq, importRejected, importGen, importHonest, importSent, importOvertaken, inboxKeyUnreadSeq, syncGen, block, refusedAt, importMerged] = await Promise.all([
       reqToPromise(store.get('localLastSeq')),
       reqToPromise(store.get('lastSnapshotSeq')),
       reqToPromise(store.get('lastSyncedAt')),
@@ -302,6 +351,15 @@ async function readMeta() {
       reqToPromise(store.get('lastSnapshotAt')),
       reqToPromise(store.get('importBumpSeq')),
       reqToPromise(store.get('importRejected')),
+      reqToPromise(store.get(IMPORT_GEN_KEY)),
+      reqToPromise(store.get(IMPORT_HONEST_KEY)),
+      reqToPromise(store.get('importSent')),
+      reqToPromise(store.get('importOvertaken')),
+      reqToPromise(store.get('inboxKeyUnreadSeq')),
+      reqToPromise(store.get(SYNC_GEN_KEY)),
+      reqToPromise(store.get('restoreBlocked')),
+      reqToPromise(store.get('importRefusedAt')),
+      reqToPromise(store.get('importMerged')),
     ]);
     // A 426 error/streak/wedge in the shared sync_meta was written by a pre-v2
     // bundle's tab (this build never counts a 426: markUpdateRequired), which
@@ -310,6 +368,12 @@ async function readMeta() {
     // push is still refused, it raises "Update required", never the reset hint
     // that would discard the queue both tabs share (bd med-wi09.12 MED-3).
     const gateWedge = writeError != null && isUpdateRequiredStatus(writeError.status);
+    const importId = importGen ?? NO_IMPORT_GEN;
+    const refusedGone = refusedAt?.importGen === importId && refusedAt.gen !== (syncGen ?? 0);
+    const refused = !refusedGone && importRefused({ importRejected, snapshotError, snapshotErrorSeq });
+    const restoreBlocked = isBlock(block, syncGen, localLastSeq);
+    // Stored by a block that is over, not by the refusals that stop syncing.
+    const blockOver = !!block && !restoreBlocked && !((writeErrorStreak ?? 0) >= WRITE_ERROR_BUDGET);
     return {
       localLastSeq: localLastSeq ?? null,
       lastSnapshotSeq: lastSnapshotSeq ?? 0,
@@ -321,10 +385,18 @@ async function readMeta() {
       clockSkewMs: clockSkewMs ?? 0,
       snapshotErrorSeq: snapshotErrorSeq ?? null,
       writeErrorStreak: gateWedge ? 0 : (writeErrorStreak ?? 0),
-      syncWedged: gateWedge ? false : (syncWedged ?? false),
+      syncWedged: restoreBlocked || (!gateWedge && !blockOver && (syncWedged ?? false)),
       lastSnapshotAt: lastSnapshotAt ?? null,
       importBumpSeq: importBumpSeq ?? null,
-      importRejected: importRejected ?? false,
+      refusedAsStored: importRefused({ importRejected, snapshotError, snapshotErrorSeq }), // importRefused is the answer
+      importRefused: refused,
+      restoreBlocked,
+      importMerged: importMerged != null && importMerged === importId,
+      importGen: importId,
+      importIsOld: (!!forceSnapshotPending || refused) && importHonest !== importId,
+      importSent: importSent ?? null,
+      importOvertaken: importOvertaken ?? false,
+      inboxKeyUnreadSeq: inboxKeyUnreadSeq ?? 0,
     };
   });
 }
@@ -501,8 +573,8 @@ async function readAllRecords() {
 // `input` is the record array, or (bd med-o7zq.38) a function of the current
 // rows returning { records, dropPendingIds? }: a merge import computes its
 // set inside the lock, so no write can land between its read and the clear.
-// dropPendingIds (rows the merge rewrote) leave the pending queue under that
-// same lock, before the overlay, so their old copies are not laid back.
+// dropPendingIds (rows the merge rewrote) are not laid over the new set and leave
+// the pending queue in the replace's own transaction.
 // Derived (floored) writes stamp clientTs 0, or 1 for the reminder delivery
 // pref's Generic default (med-5vy0). Real writes carry wall-clock ms.
 const FLOOR_MAX_CLIENT_TS = 1;
@@ -514,16 +586,32 @@ const FLOOR_MAX_CLIENT_TS = 1;
 // not only a pending one, so an older bundle's compacted snapshot cannot bury
 // a fuller row this device already pushed; a local winner is re-stamped and
 // queued as a repair. An import replace never sets it.
+// `newerWins` (bd med-m7ts, snapshot bootstrap only): an unsent edit loses to a
+// snapshot copy with a higher clientTs, as it would to that copy's op, also when
+// the snapshot carries another device's import. Without it (this device's own
+// import) it is laid over the new rows and stays queued.
 // `epoch` (bootstrap only): replace nothing and return false when syncEpoch
-// moved on since the caller captured it (bd med-7jgk).
-// `armImport` (cloud import only, bd med-yrq1): set forceSnapshotPending in the
-// replace's own tx, whatever cleared it since markForceSnapshotPending.
+// moved on since the caller captured it (bd med-7jgk), or, with importGen in it,
+// when an import replaced the store since that was read (inGen).
+// `armImport` (cloud import only): this replace IS the import. Its own tx is the
+// only place one starts (IMPORT_MARK, bd med-y5xo): a page that dies before it
+// leaves nothing to upload, one that dies after it a waiting import. It also
+// starts a new syncGen, so a pull or push in flight in any tab can't move the
+// cursor over the replaced store. Replaces nothing and returns false when the
+// cursor or the store's generation moved since the rows were read (another tab
+// pulled: its change would be cleared below a cursor that is past it), and when
+// the store is marked incomplete by another saved state than `incompleteAt`, the
+// one the caller's heal started from (getSyncStatus): what that holds is in
+// neither this store nor the import. An earlier import that was overtaken is no
+// longer worth telling after it, except with `keepNotice` (a merge).
 // `afterLoss` (local mode's loss screen only): leave the mark that this restore
 // is complete, in the replace's own tx (RESTORED_KEY, probeLocalRecords).
+// `meta` (bootstrap only, bd med-w614): sync_meta values to put in the replace's
+// own tx, so the cursor never claims a snapshot the store does not hold.
 // `newLog` (local mode only; undefined = never look): to the app's own log these
 // rows are a new store, so the generation changes in the replace's own tx:
 // whenever the store had one, and with true also when it had none.
-export async function replaceAllRecords(input, { reduceAcked = false, epoch, armImport = false, afterLoss = false, newLog } = {}) {
+export async function replaceAllRecords(input, { reduceAcked = false, newerWins = false, epoch, armImport = false, afterLoss = false, newLog, meta = {}, incompleteAt = null, keepNotice = false } = {}) {
   // Preserve optimistic copies of not-yet-flushed writes: a snapshot bootstrap
   // (or a compaction re-bootstrap from pullTail) clears the whole store, but
   // pending writes are unsynced local truth the snapshot doesn't contain yet —
@@ -536,24 +624,35 @@ export async function replaceAllRecords(input, { reduceAcked = false, epoch, arm
   // floor above 0, the reminder delivery pref's Generic default at clientTs 1
   // (med-5vy0, web/domain/reminders.js FLOOR_BODIES): it loses to any newer
   // snapshot row (an explicit pref), and still beats the Detailed floor at 0.
-  // ONLY floors are discardable: a real pending edit (a wall-clock clientTs,
-  // never <= FLOOR_MAX_CLIENT_TS) keeps today's behaviour
-  // exactly (overlay wins locally, stays queued) whatever the snapshot
-  // timestamp says, because clock skew / blind concurrent writes leave real
-  // timestamps unordered and a comparison alone can't prove an unsent user
-  // edit stale.
+  // A real pending edit (a wall-clock clientTs, never <= FLOOR_MAX_CLIENT_TS)
+  // meets another device's snapshot (`newerWins`, bd med-m7ts): the higher
+  // clientTs wins, as in applyIncoming. Laid over a newer copy it stayed on this
+  // device alone, because its op, sent later, loses everywhere else. The same
+  // under another device's import: its rows are stamped with the moment it
+  // began, so an edit below them was typed before it and would have been
+  // replaced with the rest, had it been sent in time.
   const replaced = await withRecordsLock(async () => {
     let records = input;
+    let drop = new Set(); // leaves the queue in the replace's own tx, or not at all
+    // Read together: another tab's write is in both, or in neither and settled below.
+    const { rows, queued, readAt } = await withDb((db) => new Promise((resolve, reject) => {
+      const tx = db.transaction(['records', 'pending', 'sync_meta'], 'readonly');
+      const all = typeof input === 'function' ? tx.objectStore('records').getAll() : null;
+      const queue = tx.objectStore('pending').getAll();
+      const cursor = tx.objectStore('sync_meta').get('localLastSeq');
+      const gen = tx.objectStore('sync_meta').get(SYNC_GEN_KEY);
+      tx.oncomplete = () => resolve({ rows: all?.result, queued: queue.result, readAt: { cursor: cursor.result, gen: gen.result } });
+      tx.onerror = tx.onabort = (e) => reject(txFailed(tx, e));
+    }));
     if (typeof input === 'function') {
-      const computed = await input(await readAllRecords());
+      const computed = await input(rows);
       records = computed.records;
-      const drop = computed.dropPendingIds;
-      if (drop && drop.size > 0) await clearPending([...drop]);
+      drop = computed.dropPendingIds ?? drop;
     }
-    const pending = await readPending();
+    const pending = queued.filter((p) => !drop.has(p.recordId));
     const snapshotById = new Map(records.map((r) => [r.recordId, r]));
     const overlay = [];
-    const losingPending = [];
+    const losingPending = queued.filter((p) => drop.has(p.recordId)).map((p) => p.recordId);
     const repairs = [];
     const pendingIds = new Set(pending.map((p) => p.recordId));
     const here = reduceAcked ? await readAllRecords() : [];
@@ -561,7 +660,10 @@ export async function replaceAllRecords(input, { reduceAcked = false, epoch, arm
     // full-vault import it never saw (its bump op is compacted away): replace.
     const bumpOf = (rows) => rows.find((r) => r.recordId === IMPORT_BUMP_RECORD_ID);
     const snapBump = bumpOf(records);
-    const unseenImport = !!snapBump && (bumpOf(here) || {}).clientTs !== snapBump.clientTs;
+    // A store that pulled the bump op alone lacks the `id` the import's own
+    // snapshot gives it (tryForceSnapshot): those rows were not loaded either.
+    const bump = bumpOf(here) || {};
+    const unseenImport = !!snapBump && (bump.clientTs !== snapBump.clientTs || (!!snapBump.id && bump.id !== snapBump.id));
     if (reduceAcked && !unseenImport) {
       for (const r of here) {
         const snap = snapshotById.get(r.recordId);
@@ -571,13 +673,20 @@ export async function replaceAllRecords(input, { reduceAcked = false, epoch, arm
         // reducer winner that differs from it in body is overlaid and repaired.
         // mergeIntake may return a merge of both rows (a snooze riding along).
         const won = MERGE_POLICY[r.recordType](snap, r);
-        if (won !== snap && !sameBody(snap, won)) {
-          overlay.push({ ...won, clientTs: repairStamp(snap, r) });
+        // A workout's snapshot row that wins without the later stamp is lifted
+        // too: an old page keeps the other one (bd med-ds3k).
+        // One that is above the snapshot already keeps its stamp, or every load
+        // of the same snapshot would lift it again. A delete stays plain LWW, and
+        // so do two untouched days at 0 (tiedSessions).
+        const workout = r.recordType === 'workoutsession';
+        const lift = workout && won === snap && !snap.deleted && r.clientTs > 0 && r.clientTs >= snap.clientTs && !sameBody(snap, r);
+        if (lift || (won !== snap && !sameBody(snap, won))) {
+          overlay.push({ ...won, clientTs: workout && won.clientTs > snap.clientTs ? won.clientTs : repairStamp(snap, r, r.recordType) });
           repairs.push(r);
         }
       }
     }
-    const tokens = new Map(pending.map((p) => [p.recordId, p.token]));
+    const tokens = new Map(queued.map((p) => [p.recordId, p.token]));
     // A pending local row `r` against the snapshot: `row` is what to lay over
     // the snapshot (null: the snapshot copy stands), `lose` whether its pending
     // entry leaves the queue. Synchronous: it also runs inside the clearing tx.
@@ -585,12 +694,16 @@ export async function replaceAllRecords(input, { reduceAcked = false, epoch, arm
       const snap = snapshotById.get(r.recordId);
       // A semantic-merge type (intake, med-wi09.11) is reduced, not overlaid: a
       // pending row the reducer rules stale leaves the queue like a floored one.
-      const policy = snap ? MERGE_POLICY[r.recordType] : null;
+      // A workout only where a finish decides (bd med-ds3k) or a delete at the
+      // same stamp (bd med-m7ts, never re-stamped); any other pair is as below.
+      const tie = snap && r.recordType === 'workoutsession' && deleteTie(snap, r);
+      const policy = snap && (r.recordType !== 'workoutsession' || tie || finishStands(snap, r) || finishStands(r, snap))
+        ? MERGE_POLICY[r.recordType] : null;
       if (policy) {
         const won = policy(snap, r);
         if (won === snap) return { lose: true, row: null };
         // A repair type's pending winner must also out-stamp the snapshot.
-        if (REPAIR_TYPES[r.recordType] && won.clientTs <= snap.clientTs) return { lose: false, row: { ...won, clientTs: repairStamp(snap, won) } };
+        if (!tie && REPAIR_TYPES[r.recordType] && won.clientTs <= snap.clientTs) return { lose: false, row: { ...won, clientTs: repairStamp(snap, won, r.recordType) } };
         return { lose: false, row: won };
       }
       // Same grow-only fold as applyIncoming (med-ooeh): the op that carried a
@@ -608,6 +721,11 @@ export async function replaceAllRecords(input, { reduceAcked = false, epoch, arm
       // a real edit, so it keeps that behavior until it flushes.
       if (snap && (r.clientTs <= FLOOR_MAX_CLIENT_TS || derived) && snap.clientTs > r.clientTs) {
         return { lose: true, row: merge ? merge(snap, r) : null };
+      }
+      // A user's edit below the snapshot copy (`newerWins`, bd med-m7ts). A
+      // journal stays queued: its op carries the fields it added to the others.
+      if (snap && newerWins && snap.clientTs > r.clientTs) {
+        return merge ? { lose: false, row: merge(snap, r) } : { lose: true, row: null };
       }
       return { lose: false, row: merge ? merge(r, snap) : r };
     };
@@ -629,12 +747,13 @@ export async function replaceAllRecords(input, { reduceAcked = false, epoch, arm
     // A request (the clear on a full disk, say) throwing in those callbacks
     // aborts the tx; `thrown` keeps its error for the caller.
     let thrown;
+    let refused = false;
     const guard = (tx, fn) => () => {
       try {
         fn();
       } catch (err) {
         thrown = err;
-        tx.abort();
+        abortFor(tx, err);
       }
     };
     const stores = ['records', 'pending', 'sync_meta'];
@@ -646,8 +765,18 @@ export async function replaceAllRecords(input, { reduceAcked = false, epoch, arm
         const row = queue.get(id);
         row.onsuccess = guard(tx, () => { if ((row.result || {}).token === token) queue.delete(id); });
       };
+      const sm = tx.objectStore('sync_meta');
+      const was = {};
+      if (armImport) for (const key of ['integrityErrors', 'forceSnapshotPending', IMPORT_GEN_KEY, IMPORT_HONEST_KEY, 'localLastSeq', 'lastSnapshotSeq', SYNC_GEN_KEY, 'importRejected', 'snapshotError', 'snapshotErrorSeq']) {
+        const req = sm.get(key);
+        req.onsuccess = () => { was[key] = req.result; };
+      }
+      const oldBump = store.get(IMPORT_BUMP_RECORD_ID);
       const now = queue.getAll();
       now.onsuccess = guard(tx, () => {
+        refused = armImport && (was.localLastSeq !== readAt.cursor || was[SYNC_GEN_KEY] !== readAt.gen
+          || (was.integrityErrors > 0 && (was.lastSnapshotSeq ?? 0) !== incompleteAt));
+        if (refused) return;
         for (const { recordId, token, derived } of now.result) {
           // has(): an older bundle's row carries no token, so get() alone
           // would read a brand-new tokenless row as "already read".
@@ -665,9 +794,19 @@ export async function replaceAllRecords(input, { reduceAcked = false, epoch, arm
         for (const record of overlay) store.put(record);
         for (const id of losingPending) dropIfStill(id, tokens.get(id));
         for (const r of repairs) queue.put(pendingRow(r.recordId, r.recordType));
-        if (epoch === undefined) tx.objectStore('sync_meta').put(crypto.randomUUID(), IMPORT_GEN_KEY);
-        if (armImport) for (const [key, value] of Object.entries(IMPORT_MARK)) tx.objectStore('sync_meta').put(value, key);
-        if (afterLoss) tx.objectStore('sync_meta').put(true, RESTORED_KEY);
+        const newGen = crypto.randomUUID();
+        if (epoch === undefined) sm.put(newGen, IMPORT_GEN_KEY);
+        for (const [key, value] of Object.entries(meta)) sm.put(value, key);
+        if (armImport) {
+          for (const [key, value] of Object.entries({ ...IMPORT_MARK, [IMPORT_HONEST_KEY]: newGen, [SYNC_GEN_KEY]: crypto.randomUUID() })) sm.put(value, key);
+          sm.put(keepNotice ? newGen : null, 'importMerged');
+          if (!keepNotice) sm.put(false, 'importOvertaken');
+          // Over an older build's marker or refusal still in place (rewindOldImport): only
+          // the changes above the snapshot are pulled again, on top of this import.
+          if ((was.forceSnapshotPending || importRefused(was)) && was[IMPORT_HONEST_KEY] !== (was[IMPORT_GEN_KEY] ?? NO_IMPORT_GEN) && typeof was.localLastSeq === 'number'
+            && (oldBump.result || was.integrityErrors > 0)) sm.put(Math.min(was.localLastSeq, was.lastSnapshotSeq ?? 0), 'localLastSeq');
+        }
+        if (afterLoss) sm.put(true, RESTORED_KEY);
         if (newLog === undefined) return;
         const device = tx.objectStore('device');
         const had = device.get(LOG_GEN_KEY);
@@ -683,28 +822,12 @@ export async function replaceAllRecords(input, { reduceAcked = false, epoch, arm
         });
       });
     })).catch((err) => { throw thrown || err; });
-    return held.ok;
+    return held.ok && !refused;
   });
   if (!replaced) return false;
   invalidateRecords();
   announce({ reset: true });
   return true;
-}
-
-// Drop not-yet-flushed writes for the given record types. A destructive
-// full-vault import is replace-only: it supersedes every managed record, so a
-// pending managed write (create/update/delete) must NOT survive the replace —
-// replaceAllRecords re-overlays all pending after its clear (correct for a
-// bootstrap, wrong here: it would resurrect a pending create, override a backup
-// value with a pending update, or re-tombstone a record the backup restored),
-// and the row would later flush over the imported backup. importAll calls this
-// before replaceAllRecords so only non-managed pending (nk, reminder prefs)
-// stays queued. Held under withRecordsLock so it's atomic w.r.t. writeRecord.
-export async function dropPendingForTypes(types) {
-  await withRecordsLock(async () => {
-    const stale = (await readPending()).filter((p) => types.has(p.recordType));
-    await clearPending(stale.map((p) => p.recordId));
-  });
 }
 
 // Rebuild this device from the server's compacted snapshot (med-0ol.7 recovery).
@@ -737,6 +860,7 @@ export async function resetLocalSync(ctx) {
   bootstrapped = false;
   // A flight that read the pre-wipe meta must not stand in for the re-bootstrap.
   bootstrapInFlight = null;
+  storeFailed = null;
   resetBootstrapBackoff();
   offline = false;
   authExpired = false;
@@ -785,15 +909,22 @@ async function readPending() {
 // bootstrap. The horizon is fenced only when pending is 0: then every local
 // write has a server seq at or below the cursor. skewMs is how far this device's
 // clock is ahead of the server's, 0 when never measured (noteServerDate).
+// caughtUp, for the widget list (bd med-3p2h.1): false = the bulk of the account
+// may be missing here. Unlike hasCaughtUp() also after a first load whose saved
+// state could not be read (integrityErrors, see bootstrap). A store that was
+// whole once stays caught up when a later saved state cannot be read: it lacks
+// some changes at most, and the mark may never go.
 async function readHorizonBasis() {
   return withDb((db) => new Promise((resolve, reject) => {
     const tx = db.transaction(['sync_meta', 'pending'], 'readonly');
     const seqReq = tx.objectStore('sync_meta').get('localLastSeq');
     const skewReq = tx.objectStore('sync_meta').get('clockSkewMs');
+    const tailReq = tx.objectStore('sync_meta').get('tailCaughtUpAt');
+    const wholeReq = tx.objectStore('sync_meta').get('wasWhole');
+    const markReq = tx.objectStore('sync_meta').get('integrityErrors');
     const countReq = tx.objectStore('pending').count();
-    tx.oncomplete = () => resolve({ seq: seqReq.result ?? null, pending: countReq.result, skewMs: skewReq.result ?? 0 });
-    tx.onerror = () => reject(tx.error);
-    tx.onabort = () => reject(tx.error);
+    tx.oncomplete = () => resolve({ seq: seqReq.result ?? null, pending: countReq.result, skewMs: skewReq.result ?? 0, caughtUp: tailReq.result != null && (!markReq.result || wholeReq.result === true) });
+    tx.onerror = tx.onabort = (e) => reject(txFailed(tx, e));
   }));
 }
 
@@ -817,17 +948,26 @@ async function deleteDeviceValue(key) {
   await withStore('device', 'readwrite', (store) => store.delete(key));
 }
 
-// flushPending's ack: clear the pushed pending rows and advance the cursor in
-// one transaction, unless syncEpoch moved since `epoch` (bd med-w4nq; the check
-// sits inside the tx for the same reason as writeMetaIfEpoch). `sent` maps
+// The ack of a push made at cursor `from`: clear the pushed pending rows and
+// advance the cursor in one transaction, unless syncEpoch moved since `epoch`
+// (bd med-w4nq; the check sits inside the tx for the same reason as
+// writeMetaIfEpoch). `sent` maps
 // recordId → { clientTs, token } pushed; a row edited during the POST (clientTs
 // is strictly monotone per record, nextClientTs; a re-marked pending row has a
 // new token, bd med-0vdh) keeps its pending entry so the newer version is pushed
 // next, not dropped.
-function ackPushIfEpoch(epoch, sent, localLastSeq) {
+//
+// bd med-y5xo — this is the ONLY place a push moves the cursor. The cursor says
+// "this device holds every change up to here", so a push may move it only over
+// its own ops: the server assigned them right after `from`, and the cursor is
+// still there (a re-bootstrap in another flight may have lowered it meanwhile).
+// Anything else must pull. Every caller must check first that
+// assigned[0] === from + 1; `patch` is meta written with the cursor.
+function ackPushIfEpoch(epoch, from, assigned, { sent = new Map(), patch = {} } = {}) {
+  if (assigned[0] !== from + 1) throw new Error('sync: ack of a push that is not next to the cursor');
   return withTx(['records', 'pending', 'sync_meta'], (tx) => {
     const meta = tx.objectStore('sync_meta');
-    return inGen(meta, epoch, () => {
+    const held = inGen(meta, epoch, () => {
       const records = tx.objectStore('records');
       const pending = tx.objectStore('pending');
       for (const [id, { clientTs, token }] of sent) {
@@ -837,14 +977,14 @@ function ackPushIfEpoch(epoch, sent, localLastSeq) {
           if ((row.result || {}).token === token && (!rec.result || rec.result.clientTs === clientTs)) pending.delete(id);
         };
       }
-      meta.put(localLastSeq, 'localLastSeq');
+      const cursor = meta.get('localLastSeq');
+      cursor.onsuccess = () => {
+        if (cursor.result !== from) return;
+        meta.put(assigned[assigned.length - 1], 'localLastSeq');
+        for (const [key, value] of Object.entries(patch)) meta.put(value, key);
+      };
     });
-  }).then((held) => held.ok);
-}
-
-async function clearPending(recordIds) {
-  await withStore('pending', 'readwrite', (store) => {
-    for (const id of recordIds) store.delete(id);
+    return held;
   });
 }
 
@@ -1119,7 +1259,7 @@ const APPLY_MERGE = { gamificationjournal: mergeGamificationJournal };
 // an older client keeps merging these rows by LWW.
 // tzfloor (bd med-wi09.19): two devices' floored zones meet at the same
 // clientTs 0, so the reducer (earliest `at`) picks one deterministically.
-const MERGE_POLICY = { intake: mergeIntake, sleep: mergeSleep, tzfloor: mergeTzFloor };
+const MERGE_POLICY = { intake: mergeIntake, sleep: mergeSleep, tzfloor: mergeTzFloor, workoutsession: mergeWorkoutSession };
 
 // Repair types (bd med-0xad.9 G): a MERGE_POLICY type whose reducer winner
 // must also become the clientTs winner. Older bundles and the compaction
@@ -1133,20 +1273,23 @@ const MERGE_POLICY = { intake: mergeIntake, sleep: mergeSleep, tzfloor: mergeTzF
 // an old tab's restore looks like one, so the snapshot stands there.
 // tzfloor: an older bundle merges it by clientTs (a tie keeps whichever copy
 // landed first), so the reducer's winner is re-stamped above it.
-const REPAIR_TYPES = { sleep: isLiveSleepDayRow, intake: (r) => !r.deleted, tzfloor: (r) => !r.deleted };
+// workoutsession (bd med-ds3k): live rows only; a delete is plain LWW.
+const REPAIR_TYPES = { sleep: isLiveSleepDayRow, intake: (r) => !r.deleted, tzfloor: (r) => !r.deleted, workoutsession: (r) => !r.deleted };
 
 function lwwWinner(existing, record) {
   return !existing || record.clientTs > existing.clientTs ? record : existing;
 }
 
-function repairStamp(a, b) {
-  return Math.max((a.clientTs || 0) + 1, (b.clientTs || 0) + 1, Date.now());
+// A workout's repair takes no clock (bd med-ds3k): it would beat a delete or a
+// reopen made on a device that knew, before this one synced.
+function repairStamp(a, b, recordType) {
+  return Math.max((a.clientTs || 0) + 1, (b.clientTs || 0) + 1, recordType === 'workoutsession' ? 0 : Date.now());
 }
 
 // Lays `winner` re-stamped above `a` and `b` and queues it, inside the
 // records lock (the caller holds it), without going through writeRecord.
 async function putRepair(recordType, winner, a, b, epoch) {
-  return putRecordIfEpoch({ ...winner, clientTs: repairStamp(a, b), recordType }, epoch, true);
+  return putRecordIfEpoch({ ...winner, clientTs: repairStamp(a, b, recordType), recordType }, epoch, true);
 }
 
 // Returns EPOCH_MOVED, applying nothing, once `epoch` moved (bd med-7jgk).
@@ -1159,7 +1302,13 @@ async function applyIncoming(recordType, record, epoch) {
     if (policy) {
       const merged = policy(existing, record);
       const lww = lwwWinner(existing, record);
-      if (REPAIR_TYPES[recordType] && merged !== lww && !sameBody(merged, lww)) {
+      // At one stamp an old page keeps the row it has, so the winner is lifted
+      // above it here too, not only where it arrives (bd med-ds3k).
+      // A delete that wins at one stamp is not (bd med-m7ts).
+      const tied = recordType === 'workoutsession' && existing;
+      const loser = tied && deleteTie(existing, record) ? merged
+        : tied && tiedSessions(existing, record) ? (merged === existing ? record : existing) : lww;
+      if (REPAIR_TYPES[recordType] && merged !== loser && !sameBody(merged, loser)) {
         return (await putRepair(recordType, merged, existing, record, epoch)) ? recordType : EPOCH_MOVED;
       }
       if (merged === existing) return null;
@@ -1180,6 +1329,40 @@ async function applyIncoming(recordType, record, epoch) {
   });
 }
 
+// Throws unless `record` has an id IndexedDB can store it under. Without one it
+// can never be stored, on any device: it counts as unreadable (bd med-w614).
+function requireStorableId(record) {
+  indexedDB.cmp(record.recordId, record.recordId);
+}
+
+// The rows of a GET /api/sync/snapshot body; throws if it cannot be read.
+async function readSnapshot(ctx, body) {
+  const plaintext = await decryptSnapshot({
+    kData: await getKData(ctx),
+    accountId: ctx.accountId,
+    snapshotSeq: body.snapshot_seq,
+    nonce: fromBase64(body.nonce),
+    ct: fromBase64(body.ct),
+  });
+  // Snapshots are gzip-then-encrypt (magic 0x1f 0x8b); legacy uncompressed
+  // ones start with raw JSON, so sniff and gunzip only when compressed.
+  const json = isGzip(plaintext) ? await gunzip(plaintext) : plaintext;
+  const rows = JSON.parse(new TextDecoder().decode(json));
+  rows.forEach(requireStorableId);
+  return rows;
+}
+
+// The rule for every write of localLastSeq (bd med-w614): this store holds
+// every op up to it. A snapshot is uploaded at the cursor and the server deletes
+// every op below it, so a cursor past something this device does not hold
+// deletes that for everybody. What fails to DECODE is junk or beyond reading;
+// what fails to STORE must be pulled again, so there the cursor stays.
+//
+// The one exception is a snapshot that does not decode: the cursor passes it (a
+// fetch loop otherwise), and integrityErrors > 0 marks the store as incomplete.
+// A marked store uploads no snapshot (maybeSnapshot) and takes no Keep-both
+// import (cloud-boot importAll). A stored snapshot or resetLocalSync clears it.
+//
 // Returns true once the local mirror is at a known cursor. False means "did not
 // bootstrap" — callers that would otherwise proceed on a stale cursor must bail.
 // null is a falsy "did not bootstrap" too, but without a fetch (stranded import):
@@ -1188,16 +1371,39 @@ async function applyIncoming(recordType, record, epoch) {
 // which replaces by intent.
 // `epoch`: the syncEpoch the caller started under (bd med-7jgk); a moved epoch
 // lands nothing and returns null.
-async function bootstrap(ctx, { reduceAcked = true, epoch } = {}) {
+// `seen`: the readMeta the caller decided on. An import that landed since then,
+// up to the replace below, wins the same way (bd med-w614).
+// `overtaken` (pullTail only, bd med-y5xo): the server's floor passed this
+// device's cursor. An import of its own that still waits can then no longer
+// be uploaded without dropping changes this device never saw. The account is
+// loaded over it; marker, notice and store change in one transaction, so a
+// failed load keeps the import and tries again. One the server REFUSED is never
+// loaded over (bd med-pzc6): unless the saved state turns out to hold it,
+// syncing pauses here (restoreBlocked).
+// `giveUp` (healMarkedStore only): load the account over an import all the same;
+// the person is replacing everything with a backup.
+async function bootstrap(ctx, { reduceAcked = true, epoch, seen, overtaken = false, giveUp = false } = {}) {
   epoch ??= await captureEpoch();
   // A stranded full-vault import (forceSnapshotPending) means the LOCAL store is
   // authoritative and has not been pushed yet. Replacing it with the server's
   // stale snapshot would destroy the import. pullOnOpen also guards this, but
   // bootstrap is reachable from pullTail's compaction branch — which flushPending
   // reaches on any write — so the guard has to live here, at the one place that
-  // calls replaceAllRecords.
-  if ((await readMeta()).forceSnapshotPending) return null;
-  const kData = await getKData(ctx);
+  // calls replaceAllRecords. An import that starts after this check moves
+  // importGen, which the replace below compares.
+  const pulled = await hasCaughtUp(); // before meta: another tab may mark the store, then pull
+  const meta = await readMeta();
+  const refused = meta.importRefused;
+  const own = meta.forceSnapshotPending || refused;
+  if (own && !giveUp && (!overtaken || meta.restoreBlocked)) return null;
+  // refusedAsStored: another tab's upload of this import can be refused, or land,
+  // during the fetch. Then neither the replace nor the block below may go on.
+  epoch = { ...epoch, importGen: (seen ?? meta).importGen, refusedAsStored: meta.refusedAsStored };
+  const block = async () => {
+    if (await writeMetaIfEpoch(epoch, { restoreBlocked: { gen: epoch.gen, cursor: meta.localLastSeq }, syncWedged: true }) && onSyncStopped) onSyncStopped();
+    return null;
+  };
+  await getKData(ctx); // no keys: fail before the fetch
   let snapRes;
   try {
     snapRes = await timedFetch('/api/sync/snapshot');
@@ -1220,35 +1426,56 @@ async function bootstrap(ctx, { reduceAcked = true, epoch } = {}) {
   }
   offline = false;
   authExpired = false;
-  let lastSnapshotSeq = 0;
+  // The pull was just told of a saved state and now there is none: nothing to
+  // load over the import. Cursor 0 would send that pull round in a loop.
+  if (own && snapRes.status === 204) return refused && !giveUp ? block() : null;
+  // The cursor can move back (a heal, or another tab got further meanwhile), so
+  // it starts a new generation: a pull or push still in flight, in any tab, must
+  // not put its own cursor back over the replaced store.
+  const cursorAt = (seq) => ({
+    localLastSeq: seq, lastSnapshotSeq: seq, importBumpSeq: null, integrityErrors: 0, [SYNC_GEN_KEY]: crypto.randomUUID(),
+  });
+  let records = null;
+  let cursor = cursorAt(0); // 204
   if (snapRes.status === 200) {
     const body = await snapRes.json();
-    try {
-      const plaintext = await decryptSnapshot({
-        kData,
-        accountId: ctx.accountId,
-        snapshotSeq: body.snapshot_seq,
-        nonce: fromBase64(body.nonce),
-        ct: fromBase64(body.ct),
-      });
-      // Snapshots are gzip-then-encrypt (magic 0x1f 0x8b); legacy uncompressed
-      // ones start with raw JSON, so sniff and gunzip only when compressed.
-      const json = isGzip(plaintext) ? await gunzip(plaintext) : plaintext;
-      const records = JSON.parse(new TextDecoder().decode(json));
-      if (!(await replaceAllRecords(records, { reduceAcked, epoch }))) return null;
-      lastSnapshotSeq = body.snapshot_seq;
-    } catch {
-      // Undecryptable snapshot (tampered ct or key mismatch): surface it and
+    cursor = cursorAt(body.snapshot_seq);
+    records = await readSnapshot(ctx, body).catch(() => null);
+    if (records) {
+      if (own) {
+        // This import is in it: it did land and only the answer was lost, so
+        // there is nothing to tell. In doubt, tell.
+        const landed = meta.importGen !== NO_IMPORT_GEN && importIdOf(records) === meta.importGen;
+        if (refused && !landed && !giveUp) return block();
+        Object.assign(cursor, IMPORT_ENDED, giveUp ? WRITES_OK : landed ? {} : { importOvertaken: meta.importGen });
+      }
+    } else {
+      // Under an import nothing moves: with the cursor at the floor, the
+      // next upload would publish a store that lacks what this snapshot holds.
+      // Nor does a refused one pause: it may be this very import.
+      if (own && !giveUp) return null;
+      // Unreadable snapshot (tampered ct or key mismatch): mark the store and
       // still advance the cursor past the compaction floor. Otherwise pullTail
       // sees snapshot_seq > localLastSeq(0), re-bootstraps, fails again, and
-      // spins in a tight fetch loop that never resolves. Mirrors the per-op
-      // decrypt-failure handling below (advance past the bad seq).
-      const { integrityErrors } = await readMeta();
-      if (!(await writeMetaIfEpoch(epoch, { integrityErrors: integrityErrors + 1 }))) return null;
-      lastSnapshotSeq = body.snapshot_seq;
+      // spins in a tight fetch loop that never resolves.
+      cursor = {
+        localLastSeq: Math.max(meta.localLastSeq ?? 0, body.snapshot_seq), lastSnapshotSeq: body.snapshot_seq,
+        importBumpSeq: null, integrityErrors: meta.integrityErrors || 1,
+      };
+      // What the mark does not say: the bulk is here, from before (readHorizonBasis).
+      if (pulled && !meta.integrityErrors) cursor.wasWhole = true;
+      if (own) Object.assign(cursor, { forceSnapshotPending: false, importSent: null }); // giveUp: the backup goes over it
     }
   }
-  if (!(await writeMetaIfEpoch(epoch, { localLastSeq: lastSnapshotSeq, lastSnapshotSeq, importBumpSeq: null }))) return null;
+  try {
+    const landed = records ? await replaceAllRecords(records, { reduceAcked: reduceAcked && !own, newerWins: true, epoch, meta: cursor }) : await writeMetaIfEpoch(epoch, cursor);
+    if (!landed) return null;
+    if (refused && records && cursor.importOvertaken === undefined && !giveUp) importProofs += 1;
+  } catch (err) {
+    storeFailed = err?.name || 'Error';
+    return false; // nothing moved: retried on the bootstrap backoff
+  }
+  storeFailed = null;
   return true;
 }
 
@@ -1264,8 +1491,14 @@ let bootstrapInFlight = null;
 let bootstrapBackoffMs = 0;
 let bootstrapRetryAt = 0;
 function resetBootstrapBackoff() {
+  if (storeFailed) return; // a full disk closes the store too: no reason to retry sooner
   bootstrapBackoffMs = 0;
   bootstrapRetryAt = 0;
+}
+// Shared with a pull that could not store a change (storeFailed, bd med-w614).
+function backOffBootstrap() {
+  bootstrapBackoffMs = Math.min(bootstrapBackoffMs * 2 || BOOTSTRAP_BACKOFF_MIN_MS, BOOTSTRAP_BACKOFF_MAX_MS);
+  bootstrapRetryAt = Date.now() + bootstrapBackoffMs;
 }
 
 export async function bootstrapIfNeeded(ctx, { force = false } = {}) {
@@ -1287,35 +1520,82 @@ export async function bootstrapIfNeeded(ctx, { force = false } = {}) {
     const ok = await bootstrap(ctx);
     if (ok) { bootstrapped = true; resetBootstrapBackoff(); return; }
     // Back off only this attempt's failed fetch: a forceSnapshotPending refusal (null) never left the device.
-    if (ok === false) {
-      bootstrapBackoffMs = Math.min(bootstrapBackoffMs * 2 || BOOTSTRAP_BACKOFF_MIN_MS, BOOTSTRAP_BACKOFF_MAX_MS);
-      bootstrapRetryAt = Date.now() + bootstrapBackoffMs;
-    }
+    if (ok === false) backOffBootstrap();
   })().finally(() => { if (bootstrapInFlight === flight) bootstrapInFlight = null; });
   flight.forced = force;
   bootstrapInFlight = flight;
   return flight;
 }
 
+// bd med-y5xo — a pending import marked by an older build: that build moved the
+// cursor onto its bump without looking at what lay in between, so another
+// device's changes may be missing here. Once per marker, before the first pull:
+// back to the last snapshot this device loaded or landed, and pull from there.
+// Changes a Replace had taken away and that are newer than that snapshot come
+// back with it. No bump row in the store = the old build never got past its
+// bump, so its cursor is right. A bump row proves nothing the other way: a merge
+// keeps the one of an earlier import. So nothing here says that this import
+// landed: a floor above that last snapshot counts as overtaken (with the notice),
+// and otherwise it is uploaded.
+// A new import in its place does the same in its own replace (armImport).
+// Also once for one that build's upload was refused for (bd med-dnw6), whether
+// it still waits or not. A floor above the rewound cursor then pauses syncing
+// (restoreBlocked).
+async function rewindOldImport() {
+  await withTx(['records', 'sync_meta'], (tx) => {
+    const meta = tx.objectStore('sync_meta');
+    const pending = meta.get('forceSnapshotPending');
+    const gen = meta.get(IMPORT_GEN_KEY);
+    const honest = meta.get(IMPORT_HONEST_KEY);
+    const cursor = meta.get('localLastSeq');
+    const floor = meta.get('lastSnapshotSeq');
+    const marked = meta.get('integrityErrors');
+    const refused = ['importRejected', 'snapshotError', 'snapshotErrorSeq'].map((key) => [key, meta.get(key)]);
+    const bump = tx.objectStore('records').get(IMPORT_BUMP_RECORD_ID);
+    bump.onsuccess = () => {
+      const importGen = gen.result ?? NO_IMPORT_GEN;
+      const waits = pending.result || importRefused(Object.fromEntries(refused.map(([key, req]) => [key, req.result])));
+      if (!waits || honest.result === importGen) return;
+      meta.put(importGen, IMPORT_HONEST_KEY);
+      if (typeof cursor.result !== 'number' || (!bump.result && !(marked.result > 0))) return;
+      // That build also uploaded a "Keep both" from a store marked incomplete
+      // (see bootstrap): cursor 0 is below the saved state it could not read, so
+      // the pull loads that state in place of the import.
+      meta.put(marked.result > 0 ? 0 : Math.min(cursor.result, floor.result ?? 0), 'localLastSeq');
+      meta.put(crypto.randomUUID(), SYNC_GEN_KEY); // as in bootstrap: nothing in flight puts the old cursor back
+    };
+  });
+}
+
+// The number of the last pull request, and of the last that brought the end of
+// the tail (requestFreshDrain).
+let asked = 0;
+let reachedTail = 0;
+
+// Resolves true when the pull reached the end of the server's tail, false when
+// anything stopped it earlier.
 async function pullTail(ctx) {
-  const epoch = await captureEpoch();
+  if ((await readMeta()).importIsOld) await rewindOldImport(); // before the epoch: it starts a new one
+  let epoch = await captureEpoch();
   const kData = await getKData(ctx);
   for (;;) {
     const meta = await readMeta();
     // Not bootstrapped (bootstrap failed transiently, cursor still null): a
     // ?since=null request is a guaranteed 400, and pulling before we know our
     // floor is meaningless. Bail; the next open retries bootstrap first.
-    if (meta.localLastSeq === null) return;
+    if (meta.localLastSeq === null) return false;
     let res;
+    const request = ++asked;
     const startedAt = Date.now();
     try {
       res = await timedFetch(`/api/sync/ops?since=${meta.localLastSeq}&limit=${OPS_PAGE_LIMIT}`);
     } catch {
       offline = true;
-      return;
+      return false;
     }
     // Cheapest possible clock reference: the response's own `Date` header.
-    await noteServerDate(res, startedAt);
+    // Never worth failing a pull for: a disk this full fails below, where it counts.
+    await noteServerDate(res, startedAt).catch(() => {});
     if (!res.ok) {
       if (isAuthExpiredStatus(res.status)) {
         authExpired = true;
@@ -1323,10 +1603,11 @@ async function pullTail(ctx) {
       } else {
         offline = true;
       }
-      return;
+      return false;
     }
     offline = false;
     authExpired = false;
+    if (meta.restoreBlocked) return false; // asked for the connection and the sign-in only
     const body = await res.json();
     // The server compacted past our cursor (another device snapshotted while we
     // were away): ops between our cursor and body.snapshot_seq no longer exist,
@@ -1340,10 +1621,18 @@ async function pullTail(ctx) {
     // snapshot at/above it that we haven't loaded is the import — re-bootstrap.
     const importLanded = meta.importBumpSeq !== null && typeof body.snapshot_seq === 'number'
       && body.snapshot_seq >= meta.importBumpSeq && body.snapshot_seq > meta.lastSnapshotSeq;
-    if (typeof body.snapshot_seq === 'number' && (body.snapshot_seq > meta.localLastSeq || importLanded)) {
-      // Transient failure, or a stranded import that must be pushed first: either
-      // way the cursor didn't move, so looping would spin. Retry next open.
-      if (!(await bootstrap(ctx, { reduceAcked: !importLanded, epoch }))) return;
+    // bd med-y5xo — with this device's own import still waiting, the same three
+    // signs end the wait: the floor passed the cursor, another device's import
+    // landed, or there is a snapshot at or above our own bump, maybe ours.
+    const ownLanded = meta.forceSnapshotPending && meta.importSent !== null && body.snapshot_seq >= meta.importSent;
+    if (typeof body.snapshot_seq === 'number' && (body.snapshot_seq > meta.localLastSeq || importLanded || ownLanded)) {
+      // Transient failure: the cursor didn't move, so looping would spin. Retry
+      // next open.
+      if (!(await bootstrap(ctx, { reduceAcked: !importLanded, epoch, overtaken: true }))) {
+        if (storeFailed) backOffBootstrap();
+        return false;
+      }
+      epoch = await captureEpoch(); // it started a new generation
       // The whole mirror was replaced (e.g. a peer's full-vault import), and
       // the tail above the snapshot is usually empty — so nothing below would
       // repaint. Every type may have changed.
@@ -1351,44 +1640,66 @@ async function pullTail(ctx) {
       continue;
     }
     const applied = new Set();
-    if (epochMoved(epoch)) return; // pre-wipe page (bd med-7jgk)
-    if (await adoptLedgerCut(body.ledger_cut_at, epoch)) applied.add(LEDGERCUT_RECORD_TYPE);
-    for (const op of body.ops || []) {
-      const { recordType, recordId } = parseTag(op.record_type_tag);
-      try {
-        const plaintext = await decryptRecord({
-          kData,
-          accountId: ctx.accountId,
-          recordType,
-          recordId,
-          seq: op.seq,
-          nonce: fromBase64(op.nonce),
-          ct: fromBase64(op.ct),
-        });
-        const won = await applyIncoming(recordType, JSON.parse(new TextDecoder().decode(plaintext)), epoch);
-        if (won === EPOCH_MOVED) return;
+    const caughtUp = !body.next && !meta.forceSnapshotPending;
+    if (epochMoved(epoch)) return false; // pre-wipe page (bd med-7jgk)
+    try {
+      if (await adoptLedgerCut(body.ledger_cut_at, epoch)) applied.add(LEDGERCUT_RECORD_TYPE);
+      for (const op of body.ops || []) {
+        const { recordType, recordId } = parseTag(op.record_type_tag);
+        let record;
+        try {
+          const plaintext = await decryptRecord({
+            kData,
+            accountId: ctx.accountId,
+            recordType,
+            recordId,
+            seq: op.seq,
+            nonce: fromBase64(op.nonce),
+            ct: fromBase64(op.ct),
+          });
+          record = JSON.parse(new TextDecoder().decode(plaintext));
+          requireStorableId(record);
+        } catch {
+          // Unreadable op — almost always the benign seq-in-AAD mis-prediction
+          // junk a concurrent writer leaves behind (flushPending re-posts a good
+          // copy under a fresh seq), not tampering. Counting these as
+          // "integrity" warnings would fire on ordinary multi-device use, so
+          // just skip the row and advance. Genuine tamper detection lives on the
+          // snapshot decrypt path (bootstrap), which has no benign-failure case.
+          // A mailbox key is remembered: a device without one must not take the
+          // account for one without (inbox.js, bd med-rm4d).
+          record = null;
+          if (recordType === 'inboxkey' && !(await writeMetaIfEpoch(epoch, { inboxKeyUnreadSeq: op.seq }))) return false;
+        }
+        const won = record && await applyIncoming(recordType, record, epoch);
+        if (won === EPOCH_MOVED) return false;
         if (won) applied.add(won);
-      } catch {
-        // Unreadable op — almost always the benign seq-in-AAD mis-prediction
-        // junk a concurrent writer leaves behind (flushPending re-posts a good
-        // copy under a fresh seq), not tampering. Counting these as
-        // "integrity" warnings would fire on ordinary multi-device use, so
-        // just skip the row and advance. Genuine tamper detection lives on the
-        // snapshot decrypt path (bootstrap), which has no benign-failure case.
+        // A pre-wipe pull stops here (bd med-7jgk).
+        if (!(await writeMetaIfEpoch(epoch, recordType === 'importbump'
+          ? { localLastSeq: op.seq, importBumpSeq: op.seq }
+          : { localLastSeq: op.seq }))) return false;
       }
-      // A pre-wipe pull stops here (bd med-7jgk).
-      if (!(await writeMetaIfEpoch(epoch, recordType === 'importbump'
-        ? { localLastSeq: op.seq, importBumpSeq: op.seq }
-        : { localLastSeq: op.seq }))) return;
+      // tailCaughtUpAt: only here, on the last page of a successful pull — the
+      // one moment the mirror provably holds the whole account. hasCaughtUp()
+      // reads it (bd med-ejgf); lastSyncedAt is also stamped by a contiguous
+      // push, so it cannot say that. resetLocalSync clears both with sync_meta.
+      // Not while an import waits here (bd med-y5xo): the mirror is then the
+      // account plus that import, and may still be dropped for the account.
+      // lastSyncedAt too: a pull that stops on a later page did not sync.
+      if (!body.next && !(await writeMetaIfEpoch(epoch, { lastSyncedAt: Date.now(), ...(caughtUp ? { tailCaughtUpAt: Date.now() } : {}) }))) return false;
+    } catch (err) {
+      // Read but not stored: the cursor stays below it and the pull ends here.
+      storeFailed = err?.name || 'Error';
+      backOffBootstrap();
+      notifyRecordsChanged(applied, ORIGIN_EXTERNAL); // the rows before it did land
+      return false;
     }
-    // tailCaughtUpAt: only here, on the last page of a successful pull — the
-    // one moment the mirror provably holds the whole account. hasCaughtUp()
-    // reads it (bd med-ejgf); lastSyncedAt is also stamped by any accepted
-    // push, so it cannot say that. resetLocalSync clears both with sync_meta.
-    if (!(await writeMetaIfEpoch(epoch, body.next ? { lastSyncedAt: Date.now() } : { lastSyncedAt: Date.now(), tailCaughtUpAt: Date.now() }))) return;
-    if (!body.next) tailPulls += 1;
+    if (!body.next) {
+      if (caughtUp) { tailPulls += 1; reachedTail = Math.max(reachedTail, request); }
+      if (storeFailed) { storeFailed = null; resetBootstrapBackoff(); }
+    }
     notifyRecordsChanged(applied, ORIGIN_EXTERNAL);
-    if (!body.next) break;
+    if (!body.next) return true;
   }
 }
 
@@ -1409,20 +1720,20 @@ async function snapshotAt(ctx, snapshotSeq, epoch) {
     const all = tx.objectStore('records').getAll();
     const gen = tx.objectStore('sync_meta').get(IMPORT_GEN_KEY);
     tx.oncomplete = () => resolve({ records: all.result, importGen: gen.result });
-    tx.onerror = () => reject(tx.error);
-    tx.onabort = () => reject(tx.error);
+    tx.onerror = tx.onabort = (e) => reject(txFailed(tx, e));
   }));
   // gzip the JSON before encryption so the ciphertext (POST body) shrinks ~10x;
   // bootstrap sniffs the gzip magic bytes on decrypt. AAD/nonce unchanged.
   const plaintext = await gzip(new TextEncoder().encode(JSON.stringify(records)));
   const { nonce, ct } = await encryptSnapshot({ kData, accountId: ctx.accountId, snapshotSeq, plaintext });
+  const sentNonce = toBase64(nonce);
   if (await genMoved(epoch)) return null; // right before the POST
   let res;
   try {
     res = await timedFetch('/api/sync/snapshot', {
       method: 'POST',
       headers: WRITE_HEADERS,
-      body: JSON.stringify({ snapshot_seq: snapshotSeq, nonce: toBase64(nonce), ct: toBase64(ct) }),
+      body: JSON.stringify({ snapshot_seq: snapshotSeq, nonce: sentNonce, ct: toBase64(ct) }),
     });
   } catch {
     offline = true;
@@ -1440,19 +1751,33 @@ async function snapshotAt(ctx, snapshotSeq, epoch) {
   if (!res.ok) return { ok: false, status: res.status, importGen }; // 4xx=won't-fit, 5xx=retryable; caller decides offline
   offline = false;
   authExpired = false;
+  // The server ignores a snapshot at or below its floor and still answers 204
+  // (bd med-y5xo): the floor in the answer says whether this one counted. 0 =
+  // not said (an older server): only a pull can tell.
+  let counted = Number(res.headers.get('X-Snapshot-Floor')) === snapshotSeq;
+  // For an import the server refused before, "maybe" must not clear the refusal:
+  // the next pull would load the account over it (bd med-pzc6). Another device's
+  // snapshot at the same seq has the same floor, so the stored one is asked for:
+  // the nonce is random per upload. Unproven, nothing is noted here, and the
+  // pull after it decides by content (bootstrap).
+  const { refusedAsStored, importRefused: stillHere } = await readMeta(); // not here: an older tab loaded the account over it
+  if (refusedAsStored) {
+    const stored = await timedFetch('/api/sync/snapshot').then((r) => (r.status === 200 ? r.json() : null)).catch(() => null);
+    counted = stored?.nonce === sentNonce;
+    if (!counted) return { ok: true, status: res.status, importGen, counted };
+  }
   // A successful snapshot means the store now fits the server cap, so clear any
   // stale "too large" error a prior oversized snapshot recorded. Covers both the
   // forced path and the threshold-gated maybeSnapshot (e.g. the store shrank, or
   // a peer re-bootstrap healed this device) — otherwise the banner sticks forever.
   // snapshotErrorSeq goes with it, so the backoff floor drops back to lastSnapshotSeq.
-  // importRejected clears only if no import replaced the store since the read
-  // (bd med-0vdh): a snapshot built before it does not carry it.
-  await withStore('sync_meta', 'readwrite', (store) => inGen(store, epoch, () => {
-    for (const [key, value] of Object.entries({ lastSnapshotSeq: snapshotSeq, lastSnapshotAt: Date.now(), snapshotError: null, snapshotErrorSeq: null })) store.put(value, key);
-    const cur = store.get(IMPORT_GEN_KEY);
-    cur.onsuccess = () => { if (cur.result === importGen) store.put(false, 'importRejected'); };
-  }));
-  return { ok: true, status: res.status, importGen };
+  // Not if an import replaced the store since the read (bd med-0vdh: a snapshot
+  // built before it does not carry it), nor if another tab noted or ended a
+  // refusal since the check above: null then too, and a later pull decides.
+  const noted = await writeMetaIfEpoch({ ...epoch, importGen, refusedAsStored }, { lastSnapshotSeq: snapshotSeq, lastSnapshotAt: Date.now(), snapshotError: null, snapshotErrorSeq: null, importRejected: false });
+  if (!noted) return null;
+  if (stillHere) importProofs += 1;
+  return { ok: true, status: res.status, importGen, counted };
 }
 
 // maybeSnapshot compacts the oplog once it has grown SNAPSHOT_THRESHOLD ops past
@@ -1476,6 +1801,8 @@ async function maybeSnapshot(ctx) {
   const epoch = await captureEpoch();
   const meta = await readMeta();
   if (meta.localLastSeq === null) return;
+  // An incomplete store must not become the account (see bootstrap, bd med-w614).
+  if (meta.integrityErrors > 0 || storeFailed) return;
   // A wedged device holds unsynced optimistic records in 'records' that the
   // server REFUSED as ops (flushPending early-returned without clearing them).
   // Snapshotting publishes the whole local store as the compaction floor, so it
@@ -1484,6 +1811,15 @@ async function maybeSnapshot(ctx) {
   // here (the flushPending-internal callers already return before reaching it).
   // resetLocalSync clears syncWedged, so compaction resumes after recovery.
   if (meta.syncWedged) return;
+  // A waiting import uploads its own snapshot, above a bump that tells the other
+  // devices to load it; an ordinary one here would publish it without (bd med-y5xo).
+  if (meta.forceSnapshotPending) return;
+  // Nor beside an import the server refused (bd med-pzc6): a device whose cursor
+  // is already here would never load that snapshot, and its own next one would
+  // drop the import again. Only the announced upload publishes it (Try again).
+  // ponytail: this device's ops then pile up until that lands or another device
+  // compacts; start the announced upload here if that ever fills an account.
+  if (meta.importRefused) return;
   // Same reason under the writer gate: the store holds writes the server would
   // not take as ops, and the gate refuses this build's snapshot POST anyway.
   if (updateRequired) return;
@@ -1495,6 +1831,11 @@ async function maybeSnapshot(ctx) {
   if (meta.importBumpSeq !== null && meta.localLastSeq - meta.importBumpSeq < SNAPSHOT_FORCE_OPS) return;
   const floor = Math.max(meta.lastSnapshotSeq, meta.snapshotErrorSeq ?? 0);
   if (meta.localLastSeq - floor < SNAPSHOT_THRESHOLD) return;
+  // The account's mailbox key was in a change this device could not read: its
+  // store would become an account without one (bd med-rm4d). Bounded the same
+  // way, or an account whose key is lost for good would never get another.
+  if (meta.inboxKeyUnreadSeq > meta.lastSnapshotSeq && meta.localLastSeq - meta.inboxKeyUnreadSeq < SNAPSHOT_FORCE_OPS
+    && !(await getRecord('inboxkey'))) return;
   // A negative age (clock stepped back) counts as elapsed, never a stall.
   const sinceLast = meta.lastSnapshotAt === null ? Infinity : Date.now() - meta.lastSnapshotAt;
   if (sinceLast >= 0 && sinceLast < MIN_SNAPSHOT_INTERVAL_MS
@@ -1527,38 +1868,36 @@ const IMPORT_BUMP_RECORD_ID = '__vault_import_bump__';
 // Both steps (bump post, snapshot upload) can fail transiently offline, and
 // their swallow-and-return error handling would otherwise leave the import
 // stranded on this device until the threshold-gated maybeSnapshot eventually
-// fired (peers stuck on stale data for up to SNAPSHOT_THRESHOLD ops). So set a
-// durable forceSnapshotPending marker first and drive the actual work through
-// tryForceSnapshot, which pullOnOpen also re-runs (before any pull) every open
-// until the snapshot lands. tryForceSnapshot swallows every failure, so the
+// fired (peers stuck on stale data for up to SNAPSHOT_THRESHOLD ops). So the
+// import's replace sets a durable forceSnapshotPending marker (armImport) and
+// tryForceSnapshot does the work, which pullOnOpen also re-runs every open until the
+// snapshot lands. tryForceSnapshot swallows every failure, so the
 // outcome is read back from the sync state (bd med-o7zq.6):
 //   'synced'    the snapshot is on the server;
 //   'rejected'  a permanent 4xx (too large, over quota): it never lands on
 //               its own;
 //   'auth'      the session expired: it lands after a passkey re-auth;
-//   'retrying'  offline or a transient error: the next open retries.
+//   'retrying'  offline or a transient error: the next open retries;
+//   'overtaken' another device's restore (or its compaction) got there first:
+//               this device now holds the account without the import, and the
+//               next page load says so (bd med-y5xo, importOvertaken).
+// This only carries on with the import that waits, and starts none: a sync in
+// between (any tab) may have ended it already, and its outcome stands.
 export async function forceSnapshot(ctx) {
-  await markForceSnapshotPending();
   await tryForceSnapshot(ctx);
   const meta = await readMeta();
-  if (meta.snapshotError) return 'rejected';
-  if (!meta.forceSnapshotPending) return 'synced';
+  if (meta.importRefused) return 'rejected';
+  if (!meta.forceSnapshotPending) return meta.importOvertaken && meta.importOvertaken === meta.importGen ? 'overtaken' : 'synced';
   return authExpired ? 'auth' : 'retrying';
 }
 
-// Set the durable marker BEFORE the destructive replaceAllRecords. Between the
-// replace landing and the marker being written, bootstrap()/pullOnOpen() see no
-// marker and re-bootstrap the stale server snapshot over the fresh import — and
-// the pre-import data is already gone. Marking first makes that window safe: a
-// crash leaves a pending forced snapshot, which the next open retries.
-export async function markForceSnapshotPending() {
-  // Clear any stale error from a previous oversized import so this fresh
-  // attempt doesn't inherit a "too large" banner while it's merely pending.
-  // Also un-wedge (med-0ol.7): a full-vault import replaces exactly the records
-  // that a permanent write-error wedged on, and its snapshot bump bypasses the
-  // wedge-guarded flushPending — so without clearing here the device lands the
-  // import but leaves syncWedged set, silently blocking every later writeRecord.
-  await writeMeta(IMPORT_MARK);
+// The notice an overtaken import leaves behind: durable until the person has
+// tapped OK on it (cloud-boot.js).
+export async function importWasOvertaken() {
+  return !!(await readMeta()).importOvertaken;
+}
+export async function clearImportOvertaken() {
+  await writeMeta({ importOvertaken: false });
 }
 
 // A permanent 4xx means the request reached a server that refused it and will
@@ -1579,124 +1918,142 @@ function isAuthExpiredStatus(status) {
   return status === 401;
 }
 
-// Drives (or retries) a pending forced snapshot to completion: advance last_seq
-// with one throwaway op, then upload the snapshot at the server-assigned seq.
-// Clears the marker only once the snapshot upload actually succeeds
-// (lastSnapshotSeq caught up); any transient failure along the way leaves it set
-// for the next pullOnOpen to retry. No-op when nothing is pending.
+// Drives (or retries) a pending forced snapshot to completion: pull the tail on
+// top of the imported store, advance last_seq with one throwaway op (the bump),
+// then upload the snapshot at the server-assigned seq. The marker clears only
+// when that upload counted; a transient failure leaves it for the next
+// pullOnOpen. No-op when nothing is pending.
+//
+// bd med-y5xo — the upload deletes every op up to its seq for the whole account,
+// so the store must hold them all first. Hence the order, in every round:
+//   - no bump without a pull that reached the tail just before it, so a device
+//     that can't pull adds nothing to the account;
+//   - no snapshot unless the bump is the very next op after that pull
+//     (ackPushIfEpoch). Another device wrote in between: pull again.
+// The rounds are bounded against a device that writes all the time; the marker
+// then stays for the next open.
 //
 // The bump is posted DIRECTLY to /api/sync/ops, NOT through writeRecord/
-// flushPending. The imported records live only in the 'records' store, never in
-// 'pending', so flushPending's mis-predict handling — which re-pulls the tail
-// and, if the server compacted while we were away, re-bootstraps the stale
-// server snapshot straight over the just-imported records — would silently wipe
-// the import and then snapshot that loss as success. Posting the op ourselves
-// and snapshotting at the server-assigned seq keeps last_seq moving above every
-// peer cursor and compaction floor without any pull touching the local store.
-// The op's AAD-bound seq is irrelevant (its prediction may be wrong after a
-// compaction): it's a tombstone the snapshot below compacts away, never
-// decrypted by anyone.
+// flushPending: the imported records are never in 'pending'.
+// X-Import: 2 declares this order; the server answers 426 to a bump without it.
 async function tryForceSnapshot(ctx) {
+  for (let round = 0; round < FLUSH_MAX_ATTEMPTS; round++) {
+    // Writer gate hit this page load: pushes are paused, the marker waits for
+    // the reloaded build.
+    if (updateRequired || !(await readMeta()).forceSnapshotPending) return;
+    if (!(await pullTail(ctx))) return;
+    if (!(await uploadImport(ctx))) return;
+  }
+}
+
+let importRefusals = 0; // in this page: a try again asks whether its own upload was refused
+let importProofs = 0; // ... or whether the account was seen to hold the refused import
+// One round of tryForceSnapshot. True = the account moved on meanwhile, pull
+// and try again; anything else is settled or waits for the next open.
+async function uploadImport(ctx) {
   const epoch = await captureEpoch(); // bd med-w4nq: a reset/wipe mid-push fences the cursor write below
   const meta = await readMeta();
-  if (!meta.forceSnapshotPending || meta.localLastSeq === null) return;
-  // Writer gate hit this page load: pushes are paused, the marker waits for the
-  // reloaded build (pullOnOpen still skips the pull while it is set).
-  if (updateRequired) return;
+  if (!meta.forceSnapshotPending || meta.localLastSeq === null) return false; // the pull ended the wait
   const kData = await getKData(ctx);
-  const bumpBody = new TextEncoder().encode(
-    JSON.stringify({ recordId: IMPORT_BUMP_RECORD_ID, clientTs: Date.now(), deleted: true }),
-  );
+  const bump = { recordId: IMPORT_BUMP_RECORD_ID, clientTs: Date.now(), deleted: true };
   const { nonce, ct } = await encryptRecord({
     kData,
     accountId: ctx.accountId,
     recordType: 'importbump',
     recordId: IMPORT_BUMP_RECORD_ID,
     seq: meta.localLastSeq + 1,
-    plaintext: bumpBody,
+    plaintext: new TextEncoder().encode(JSON.stringify(bump)),
   });
   let res;
   try {
     res = await timedFetch('/api/sync/ops', {
       method: 'POST',
-      headers: WRITE_HEADERS,
+      headers: { ...WRITE_HEADERS, 'X-Import': '2' },
       body: JSON.stringify({ ops: [{ record_type_tag: makeTag('importbump', IMPORT_BUMP_RECORD_ID), nonce: toBase64(nonce), ct: toBase64(ct) }] }),
     });
   } catch {
     offline = true;
-    return; // couldn't reach the server — marker stays set, retried next open
+    return false; // couldn't reach the server — marker stays set, retried next open
   }
   if (!res.ok) {
-    // A permanent 4xx on the bump (e.g. 413 quota exceeded) will keep failing.
-    // Unlike the snapshot leg below — which advances localLastSeq to the
-    // server-assigned seq before its upload, keeping this device's cursor at/above
-    // the compaction floor — the bump was REJECTED, so we have no assigned seq and
-    // the cursor stays where bootstrap left it, below the floor. Clearing the
-    // marker here would let pullOnOpen fall through to pullTail, which re-bootstraps
-    // the stale server snapshot straight over the just-imported records (the exact
-    // silent wipe the header comment guards against). So surface the error for the
-    // status line but KEEP the marker set: pullOnOpen returns early (no pull, no
-    // wipe), and re-attempting the tiny bump op each open is cheap (not the
-    // oversized-snapshot re-encrypt wedge). The user must free account quota for
-    // the import to sync.
     if (isAuthExpiredStatus(res.status)) {
       authExpired = true;
       offline = false;
-      return; // marker stays set — retried after re-auth
+      return false; // marker stays set — retried after re-auth
     }
     if (isUpdateRequiredStatus(res.status)) {
       markUpdateRequired();
-      return; // marker stays set — retried by the reloaded build
+      return false; // marker stays set — retried by the reloaded build
     }
+    // A permanent 4xx on the bump (e.g. 413 quota exceeded) will keep failing.
+    // Surface it, but KEEP the marker: the imported records exist only here, and
+    // re-attempting the tiny bump each open is cheap (not the oversized-snapshot
+    // re-encrypt wedge). The user must free account quota for the import to sync.
     if (isPermanentSyncStatus(res.status)) {
-      await writeMetaIfEpoch(epoch, { snapshotError: { status: res.status, at: Date.now() }, importRejected: true });
+      await writeMetaIfEpoch(epoch, refusal(epoch, meta.importGen, res.status));
+      importRefusals += 1;
       offline = false;
-      return;
+      return false;
     }
     offline = true;
-    return;
+    return false;
   }
   offline = false;
   authExpired = false;
   const { assigned } = await res.json();
   if (!Array.isArray(assigned) || assigned.length === 0) {
-    offline = true; // malformed response — don't poison the cursor with -Infinity
-    return;
+    offline = true; // malformed response — don't poison the cursor
+    return false;
   }
-  const snapshotSeq = Math.max(...assigned);
+  if (assigned[0] !== meta.localLastSeq + 1) return true; // another device's change lies in between
+  const [snapshotSeq] = assigned;
   // Advance our cursor to the bump so a subsequent pull sees our own snapshot as
   // the floor (no re-bootstrap) once the marker clears. Dropped after a reset or
   // wiping drop (bd med-w4nq): the wipe took the import and its marker with it,
   // and a cursor in the emptied store would skip the re-bootstrap.
-  if (!(await writeMetaIfEpoch(epoch, { localLastSeq: snapshotSeq }))) return;
+  const ack = await ackPushIfEpoch(epoch, meta.localLastSeq, assigned, { patch: { importSent: snapshotSeq } });
+  // A flush of an entry made meanwhile may have pulled past the bump first. Then
+  // importSent is not noted, and importBumpSeq from that pull does its work.
+  if (!ack.ok) return false;
   // The bump tombstone rides in the snapshot (and every later one, as a peer
   // that pulled the op already holds it): a peer bootstrapping from it whose
   // store lacks this bump knows the snapshot carries an import it never saw,
   // and keeps replace semantics (replaceAllRecords reduceAcked, bd med-0xad.9).
-  if (!(await putRecordIfEpoch({ ...JSON.parse(new TextDecoder().decode(bumpBody)), recordType: 'importbump' }, epoch))) return;
-  // A rejected snapshot leaves forceSnapshotPending set, which blocks every later
-  // pull/flush. A permanent 4xx means the snapshot is larger than the server cap
-  // and will NEVER fit, so re-encrypting it every open wedges the app forever and
-  // blocks all pulls. Record a durable error, clear the pending marker so the
-  // pull/flush path proceeds, and surface it in the status line. A 5xx/offline
-  // failure is transient: leave the marker set and retry next open.
+  // `id` (importIdOf) names this import, and is only in the store and so in its
+  // snapshot, never in the op: a device that holds the op alone and compacts
+  // must not look like one that holds the import.
+  if (!(await putRecordIfEpoch({ ...bump, id: meta.importGen, recordType: 'importbump' }, epoch))) return false;
   const snap = await snapshotAt(ctx, snapshotSeq, epoch);
-  if (!snap) return; // reset mid-snapshot (bd med-0vdh): it wiped the import and its marker
+  if (!snap) return false; // a reset (bd med-0vdh), another import or another tab's refusal meanwhile
   if (!snap.ok) {
-    if (isAuthExpiredStatus(snap.status)) return; // snapshotAt already flagged authExpired
-    if (isUpdateRequiredStatus(snap.status)) return; // snapshotAt flagged it; marker stays set
+    if (isAuthExpiredStatus(snap.status)) return false; // snapshotAt already flagged authExpired
+    if (isUpdateRequiredStatus(snap.status)) return false; // snapshotAt flagged it; marker stays set
+    // A permanent 4xx means the snapshot is larger than the server cap and will
+    // NEVER fit, so re-encrypting it every open wedges the app forever. Record a
+    // durable error, clear the pending marker so the queue resumes, and surface
+    // it in the status line. A 5xx/offline failure is transient: leave the
+    // marker set and retry next open.
     if (isPermanentSyncStatus(snap.status)) {
       // Another tab's import since the read (bd med-yrq1): its own flight decides.
-      await writeMetaIfImport(epoch, snap.importGen, { forceSnapshotPending: false, snapshotError: { status: snap.status, at: Date.now() }, importRejected: true });
+      await writeMetaIfEpoch({ ...epoch, importGen: snap.importGen }, { forceSnapshotPending: false, importSent: null, ...refusal(epoch, snap.importGen ?? NO_IMPORT_GEN, snap.status) });
+      importRefusals += 1;
       offline = false;
-      return;
+      return false;
     }
     offline = true;
-    return;
+    return false;
   }
-  if ((await readMeta()).lastSnapshotSeq >= snapshotSeq) {
-    await writeMetaIfImport(epoch, snap.importGen, { forceSnapshotPending: false, snapshotError: null, snapshotErrorSeq: null }); // importRejected: snapshotAt
-  }
+  // Not taken (a newer one stands), or the server didn't say: the pull loads the
+  // saved state, and importIdOf tells whose it is.
+  if (!snap.counted) return true;
+  await withStore('sync_meta', 'readwrite', (store) => inGen(store, { ...epoch, importGen: snap.importGen }, () => {
+    for (const [key, value] of Object.entries({ forceSnapshotPending: false, importSent: null, snapshotError: null, snapshotErrorSeq: null })) store.put(value, key); // importRejected: snapshotAt
+    // Our own earlier bumps (a round that had to pull again) wait for no other
+    // snapshot. One above this seq is another device's import, still to come.
+    const waits = store.get('importBumpSeq');
+    waits.onsuccess = () => { if (waits.result <= snapshotSeq) store.put(null, 'importBumpSeq'); };
+  }));
+  return false;
 }
 
 // readAllLiveRecords returns every non-tombstoned record (with its recordType)
@@ -1764,20 +2121,54 @@ const FLUSH_MAX_ATTEMPTS = 5;
 // lock: nothing inside flushPendingUnlocked calls back into flushPending
 // (pullTail and maybeSnapshot don't).
 let flushChain = Promise.resolve();
-function flushPending(ctx) {
-  const run = flushChain.then(() => flushPendingUnlocked(ctx));
+function flushPending(ctx, opts) {
+  const run = flushChain.then(() => flushPendingUnlocked(ctx, opts));
   flushChain = run.catch(() => {});
   return run;
 }
 
-async function flushPendingUnlocked(ctx) {
+const WRITES_OK = { writeError: null, writeErrorStreak: 0, syncWedged: false };
+// Ends the pause (bd med-ggsf) unless the queue holds a row that is not in
+// `seen`: one transaction, so an entry saved in the meantime, by another tab
+// too, is sent first. Never under a refused restore (restoreBlocked). False =
+// one of these, or the store was reset.
+async function endPause(epoch, seen) {
+  const tokens = new Map(seen.map((p) => [p.recordId, p.token]));
+  const held = await withTx(['pending', 'sync_meta'], (tx) => {
+    const meta = tx.objectStore('sync_meta');
+    const out = inGen(meta, epoch, () => {
+      const [block, gen, cursor] = ['restoreBlocked', SYNC_GEN_KEY, 'localLastSeq'].map((key) => meta.get(key));
+      const rows = tx.objectStore('pending').getAll();
+      rows.onsuccess = () => {
+        out.more = isBlock(block.result, gen.result, cursor.result) || rows.result.some((p) => !tokens.has(p.recordId) || tokens.get(p.recordId) !== p.token);
+        if (!out.more) for (const [key, value] of Object.entries(WRITES_OK)) meta.put(value, key);
+      };
+    });
+    return out;
+  });
+  return held.ok && !held.more;
+}
+async function flushPendingUnlocked(ctx, { pastWedge = false } = {}) {
   // A wedged device stops re-posting the doomed batch (med-0ol.7): after
   // WRITE_ERROR_BUDGET consecutive permanent errors, syncing pauses until the
-  // user runs resetLocalSync. Writes still queue durably to 'pending' — nothing
-  // is lost — but we no longer re-POST a batch the server will keep refusing.
-  if ((await readMeta()).syncWedged) return false;
+  // user taps Try again (pastWedge, retryStoppedSync), restores or resets.
+  // Writes still queue durably to 'pending' — nothing is lost — but we no
+  // longer re-POST a batch the server will keep refusing.
+  let { syncWedged: wasWedged } = await readMeta();
+  // With nothing waiting there is nothing to pause for: another tab sent the
+  // rest, or the page died right after the last batch of a Try again.
+  if (wasWedged && !pastWedge) {
+    if (!(await endPause(await captureEpoch(), []))) return false;
+    wasWedged = false;
+  }
   // Writer gate hit earlier this page load: re-posting gets the same 426.
   if (updateRequired) return false;
+  // The last pull could not store a change (bd med-w614): get past it first.
+  if (storeFailed) {
+    if (Date.now() < bootstrapRetryAt) return false;
+    await pullTail(ctx);
+    if (storeFailed) return false;
+  }
   const kData = await getKData(ctx);
   // Convergence under concurrent writers. Each record's AAD binds account_seq
   // (docs' "Seq assignment vs AAD"), but the client can't know its assigned
@@ -1804,11 +2195,15 @@ async function flushPendingUnlocked(ctx) {
   for (;;) {
     // bd med-w4nq: per chunk, so a chunk read after a reset isn't fenced by it.
     const epoch = await captureEpoch();
+    // Not even a try again gets past a refused restore (bd med-pzc6). Asked per
+    // round: a pull in between, here or in another tab, may have met it.
+    if ((await readMeta()).restoreBlocked) return false;
     const pending = await readPending();
     if (pending.length === 0) {
       // Compact once the whole backlog has landed, not per chunk — a per-chunk
       // snapshot would re-gzip+re-upload the entire (growing) store on every
       // 500-op boundary of a bulk import, the very amplification med-0ol.2 is about.
+      if (wasWedged && !(await endPause(epoch, pending))) continue; // all sent: only now the pause ends
       if (flushedAny) await maybeSnapshot(ctx);
       return true; // nothing left to flush — confirmed
     }
@@ -1853,6 +2248,7 @@ async function flushPendingUnlocked(ctx) {
     if (ops.length === 0) {
       // Every remaining 'pending' row referenced a deleted record — nothing to
       // send (matches the pre-chunk behaviour: vacuously confirmed).
+      if (wasWedged && !(await endPause(epoch, pending))) continue;
       if (flushedAny) await maybeSnapshot(ctx);
       return true;
     }
@@ -1894,19 +2290,22 @@ async function flushPendingUnlocked(ctx) {
         // on every open forever (med-0ol.7). Transient (5xx/offline) failures
         // fall through below and never touch the streak.
         const streak = (meta.writeErrorStreak ?? 0) + 1;
+        // One try, not a fresh budget: also when a first part of the queue landed.
+        const stopped = wasWedged || streak >= WRITE_ERROR_BUDGET;
         await writeMetaIfEpoch(epoch, {
           writeError: { status: res.status, at: Date.now() },
           writeErrorStreak: streak,
           // Explicit both ways: an old tab's 426 wedge may still be stored
           // (readMeta ignored it and reset the streak), and one strike of this
           // build's own must not inherit it (bd med-wi09.12 r5).
-          syncWedged: streak >= WRITE_ERROR_BUDGET,
+          syncWedged: stopped,
           // Quota exhausted: drop the compaction cooldown so pullOnOpen's
           // maybeSnapshot can reclaim retained oplog bytes before the streak
           // wedges syncing (med-356i).
           ...(res.status === 413 ? { lastSnapshotAt: null } : {}),
         });
         offline = false;
+        if (stopped && onSyncStopped) onSyncStopped();
         return false;
       }
       offline = true;
@@ -1921,16 +2320,20 @@ async function flushPendingUnlocked(ctx) {
     // accepting writes again, so the budget starts fresh.
     // syncWedged too: a flush only gets here past a wedge when that wedge was an
     // old tab's 426 (readMeta ignores it), and the server now takes the queue.
+    // On Try again it ends once the queue is empty: what was refused may be in a
+    // later part, and until that is sent the device is still stopped.
     // A reset or wiping drop landed mid-POST (bd med-w4nq): it already wiped
     // these pending rows, and the ops sit in the server tail the re-bootstrap
     // pulls, so drop the ack and the cursor (nothing lost, nothing re-sent).
-    if (!(await writeMetaIfEpoch(epoch, { lastSyncedAt: Date.now(), writeError: null, writeErrorStreak: 0, syncWedged: false }))) return false;
-    if (assigned[0] === meta.localLastSeq + 1) {
+    // lastSyncedAt only if peers can read the batch; else the re-pull below sets it.
+    const contiguous = assigned[0] === meta.localLastSeq + 1;
+    if (!(await writeMetaIfEpoch(epoch, { ...(contiguous ? { lastSyncedAt: Date.now() } : {}), ...(wasWedged ? {} : WRITES_OK) }))) return false;
+    if (contiguous) {
       // Assigned contiguously from our cursor — predicted seqs equal assigned
       // seqs, so every op's AAD is correct and other devices can decrypt them.
       // We already hold these records locally, so just clear and advance, then
       // loop to flush the next chunk (if any).
-      if (!(await ackPushIfEpoch(epoch, sent, Math.max(...assigned)))) return false;
+      if (!(await ackPushIfEpoch(epoch, meta.localLastSeq, assigned, { sent })).ok) return false;
       flushedAny = true;
       continue;
     }
@@ -1942,11 +2345,20 @@ async function flushPendingUnlocked(ctx) {
     mispredicts++;
     if (mispredicts >= FLUSH_MAX_ATTEMPTS) return false;
     await pullTail(ctx);
-    if (offline || authExpired) return false; // couldn't advance — retry next open / after re-auth
+    if (offline || authExpired || storeFailed) return false; // couldn't advance — retry next open / after re-auth
   }
 }
 
 // --- public API ------------------------------------------------------------
+
+// This store holds a restore the server does not have yet, or refused: it is to
+// replace the account's copy, so the account is not loaded over it. A pull that
+// failed is not that. The mailbox drain asks at each round (inbox.js, bd
+// med-gkfu): waiting for a full pull here could hold its messages for good.
+const isAuthority = (meta) => meta.forceSnapshotPending;
+export async function storeIsAuthority() {
+  return isAuthority(await readMeta());
+}
 
 // Pull-on-open: bootstrap (snapshot + tail) on first run, incremental tail
 // pull otherwise, then retry any writes a previous session couldn't push.
@@ -1956,22 +2368,118 @@ async function flushPendingUnlocked(ctx) {
 // would otherwise start the next retry — an unbounded upload loop while the
 // snapshot keeps failing. Open/visibility/online/reauth drains still retry.
 export async function pullOnOpen(ctx, { retryForcedSnapshot = true } = {}) {
+  // A wake is no reason to think the disk has room again (bd med-w614).
+  if (storeFailed && !retryForcedSnapshot && Date.now() < bootstrapRetryAt) return;
   await bootstrapIfNeeded(ctx, { force: true });
   // A pending forced snapshot (a C2e full-vault import a prior session couldn't
-  // complete offline) means the LOCAL store is authoritative and must be PUSHED
-  // before anything is pulled. The imported records live only in 'records',
-  // never in 'pending', so pullTail's compaction re-bootstrap (or flushPending's
-  // mis-predict re-pull) would wipe them with the stale server snapshot and then
-  // snapshot that loss as success. Land the forced snapshot first; if it can't
-  // land (offline), skip the pull entirely and retry next open — never let a
-  // pull run while the import is still stranded on this device.
+  // upload): the imported records live only in 'records', never in 'pending'.
+  // The tail is pulled on top of them, like on any other device (bd med-y5xo),
+  // then the import is uploaded; a wake only pulls. While it still waits, the
+  // open ends here: the tail was just pulled, the heal and compaction don't run
+  // over a waiting import, and what stopped it (offline, the quota, the writer
+  // gate) mostly stops the queue too. A new entry is still sent when it is made
+  // (writeRecord), below the bump to come, so the import's snapshot holds it.
   if ((await readMeta()).forceSnapshotPending) {
     if (retryForcedSnapshot) await tryForceSnapshot(ctx);
-    if ((await readMeta()).forceSnapshotPending) return;
+    else await pullTail(ctx);
+  }
+  const before = await readMeta();
+  if (isAuthority(before)) return;
+  // A store marked incomplete (see bootstrap) loads the saved state again, once
+  // per page load: replaced, not merged, because a row that is only here may be
+  // one a peer's import removed. The pull below brings back what is above it.
+  // Not over an import the server refused: this store is its only copy.
+  const heal = !healTried && before.integrityErrors > 0 && !before.importRefused
+    && (retryForcedSnapshot || Date.now() >= bootstrapRetryAt); // a wake waits out the backoff
+  if (heal) {
+    healTried = true;
+    const landed = await bootstrap(ctx, { seen: before }).catch(() => undefined); // the download broke off
+    if (landed === null) return; // an import landed meanwhile: push that first
+    if (landed) resetBootstrapBackoff();
+    else if (landed === undefined || offline || authExpired) { // nothing was downloaded
+      healTried = false;
+      backOffBootstrap();
+    }
   }
   await pullTail(ctx);
+  if (heal) invalidateAndRefresh(allRecordTags());
   await flushPending(ctx);
   await maybeSnapshot(ctx);
+}
+
+// The same reload for an import on a marked store, tail included (bd med-w614):
+// what a restore keeps because the file does not carry it (mailbox key, voice,
+// secrets) is read from this store. False: the account could not be loaded, so
+// refuse. True with the mark still set: the saved state is there and unreadable.
+// An array: the store holds an import the server does not have, the only copy,
+// so it was left alone; these are the account's rows it lacks.
+// `replace`: the person is replacing everything here with a backup. Then a
+// refused import that paused syncing (restoreBlocked, bd med-pzc6) gives way to
+// the account first: the cursor is below the saved state, and the new import's
+// own pull would take it for overtaken. A tail that can't be pulled is no
+// reason to stop: that upload pulls it.
+export async function healMarkedStore(ctx, { replace = false } = {}) {
+  const meta = await readMeta();
+  if (replace && meta.restoreBlocked) {
+    if (!(await bootstrap(ctx, { giveUp: true }).catch(() => false))) return false;
+    await pullTail(ctx).catch(() => {});
+    return true;
+  }
+  if (!meta.integrityErrors) return true;
+  if (meta.forceSnapshotPending || meta.importRefused) return rowsOnlyInSnapshot(ctx);
+  healTried = true;
+  const before = tailPulls;
+  if (!(await bootstrap(ctx, { seen: meta }).catch(() => false))) return false; // a download that broke off too
+  await pullTail(ctx);
+  if (tailPulls !== before) return true;
+  // Refused with the store reloaded: repaint, the next pull brings the tail.
+  invalidateAndRefresh(allRecordTags());
+  return false;
+}
+
+async function rowsOnlyInSnapshot(ctx) {
+  const res = await timedFetch('/api/sync/snapshot').catch(() => null);
+  if (res?.status === 204) return [];
+  const body = res?.status === 200 && await res.json().catch(() => null);
+  if (!body) return false;
+  const rows = await readSnapshot(ctx, body).catch(() => []); // unreadable: nothing to add
+  const here = new Set((await readAllRecords()).map((r) => r.recordId));
+  return rows.filter((r) => !here.has(r.recordId));
+}
+
+// The refused import once more, through the ordinary drain (bd med-pzc6). It
+// counts as refused until the upload succeeds: another device's saved state in
+// between must pause syncing, not take its place. IMPORT_HONEST_KEY stays as it
+// is, so one from an older build still goes back first (rewindOldImport).
+async function resendRefusedImport(ctx) {
+  while (drainInFlight) await drainInFlight.catch(() => {});
+  const epoch = await captureEpoch();
+  const meta = await readMeta();
+  if (!meta.importRefused || meta.restoreBlocked) return;
+  if (!meta.forceSnapshotPending) await writeMetaIfEpoch({ ...epoch, importGen: meta.importGen }, { forceSnapshotPending: true, importSent: null });
+  await requestFreshDrain(ctx);
+}
+
+// "Try again" on a stopped sync (bd med-ggsf) or a refused import: the import
+// first, then the queue. For the queue it is the ordinary flush, once, past
+// the pause, which ends when the whole queue is sent. Until then the rest and the
+// pause stay; `refused` says whether the server refused this try. The drain
+// after it brings what else is due (pull, compaction, a waiting import, the
+// strip for an expired sign-in); it sends nothing while the pause stays.
+export async function retryStoppedSync(ctx) {
+  const refusals = importRefusals;
+  const proofs = importProofs;
+  await resendRefusedImport(ctx);
+  const unreached = offline; // the queue may have better luck
+  const before = (await readMeta()).writeErrorStreak;
+  await flushPending(ctx, { pastWedge: true });
+  const status = await getSyncStatus(ctx);
+  status.offline ||= unreached && status.importRejected;
+  status.refused = (await readMeta()).writeErrorStreak > before; // each refusal counts one
+  status.importRefusedAgain = importRefusals > refusals;
+  status.importLanded = importProofs > proofs;
+  if (!status.offline) requestDrain(ctx);
+  return status;
 }
 
 // med-deq.2 — session-expiry recovery. Re-runs the passkey login (unlock.js
@@ -2063,7 +2571,7 @@ export function requestDrain(ctx, { wake = false, resume = false } = {}) {
     .catch((e) => { rejected = typeof e?.name === 'string' && /^\w{1,40}$/.test(e.name) ? e.name : 'Error'; }) // also lands in sync status; retried on the next event
     .finally(() => {
       drainInFlight = null;
-      const failed = authExpired ? 'auth-expired' : updateRequired ? 'update-required' : offline ? 'offline' : rejected;
+      const failed = authExpired ? 'auth-expired' : updateRequired ? 'update-required' : offline ? 'offline' : storeFailed || rejected;
       const arrived = getRecordsChangeCount() !== before;
       drainSettled(ctx);
       // A mid-session expiry (the common case for a non-sliding 30-day
@@ -2084,16 +2592,16 @@ export function requestDrain(ctx, { wake = false, resume = false } = {}) {
 // that drain reached the end of the server's tail (the mirror is current);
 // false offline, on a failed pull, or with a forced snapshot still pending.
 export async function requestFreshDrain(ctx) {
+  const before = asked; // a pull asked earlier, a flush's too, does not count
   if (drainInFlight) await drainInFlight.catch(() => {});
-  const before = tailPulls;
   await requestDrain(ctx);
-  return tailPulls !== before;
+  return reachedTail > before;
 }
 
 // Installed by startReconnectAutoDrain: runs after every requestDrain settles.
 let onDrainSettled = null;
 
-export function startReconnectAutoDrain(ctx, { onAuthExpired, onUpdateRequired: onUpdate, onSettled, onSkewChange: onSkew } = {}) {
+export function startReconnectAutoDrain(ctx, { onAuthExpired, onUpdateRequired: onUpdate, onSettled, onSkewChange: onSkew, onSyncStopped: onStopped } = {}) {
   if (typeof window === 'undefined' || typeof document === 'undefined') return () => {};
   let debounce = null;
   const surface = onAuthExpired ? () => onAuthExpired() : null;
@@ -2105,6 +2613,8 @@ export function startReconnectAutoDrain(ctx, { onAuthExpired, onUpdateRequired: 
   onUpdateRequired = surfaceUpdate;
   const skewMoved = onSkew ? () => onSkew() : null;
   onSkewChange = skewMoved;
+  const stopped = onStopped ? () => onStopped() : null;
+  onSyncStopped = stopped;
   // A return coalesced with an 'online' inside the debounce still marks the drain.
   let resume = false;
   const trigger = (fromVisible = false) => {
@@ -2129,6 +2639,7 @@ export function startReconnectAutoDrain(ctx, { onAuthExpired, onUpdateRequired: 
     if (onDrainSettled === settled) onDrainSettled = null;
     if (onUpdateRequired === surfaceUpdate) onUpdateRequired = null;
     if (onSkewChange === skewMoved) onSkewChange = null;
+    if (onSyncStopped === stopped) onSyncStopped = null;
     clearTimeout(debounce);
     window.removeEventListener('online', trigger);
     document.removeEventListener('visibilitychange', onVisible);
@@ -2223,6 +2734,14 @@ export async function flushConfirmed(ctx) {
   return flushPending(ctx);
 }
 
+// watchReset answers, whenever asked, whether the local store was wiped since
+// the call (resetLocalSync here or in another tab, a dropped database). After a
+// wipe flushConfirmed is no proof: nothing is pending, so it resolves true.
+export async function watchReset() {
+  const epoch = await captureEpoch();
+  return () => genMoved(epoch);
+}
+
 // isSyncWedged reports the same syncWedged meta flushPending gates on. The inbox
 // drain (med-eas.51) reads it to skip the whole GET /api/inbox fetch while sync
 // is wedged — a wedged flush can never ack, so re-fetching the (up to 160MB)
@@ -2265,7 +2784,7 @@ export async function isSyncWedged() {
 // written like put.
 export async function writeRecord(ctx, recordType, record, origin = ORIGIN_EXTERNAL, { flush = true, ifAbsent = false, ifMatchTs, update = null } = {}) {
   // A write never skips a bootstrap on the backoff window (bd med-nqgd).
-  await bootstrapIfNeeded(ctx, { force: true });
+  await bootstrapIfNeeded(ctx, { force: !storeFailed });
   const meta = await readMeta();
   const { stamped, wrote } = await stampAndPut(recordType, record, {
     ifAbsent, ifMatchTs, update, skewMs: meta.clockSkewMs, pending: true,
@@ -2284,6 +2803,59 @@ export async function writeRecord(ctx, recordType, record, origin = ORIGIN_EXTER
   if (flush) flushPending(ctx).catch(() => {});
   notifyRecordsChanged([recordType], origin);
   return stamped;
+}
+
+// What the person is told when the store itself failed a save, in whatever form
+// (bd med-9h3o): a failed transaction ("Connection is closing.", a full disk, no
+// error at all), a connection that is gone, a database that does not open. Any
+// other error is returned as it is: a refusal by the domain layer or the server.
+// Never "not saved, try again": a disk that fills up during the commit can leave
+// the row in the browser's log, and one tap can be several saves, the first of
+// them stored. `saveUnsure`: shown without "Error: " (core/api.js). A delete may
+// say "again": the second one changes nothing (bd med-e20g).
+const STORE_ERRORS = ['InvalidStateError', 'QuotaExceededError', 'UnknownError'];
+export function saveFailure(err, { deleting = false } = {}) {
+  const byStore = err instanceof TxError || err instanceof LocalStoreGoneError
+    || (err instanceof DOMException && STORE_ERRORS.includes(err.name));
+  if (!byStore) return err;
+  const phoneFull = [err, err.cause].some((e) => e?.name === 'QuotaExceededError');
+  const text = goneText ?? ((deleting ? "This may not have been deleted. If it's still there, delete it again."
+    : "This may not have been saved. Check that it's there before you save it again.")
+    + (phoneFull ? ' Your phone may be full.' : ''));
+  return Object.assign(new Error(text, { cause: err }), { name: err.name, saveUnsure: true, phoneFull });
+}
+
+// So that "check that it's there" shows the store and not the memo from before
+// the save. Only over `db`, the connection the save ran on: opening the database
+// again on a full phone can lose it (bd med-4kmt.20), and another connection,
+// opened after the browser closed this one, may show a new, empty store, which
+// the memos would hand to the reminders. So on a closed one, once the store is
+// gone, or without an answer in a second, nothing is read and nothing is
+// dropped. The rows go into the memos, so the screen's own read needs no
+// connection either. Of the day batches only the failed day is read: years of
+// them take most of that second and tens of MB inside the lock. A day stored
+// all the same must be in the memo, or the next import overwrites its samples.
+const DAY_BATCHES = ['hrsample', 'spo2sample'];
+async function rereadOpenStore(db, recordType, recordId) {
+  if (localStoreGone) return;
+  const gen = recordsChangeCount;
+  const oneDay = DAY_BATCHES.includes(recordType);
+  try {
+    const store = db.transaction('records', 'readonly').objectStore('records');
+    const found = await Promise.race([
+      reqToPromise(oneDay ? store.get(recordId) : store.index('recordType').getAll(recordType)),
+      new Promise((done) => { setTimeout(done, 1_000); }),
+    ]);
+    if (!found || localStoreGone || recordsChangeCount !== gen) return;
+    // Without a memo the next read takes all the days from the store.
+    const known = oneDay ? recordsMemo.get(recordType) : [];
+    afterPut({ recordType, recordId });
+    if (!known) return;
+    const rows = oneDay ? [found, ...known.filter((r) => r.recordId !== recordId)] : found;
+    rows.sort((a, b) => b.clientTs - a.clientTs);
+    if (!oneDay) rawMemo.set(recordType, rows);
+    recordsMemo.set(recordType, rows.filter((r) => !r.deleted));
+  } catch { /* closed */ }
 }
 
 // The storage half of writeRecord, shared with localRecordsPort. Atomic w.r.t.
@@ -2348,7 +2920,9 @@ async function stampAndPut(recordType, record, { ifAbsent, ifMatchTs, update, sk
     // crash or other tab's replace can see the record without its pending row.
     // A put throwing in the callback aborts the tx; `thrown` keeps its error.
     let thrown;
+    let db;
     const next = await withTx(stores, (tx) => new Promise((resolve, reject) => {
+      db = tx.db;
       const store = tx.objectStore('records');
       // Read here, never remembered: another page may have begun the log since.
       // Asked for first, so it is answered when the row is.
@@ -2369,14 +2943,17 @@ async function stampAndPut(recordType, record, { ifAbsent, ifMatchTs, update, sk
             if (logGen?.result !== undefined) tx.objectStore('device').put(row.clientTs, logWaitKey(row.recordId));
           } catch (err) {
             thrown = err;
-            tx.abort();
+            abortFor(tx, err);
             return;
           }
         }
         resolve(row);
       };
       req.onerror = () => reject(req.error);
-    })).catch((err) => { throw thrown || err; });
+    })).catch(async (err) => {
+      if (!thrown && err instanceof TxError) await rereadOpenStore(db, recordType, record.recordId);
+      throw thrown || err;
+    });
     wrote = Boolean(next);
     if (wrote) afterPut(next);
   });
@@ -2422,7 +2999,7 @@ export function recordsPort(ctx, origin = ORIGIN_EXTERNAL, { deferFlush = false 
     update: (recordType, recordId, fn) => writeRecord(ctx, recordType, { recordId }, origin, { flush, update: fn }),
     del: (recordType, recordId) => writeRecord(ctx, recordType, { recordId, clientTs: Date.now(), deleted: true }, origin, { flush }),
     // { seq, pending, skewMs } for the relay PUT (bd med-wi09.14, med-zhrx,
-    // reminders.js).
+    // reminders.js), caughtUp for the widget list.
     horizonBasis: async () => {
       await bootstrapIfNeeded(ctx);
       return readHorizonBasis();
@@ -2481,7 +3058,8 @@ export function onLocalCommit(fn) {
 //                    begin and by every replace of the whole store, never
 //                    removed. It does not say that the shell has that log.
 //   'logKeep'        a restore from the loss screen, or over a store without a
-//                    generation: the log there is may be the lost records' and
+//                    generation (true), or its first generation ('first',
+//                    which is no sign of a restore, probeLocalRecords): the log there is may be the lost records' and
 //                    is to be kept. Removed once the shell confirmed the new
 //                    log. A store with it never counts as one that lost its
 //                    data, also without a generation.
@@ -2510,7 +3088,7 @@ export async function readLogGen() {
   const [gen, keep, filled] = await withStore('device', 'readonly', (store) => Promise.all([
     reqToPromise(store.get(LOG_GEN_KEY)), reqToPromise(store.get(LOG_KEEP_KEY)), reqToPromise(store.get(LOG_FILLED_KEY)),
   ]));
-  return { gen: gen ?? null, keep: keep === true, filled: gen !== undefined && filled === gen };
+  return { gen: gen ?? null, keep: keep !== undefined, filled: gen !== undefined && filled === gen };
 }
 
 export function clearLogKeep() {
@@ -2529,6 +3107,12 @@ export async function mintLogGen() {
   const gen = crypto.randomUUID();
   await withTx(['device'], (tx) => {
     const store = tx.objectStore('device');
+    // The first one: the shell's log may be that of lost records. Here, since a
+    // start after a stop before the begin finds a generation. Not `true`: this
+    // store was not restored, and its loss is still to be told.
+    const had = store.get(LOG_GEN_KEY);
+    const keep = store.get(LOG_KEEP_KEY);
+    keep.onsuccess = () => { if (had.result === undefined && keep.result === undefined) store.put('first', LOG_KEEP_KEY); };
     store.delete(LOG_FILLED_KEY);
     store.put(gen, LOG_GEN_KEY);
   }, { durability: 'strict' });
@@ -2566,8 +3150,7 @@ export function readRowsForLog(gen, { limit, except, ...walk }) {
       };
     };
     tx.oncomplete = () => resolve(rows);
-    tx.onerror = () => reject(tx.error);
-    tx.onabort = () => reject(tx.error);
+    tx.onerror = tx.onabort = (e) => reject(txFailed(tx, e));
   }));
 }
 
@@ -2610,10 +3193,71 @@ export function confirmLogged(gen, rows) {
   });
 }
 
-// Set by the loss screen's restore, in the transaction that wrote its records
-// (rule S12): a store that carries it holds that whole file, whatever the
-// shell's state still says. Not a record, so never exported. A lost database
-// takes it along.
+// The rebuild of a lost store from the app's log `gen` (bd med-4kmt.14.5): all
+// of `rows` (one per id) or nothing, in one transaction. False, and nothing is
+// written, over a store with a generation or the keep mark: it lost nothing, or
+// was rebuilt or restored already, maybe by another page.
+// A store without a generation began empty after the loss, so its row under an
+// id of the log is a default or a setting changed since: the log's wins,
+// whatever the stamps. A row the log does not know was entered since: it stays,
+// and waits to be sent. Nothing is cleared, so a save of another page cannot
+// get lost in between.
+// From here on the store belongs to that log: no begin and no fill follows.
+// note: false for an app nobody had entered anything in.
+export function rebuildFromLog(gen, rows, { partial = false, behind = false, note = true } = {}) {
+  return withRecordsLock(async () => {
+    const byId = new Map(rows.map((r) => [r.recordId, r]));
+    let done;
+    let thrown;
+    await withTx(['records', 'device', 'sync_meta'], (tx) => {
+      done = false;
+      const records = tx.objectStore('records');
+      const device = tx.objectStore('device');
+      const own = device.get(LOG_GEN_KEY);
+      const keep = device.get(LOG_KEEP_KEY);
+      const here = records.getAll();
+      here.onsuccess = () => {
+        if (own.result !== undefined || keep.result !== undefined) return;
+        try {
+          let changed = false;
+          for (const r of here.result) {
+            const kept = byId.get(r.recordId);
+            if (!kept) device.put(r.clientTs, logWaitKey(r.recordId));
+            else if (r.clientTs > FLOOR_MAX_CLIENT_TS && (!sameBody(r, kept) || !r.deleted !== !kept.deleted)) changed = true;
+          }
+          for (const r of rows) records.put(r);
+          device.put(gen, LOG_GEN_KEY);
+          if (note) device.put({ partial, ...(behind && { behind }), changed }, RECORDS_BACK_KEY);
+          const meta = tx.objectStore('sync_meta');
+          meta.put(true, RESTORED_KEY);
+          meta.put(crypto.randomUUID(), IMPORT_GEN_KEY); // the store holds data, also without an entry (probeLocalRecords)
+          done = true;
+        } catch (err) { // a full phone can throw here
+          thrown = err;
+          abortFor(tx, err);
+        }
+      };
+    }).catch((err) => { throw thrown || err; });
+    if (done) {
+      invalidateRecords();
+      announce({ reset: true });
+    }
+    return done;
+  });
+}
+
+// For Today's note after a rebuild, until the person closes it:
+//   partial  the log was damaged
+//   behind   the log can lack saves (local-log.js logIsBehind)
+//   changed  a row the person saved over the empty store gave way to the log's
+const RECORDS_BACK_KEY = 'recordsBack';
+export const readRecordsBack = () => readDeviceValue(RECORDS_BACK_KEY);
+export const clearRecordsBack = () => deleteDeviceValue(RECORDS_BACK_KEY);
+
+// Set by the loss screen's restore and by a rebuild, in the transaction that
+// wrote the records (rule S12): a store that carries it holds all of them,
+// whatever the shell's state still says. Not a record, so never exported. A
+// lost database takes it along.
 const RESTORED_KEY = 'restoredAfterLoss';
 export function clearRestoredMark() {
   return withStore('sync_meta', 'readwrite', (store) => { store.delete(RESTORED_KEY); });
@@ -2628,16 +3272,18 @@ export function clearRestoredMark() {
 //             Every start writes rows of its own, the ledger cut, so `any`
 //             alone is also true over a store that lost everything.
 //   content   a live row of `types`; not looked for when `live` is false
-//   restored  the mark above
+//   restored  the mark above, or 'logKeep' as true, which every replace over a
+//             store without a generation leaves: that store is no loss either
 // pageOpen: the app runs, so a closed connection is reported like any other
 // read's, and the store is not reopened behind its back.
 export function probeLocalRecords(types, { live = true, pageOpen = false } = {}) {
   return withDb((db) => new Promise((resolve, reject) => {
-    const tx = db.transaction(['records', 'sync_meta'], 'readonly');
+    const tx = db.transaction(['records', 'sync_meta', 'device'], 'readonly');
     const store = tx.objectStore('records');
     const found = { any: false, kept: false, content: false, restored: false };
     const mark = tx.objectStore('sync_meta').get(RESTORED_KEY);
-    mark.onsuccess = () => { found.restored = mark.result === true; };
+    const keep = tx.objectStore('device').get(LOG_KEEP_KEY);
+    keep.onsuccess = () => { found.restored = mark.result === true || keep.result === true; };
     const gen = tx.objectStore('sync_meta').get(IMPORT_GEN_KEY);
     const left = [...types];
     const nextType = () => {
@@ -2661,8 +3307,7 @@ export function probeLocalRecords(types, { live = true, pageOpen = false } = {})
       if (found.any && gen.result !== undefined) found.kept = true;
       resolve(found);
     };
-    tx.onerror = () => reject(tx.error);
-    tx.onabort = () => reject(tx.error);
+    tx.onerror = tx.onabort = (e) => reject(txFailed(tx, e));
   }), { probe: !pageOpen });
 }
 
@@ -2677,22 +3322,29 @@ export function probeLocalRecords(types, { live = true, pageOpen = false } = {})
 // orphan's (localdb.js dropCache), so both report here.
 let localGoneHook = null;
 let localStoreGone = false;
+let goneText = null; // what a refusal says instead, a save's too (saveFailure)
 export class LocalStoreGoneError extends Error {
   constructor() {
-    super('The app lost its connection to your records and is reloading. This was not saved.');
+    super(goneText ?? 'The app lost its connection to your records and is reloading. This was not saved.');
     this.name = 'LocalStoreGoneError';
   }
 }
 export function onLocalStoreGone(fn) {
   localGoneHook = fn;
   localStoreGone = false;
+  goneText = null;
 }
-// The same refusal, asked for by local-state.js itself.
-export function refuseLocalStore() { localStoreGone = true; }
-function localStoreDropped() {
-  if (localGoneHook && !localStoreGone) localStoreGone = localGoneHook() === true;
+// The same refusal, asked for by local-state.js itself, or by an erase that did
+// not finish, with its own message (local-policy.js eraseDevice).
+export function refuseLocalStore(text = null) {
+  localStoreGone = true;
+  goneText = text;
+}
+function localStoreDropped(how) {
+  if (localGoneHook && !localStoreGone) localStoreGone = localGoneHook(how) === true;
 }
 onCachedDbDropped(({ wiped } = {}) => { if (wiped) localStoreDropped(); });
+onWriteRefused((full) => localStoreDropped({ refused: true, full }));
 
 // --- NK (push notification key) provisioning (Task 6, docs/cloud-crypto.md
 // "The push key (NK)") -------------------------------------------------
@@ -2756,14 +3408,20 @@ export async function getSyncStatus(ctx) {
     // Its own meta key, so a later maybeSnapshot error can't mask it; cleared
     // when any snapshot lands or a new import starts. The seq-less
     // snapshotError fallback catches a rejection from before the key existed.
-    importRejected: meta.importRejected || (!!meta.snapshotError && meta.snapshotErrorSeq == null),
+    importRejected: meta.importRefused,
+    restoreBlocked: meta.restoreBlocked, // ...and syncing pauses because of it
+    importMerged: meta.importMerged,
     offline,
     authExpired,
     updateRequired,
     integrityErrors: meta.integrityErrors,
+    incompleteAt: meta.integrityErrors > 0 ? meta.lastSnapshotSeq : null, // the saved state that could not be read
+    storeFailed,
     snapshotError: meta.snapshotError || null,
     writeError: meta.writeError || null,
     clockSkewMs: meta.clockSkewMs || 0,
+    // A change with a mailbox key that could not be read, until a saved state replaces it.
+    inboxKeyUnread: meta.inboxKeyUnreadSeq > meta.lastSnapshotSeq,
     wedged: meta.syncWedged,
   };
 }
@@ -2775,17 +3433,20 @@ export async function describeSyncStatus(ctx) {
   // "Offline" for it is exactly the red herring this state exists to replace.
   parts.push(status.authExpired ? 'Session expired — re-authenticate' : status.offline ? 'Offline' : status.lastSyncedAt ? `Synced ${new Date(status.lastSyncedAt).toLocaleTimeString()}` : 'Not yet synced');
   if (status.pendingCount > 0) parts.push(`${status.pendingCount} pending`);
-  if (status.integrityErrors > 0) parts.push(`${status.integrityErrors} sync-integrity warning(s)`);
+  if (status.storeFailed) parts.push('Couldn\'t save changes from your other devices — this device may be full, free up some space');
+  // Not over a refused import: reopening loads nothing then (pullOnOpen).
+  if (status.integrityErrors > 0 && !status.importRejected) parts.push('Some of your account\'s records couldn\'t be loaded on this device — close the app and open it again');
   // 413 is the quota; any other permanent 4xx is a refusal we can't name, so
   // say the honest general thing rather than guessing "full".
   if (status.writeError) {
     parts.push(status.writeError.status === 413 ? 'Vault is full — new entries are not syncing' : 'Server refused this device\'s writes');
   }
-  if (status.snapshotError) parts.push('Vault too large to sync');
+  if (status.importRejected && !status.wedged) parts.push('The backup you restored is only on this device — open Backup & import in the app');
+  else if (status.snapshotError && !status.importRejected) parts.push('Vault too large to sync');
   // A reload is the fix under the writer gate; the reset hint would discard
   // the very writes the reload re-posts, so it is never shown alongside.
   if (status.updateRequired) parts.push('Update required — reload to keep syncing');
-  else if (status.wedged) parts.push('Sync paused after repeated failures — reset local sync to recover');
+  else if (status.wedged) parts.push('Sync has stopped — open Backup & import in the app');
   // A skewed clock silently reorders edits across devices. Say so: the merge
   // guards below keep the common case correct, but the user should fix the clock.
   if (Math.abs(status.clockSkewMs) > CLOCK_SKEW_WARN_MS) {

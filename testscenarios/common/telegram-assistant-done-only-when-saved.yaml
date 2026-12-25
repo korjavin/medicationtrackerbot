@@ -15,6 +15,8 @@ steps:
   - "Send \"by my usual I mean 2 eggs and toast\""
   - Switch Telegram messages to detailed and send "took my pill" for a due dose, then a question
   - Close the app while it is working on a message, and open it again a few minutes later
+  - "Send one message with two doses of the same medicine, one at a time that is still ahead (\"at 11 pm and at 10 pm yesterday\", sent shortly after midnight)"
+  - Open the app on two devices (or in two tabs), then send "took another ibuprofen" for an as-needed medicine and right after it "make that two"
 invariants:
   - "The answer is \"✅ Done.\" only if every dose, meal or reading in the message is in the app"
   - A dose the assistant could not log is answered with "Not saved" or "may not have been saved", never "Done"
@@ -26,12 +28,17 @@ invariants:
   - "When the assistant recorded one dose and named it twice, the confirmation says that one dose came up twice and was recorded once"
   - A second dose of an as-needed medicine is logged as a new dose
   - With private messages a question is answered with "Nothing new was saved. …", and no reply contains a health value, the message text or an error text
-  - "With detailed messages the app's own line \"✅ Updated in the app.\" confirms a save: it ends the answer when everything was saved, and is missing for a question, a failure or an answer that only claims a save"
+  - "With detailed messages the app's own line \"✅ Updated in the app.\" confirms a save: it ends the answer when everything was saved. A question, or an answer that only claims a save, ends with \"ℹ️ Your message didn't change anything in the app.\", never with both lines; a failure gets \"Not saved\" or \"may not have been saved\" and neither line"
+  - "With detailed messages, one that only teaches the assistant a preference ends with \"No health record was changed.\""
+  - "When two doses could not be logged at first and only one was logged after that, the answer is never \"Done\""
+  - "An assistant that ran out of steps before it saved anything never answers with a success of its own"
+  - An answer that wrongly claimed a save is not repeated as true in the answer to the next message
   - With private messages, a message that only teaches the assistant a preference is answered with "Noted. No health record was changed."
   - An interrupted message is never logged twice
-  - Reminders and their Take, Skip and Snooze buttons work as before
+  - With the app open twice, each message is logged once and answered once, and the second message is handled after the first
+  - Reminders and their Take, Skip and Snooze buttons work as before, and on a dose reminder also while a message sent earlier is still being worked on
 covered_by:
   web: web/cloud/js/tests/inbox-apply.test.js
   android: web/cloud/js/tests/inbox-apply.test.js  # shared web code, no native part
   ios: web/cloud/js/tests/inbox-apply.test.js  # shared web code, no native part
-source: [med-w6gx.55, med-w6gx.57, med-w6gx.60]
+source: [med-w6gx.55, med-w6gx.57, med-w6gx.60, med-w6gx.62, med-wedn, med-6t8a]

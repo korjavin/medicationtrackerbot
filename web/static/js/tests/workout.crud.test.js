@@ -93,7 +93,7 @@ describe('workout.js CRUD flows', () => {
         scheduled_time: '08:30',
         notification_advance_minutes: 20,
         training_goal: 'hypertrophy'
-      }]]);
+      }, { throwUnsure: true }]]);
       expect(window.WorkoutEdit.planDraft).toBeNull();
       expect(window.loadWorkoutGroups).toHaveBeenCalledTimes(1);
     } finally {
@@ -118,7 +118,7 @@ describe('workout.js CRUD flows', () => {
         name: 'Updated',
         scheduled_time: '07:45',
         active: false
-      })]]);
+      }), { throwUnsure: true }]]);
     } finally {
       cleanup();
     }
@@ -184,7 +184,7 @@ describe('workout.js CRUD flows', () => {
         name: 'Day A',
         rotation_order: 0,
         description: 'Push'
-      }]);
+      }, { throwUnsure: true }]);
     } finally {
       cleanup();
     }
@@ -236,7 +236,7 @@ describe('workout.js CRUD flows', () => {
         progression_rule: { type: 'double', increment_kg: 2.5 },
         // med-qj4.6.1: goal override; "" (From plan) is the default.
         training_goal: ''
-      }]);
+      }, { throwUnsure: true }]);
     } finally {
       cleanup();
     }

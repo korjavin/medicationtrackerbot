@@ -1161,7 +1161,7 @@ export const CATALOG = [
             "medium",
             "strict"
           ],
-          "description": "How to reconcile this medication on timezone change. Empty defaults to medium."
+          "description": "How to reconcile this medication on timezone change. Empty defaults to flexible."
         }
       }
     }
@@ -1188,7 +1188,7 @@ export const CATALOG = [
     "path": "/api/history",
     "risk": "read",
     "description": "List intake log rows over a recent window, filterable by med_id. Each row's status is one of 'PENDING' (not yet due), 'TAKEN' (logged), 'SKIPPED' (user explicitly skipped), or 'MISSED' (passed without action). Use this to find intake_id values for medications.snooze / medications.skip / medications.cancel_intake.",
-    "response_summary": "JSON array of IntakeLog rows with id, medication_id, scheduled_at (RFC3339), taken_at (RFC3339 or null), status (PENDING|TAKEN|SKIPPED|MISSED).",
+    "response_summary": "JSON array of IntakeLog rows with id, medication_id, scheduled_at (RFC3339), taken_at (RFC3339 or null), taken_ago (how long ago that was, counted at the answer's counted_at), status (PENDING|TAKEN|SKIPPED|MISSED).",
     "params_schema": {
       "type": "object",
       "properties": {
@@ -1203,7 +1203,7 @@ export const CATALOG = [
         }
       }
     },
-    "response_example": "[\n  {\"id\": 5012, \"medication_id\": 1, \"scheduled_at\": \"2026-04-29T10:00:00Z\", \"taken_at\": \"2026-04-29T10:05:00Z\", \"status\": \"TAKEN\"},\n  {\"id\": 5013, \"medication_id\": 1, \"scheduled_at\": \"2026-05-06T10:00:00Z\", \"taken_at\": null, \"status\": \"PENDING\"}\n]"
+    "response_example": "[\n  {\"id\": 5012, \"medication_id\": 1, \"scheduled_at\": \"2026-04-29T10:00:00Z\", \"taken_at\": \"2026-04-29T10:05:00Z\", \"taken_ago\": \"14 h 5 min ago\", \"status\": \"TAKEN\"},\n  {\"id\": 5013, \"medication_id\": 1, \"scheduled_at\": \"2026-05-06T10:00:00Z\", \"taken_at\": null, \"status\": \"PENDING\"}\n]"
   },
   {
     "id": "medications.intake.delete",
@@ -1211,8 +1211,8 @@ export const CATALOG = [
     "method": "POST",
     "path": "/api/medications/delete-intake",
     "risk": "write",
-    "description": "Delete future PENDING intakes (e.g. accidentally created doses). Each id must be PENDING and scheduled in the future; otherwise it is silently skipped to protect history. Use medications.history to find candidate ids first.",
-    "response_summary": "Object {status:\"deleted\", deleted_count, requested_count}.",
+    "description": "SKIPS the named coming doses. It never deletes a planned dose: each one stays in the history as skipped, sends no reminder, leaves the stock as it is, and the person can set it back in the app before its time. Tell the person \"skipped\", with the medicine and the time of each dose from the answer. A dose already taken is not changed: the answer names it with status TAKEN and its taken_at, so say that it is recorded as taken, when, and that it can be set back in the app. To stop a medicine, offer to archive it or to give it an end date (medications.update), never a row of skips. Find the ids with medications.doses.list.",
+    "response_summary": "Object {status, skipped_count, requested_count, doses: [{medication, scheduled_at, status, taken_at?, taken_ago?}]}. status is 'skipped' when any dose was skipped, else 'unchanged'. doses lists each dose skipped (SKIPPED) and each named one already taken (TAKEN, with taken_at). An id in neither was not found or not an open coming dose: nothing was written for it.",
     "required": [
       "intake_ids"
     ],
@@ -1225,12 +1225,16 @@ export const CATALOG = [
         "intake_ids": {
           "type": "array",
           "items": {
-            "type": "integer"
+            "type": [
+              "string",
+              "integer"
+            ]
           },
-          "description": "One or more PENDING intake ids whose scheduled_at is in the future. Past or non-PENDING intakes are silently skipped to preserve history. The scheduler recreates regular doses on schedule."
+          "description": "The occId of each coming dose to skip, from medications.doses.list. Only an open dose whose time is still ahead; any other id is passed over, and the counts show it."
         }
       }
-    }
+    },
+    "response_example": "{\"status\": \"skipped\", \"skipped_count\": 1, \"requested_count\": 1, \"doses\": [{\"medication\": \"Metformin\", \"scheduled_at\": \"2026-10-24T07:00:00.000Z\", \"status\": \"SKIPPED\"}]}"
   },
   {
     "id": "medications.intake.update",
@@ -1309,7 +1313,7 @@ export const CATALOG = [
     "path": "/api/medications",
     "risk": "read",
     "description": "List the user's medications. By default returns only active medications; pass archived=true for the full set. Use this to find an existing medication's id before update/delete/restock.",
-    "response_summary": "JSON array of Medication rows with id, name, dosage, schedule, archived, supplement, start_date, end_date, inventory_count, rxcui, normalized_name, and optional read-only ema (a saved EU register reference {for_name, substances, revision, data_date, sha256}; dated, not a verification; meaningful only while for_name equals name).",
+    "response_summary": "JSON array of Medication rows with id, name, dosage, schedule, archived, supplement, start_date, end_date, last_taken_at (RFC3339 or null), last_taken_ago (how long ago that was, counted at the answer's counted_at), inventory_count, rxcui, normalized_name, and optional read-only ema (a saved EU register reference {for_name, substances, revision, data_date, sha256}; dated, not a verification; meaningful only while for_name equals name).",
     "params_schema": {
       "type": "object",
       "properties": {
@@ -1319,7 +1323,7 @@ export const CATALOG = [
         }
       }
     },
-    "response_example": "[\n  {\"id\": 1, \"name\": \"Mounjaro\", \"dosage\": \"5 mg\", \"schedule\": \"{\\\"type\\\":\\\"weekly\\\",\\\"days\\\":[6],\\\"times\\\":[\\\"10:00\\\"]}\", \"archived\": false, \"supplement\": false, \"start_date\": \"2026-05-09T00:00:00Z\", \"end_date\": null, \"inventory_count\": 4, \"rxcui\": \"2601723\", \"normalized_name\": \"tirzepatide\"}\n]"
+    "response_example": "[\n  {\"id\": 1, \"name\": \"Mounjaro\", \"dosage\": \"5 mg\", \"schedule\": \"{\\\"type\\\":\\\"weekly\\\",\\\"days\\\":[6],\\\"times\\\":[\\\"10:00\\\"]}\", \"archived\": false, \"supplement\": false, \"start_date\": \"2026-05-09T00:00:00Z\", \"end_date\": null, \"last_taken_at\": \"2026-05-16T10:05:00Z\", \"last_taken_ago\": \"3 days 2 h ago\", \"inventory_count\": 4, \"rxcui\": \"2601723\", \"normalized_name\": \"tirzepatide\"}\n]"
   },
   {
     "id": "medications.log_past",
@@ -1327,8 +1331,8 @@ export const CATALOG = [
     "method": "POST",
     "path": "/api/medications/log-past",
     "risk": "write",
-    "description": "Record a single past medication intake. SIDE EFFECTS: decrements inventory_count and emits a change event. Use for retroactive logging only — to add future doses, use medications.create with a schedule instead. Find the medication_id via medications.list first.",
-    "response_summary": "IntakeLog object with id, medication_id, scheduled_at, taken_at, status.",
+    "description": "Record a single dose of an as-needed medication, or an extra dose of one with planned doses. SIDE EFFECTS: decrements inventory_count and emits a change event. To add future doses, use medications.create with a schedule instead. Find the medication_id via medications.list first. For a medication with planned doses it is refused and nothing is saved unless the call has \"extra\": true. To record a planned dose, also a past one, use medications.doses.act with action \"take\" on the dose from medications.doses.list. If the answer has open_planned_dose, a planned dose near this time is still open. When the person did not clearly say that this was an extra one, ask whether it was that dose, and change nothing until they answer. If it was, do BOTH, or it counts as two doses: medications.confirm_schedule with scheduled_at = its planned_at, medication_ids = [medication_id] and taken_at = this log's taken_at; then medications.intake.update setting this log's id to SKIPPED (not medications.cancel_intake, which leaves it as an open dose). If it was an extra dose, do nothing more.",
+    "response_summary": "IntakeLog object with id, medication_id, scheduled_at, taken_at, taken_ago, status; plus open_planned_dose {occ_id, planned_at} when a planned dose of the same medication near taken_at is still open, absent otherwise.",
     "required": [
       "medication_id",
       "taken_at"
@@ -1347,9 +1351,14 @@ export const CATALOG = [
         "taken_at": {
           "type": "string",
           "description": "RFC3339 timestamp the dose was taken"
+        },
+        "extra": {
+          "type": "boolean",
+          "description": "true: the person clearly said that this was an extra dose, or no planned dose fits. Required for a medication with planned doses; as-needed medications don't need it"
         }
       }
-    }
+    },
+    "response_example": "{\"id\": \"intake-manual-1777450000000-482913\", \"medication_id\": 1, \"scheduled_at\": \"2026-04-29T08:05:00.000Z\", \"taken_at\": \"2026-04-29T08:05:00.000Z\", \"taken_ago\": \"25 min ago\", \"status\": \"TAKEN\", \"source\": \"schedule\", \"open_planned_dose\": {\"occ_id\": \"intake-1-1777449600\", \"planned_at\": \"2026-04-29T08:00:00.000Z\"}}"
   },
   {
     "id": "medications.next_intake",
@@ -1370,7 +1379,7 @@ export const CATALOG = [
       "id"
     ],
     "risk": "write",
-    "description": "Record pills added to a medication (a refill in its stock ledger), increasing its inventory_count. inventory_count is derived: the last count + refills since − doses taken since.",
+    "description": "Record pills added to a medication (a refill in its stock ledger), increasing its inventory_count. Every new box goes here, also for an archived medication, which stays archived. inventory_count is derived: the last count + refills since − doses taken since.",
     "response_summary": "Object {status:\"restocked\", quantity_added, inventory_count}.",
     "required": [
       "id",
@@ -1495,8 +1504,8 @@ export const CATALOG = [
     "method": "POST",
     "path": "/api/medications/trigger-next-intake",
     "risk": "write",
-    "description": "Confirm the user's next upcoming dose immediately (within a 12-hour window). Useful for \"I'm taking it now, mark it taken early\". Returns 404 if nothing is scheduled in the next 12 hours.",
-    "response_summary": "Object {status:\"confirmed\", scheduled_at, taken_at, medication_count, medication_names[]}."
+    "description": "Do not use: stores nothing. Always answers with an error that names the open doses. To record a dose that was taken, also one taken early, find its occId with medications.doses.list and call medications.doses.act with action \"take\".",
+    "response_summary": "Always an error naming the doses that are due and the next ones ahead; nothing is stored."
   },
   {
     "id": "medications.tz_plan.approve",
@@ -1547,21 +1556,13 @@ export const CATALOG = [
       "id"
     ],
     "risk": "write",
-    "description": "Update a medication via FULL REPLACEMENT (not partial update). The schema marks name, dosage, schedule as required because they cannot be sent empty; every other field decodes to a zero value (false / empty string / null) and OVERWRITES the stored row. Required workflow: (1) call medications.list to fetch the current row, (2) mutate only the field(s) you want to change, (3) send the merged COMPLETE object back. Use this to archive (set archived=true), rename, or change schedule. Sending a partial body will silently clear fields you didn't include.",
-    "response_summary": "Object {status:\"updated\"}.",
+    "description": "Change a medication: dosage, schedule, name, course dates, archive (archived=true). Send only what the user asked to change: only the fields you send change; null clears a course date, the pack size or the stock tracking. The id comes from medications.list. The answer's changed lists each changed field with its old and new value: tell the user what changed from it. An empty changed means nothing changed: say so. A new box is never an update: use medications.restock.",
+    "response_summary": "Object {status:\"updated\", changed:[{field, old, new}], inventory_count}; changed is empty when nothing changed, inventory_count is the stock now (null = not tracked).",
     "required": [
-      "id",
-      "name",
-      "dosage",
-      "schedule"
+      "id"
     ],
     "body_schema": {
       "type": "object",
-      "required": [
-        "name",
-        "dosage",
-        "schedule"
-      ],
       "properties": {
         "name": {
           "type": "string"
@@ -1575,7 +1576,7 @@ export const CATALOG = [
         },
         "archived": {
           "type": "boolean",
-          "description": "Set true to archive (also clears pending intakes); set false to keep active"
+          "description": "true archives the medication (also clears pending intakes); false brings an archived one back, only when the person clearly wants to take it again"
         },
         "supplement": {
           "type": [
@@ -1587,13 +1588,15 @@ export const CATALOG = [
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "description": "null clears the date"
         },
         "end_date": {
           "type": [
             "string",
             "null"
-          ]
+          ],
+          "description": "null clears the date: the course has no end"
         },
         "inventory_count": {
           "type": [
@@ -1607,19 +1610,19 @@ export const CATALOG = [
             "integer",
             "null"
           ],
-          "description": "Optional pills per pack (offers a one-tap +1 pack refill); omit to keep, null to clear"
+          "description": "Optional pills per pack (offers a one-tap +1 pack refill); null clears it"
         },
         "tz_shift_policy": {
           "type": "string",
           "enum": [
-            "",
             "flexible",
             "medium",
             "strict"
           ]
         }
       }
-    }
+    },
+    "response_example": "{\"status\":\"updated\",\"changed\":[{\"field\":\"dosage\",\"old\":\"5 mg\",\"new\":\"7.5 mg\"}],\"inventory_count\":20}"
   },
   {
     "id": "trackers.history",
@@ -1652,7 +1655,7 @@ export const CATALOG = [
     "path": "/api/trackers",
     "risk": "read",
     "description": "List the user's active trackers (e.g. water 8/day, coffee at most 3/day, stretching 3/week) with current-period progress. Use it to find a tracker's id/name before trackers.log or trackers.history, and to answer questions about a tracker (\"did I drink this week?\") — read progress, don't log.",
-    "response_summary": "JSON array of trackers, oldest first: id, name, emoji, kind (count|check), unit (null when unset), step (default tap amount for count), target{op: atLeast|atMost, value, period: day|week|month, days?}, reminder ({time} or null), archived, createdAt, progress{total, target, met} for the current day/ISO week/month in the account time zone. atMost (a limit) counts slips: with no logs it is met, and progress also carries cleanDays — consecutive local days ending today with nothing logged, back to the creation day (0 = slipped today). A streak (\"hold N days\") is an atMost 0 limit whose target also carries days (1-366): its progress adds bestDays (longest clean run since creation, current run included) and goal{days, achieved} — achieved = bestDays \u003e= days, so a later slip resets cleanDays but never un-achieves the goal. todayLogs: today's logs newest first (count: {id, trackerId, at, amount} per tap; check: today's {id, trackerId, date, done} when done) — a log id feeds trackers.unlog. earlierLogs: the 5 newest logs before today, same shape, newest first (also unlog-able). day/timeZone: the account-local day those numbers describe.",
+    "response_summary": "JSON array of trackers, oldest first: id, name, emoji, kind (count|check), unit (null when unset), step (default tap amount for count), target{op: atLeast|atMost, value, period: day|week|month, days?}, reminder ({time} or null), archived, createdAt, progress{total, target, met} for the current day/ISO week/month in the account time zone. atMost (a limit) counts slips: with no logs it is met, and progress also carries cleanDays — consecutive local days ending today with nothing logged, back to the creation day (0 = slipped today). A streak (\"hold N days\") is an atMost 0 limit whose target also carries days (1-366): its progress adds bestDays (longest clean run since creation, current run included) and goal{days, achieved} — achieved = bestDays \u003e= days, so a later slip resets cleanDays but never un-achieves the goal. todayLogs: today's logs newest first (count: {id, trackerId, at, amount} per tap; check: today's {id, trackerId, date, done} when done) — a log id feeds trackers.unlog. earlierLogs: the 5 newest logs before today, same shape, newest first (also unlog-able). day: the account-local day those numbers describe.",
     "response_example": "[\n  {\"id\": \"tracker-1783339200000_k3j9x2ab\", \"name\": \"Water\", \"emoji\": \"💧\", \"kind\": \"count\", \"unit\": \"glass\", \"step\": 1, \"target\": {\"op\": \"atLeast\", \"value\": 8, \"period\": \"day\"}, \"reminder\": null, \"archived\": false, \"createdAt\": \"2026-07-06T12:00:00.000Z\", \"progress\": {\"total\": 3, \"target\": 8, \"met\": false}},\n  {\"id\": \"tracker-1783339300000_p0q8w1cd\", \"name\": \"Stretching\", \"emoji\": \"🧘\", \"kind\": \"check\", \"unit\": null, \"step\": 1, \"target\": {\"op\": \"atLeast\", \"value\": 3, \"period\": \"week\"}, \"reminder\": {\"time\": \"20:00\"}, \"archived\": false, \"createdAt\": \"2026-07-06T12:01:40.000Z\", \"progress\": {\"total\": 1, \"target\": 3, \"met\": false}}\n]"
   },
   {

@@ -10,7 +10,10 @@ import {
     afterEach, beforeEach, describe, expect, it, vi
 } from 'vitest';
 import { loadFrontendEnv, createMockResponse } from './helpers/frontend-harness.js';
-import { localRecordsPort, onLocalStoreGone, readAllLocalRecords } from '../../../cloud/js/sync.js';
+import {
+    localRecordsPort, onLocalStoreGone, readAllLocalRecords, saveFailure
+} from '../../../cloud/js/sync.js';
+import { allowStores, cachedDb, dropCachedDb, openDb } from '../../../cloud/js/localdb.js';
 import { cancelReminderRecompute } from '../../../cloud/js/reminders.js';
 import { materializationSettled } from '../../../cloud/js/apishim.js';
 import { allowConsoleNoise } from './helpers/setup.js';
@@ -79,7 +82,7 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
         const s = { state: undefined, locked: false, ops: ['shell.ops', 'local.state', 'local.reset'], calls: [], on: {} };
         s.call = vi.fn(async (op, args) => {
             s.calls.push(args?.set ? `${op}:${args.set}` : op);
-            if (s.locked) throw new Error('locked'); // before any op is looked at (MainActivity.kt onBridge, Shell.swift)
+            if (s.locked && op !== 'app.restart') throw new Error('locked'); // before any op is looked at (MainActivity.kt onBridge, Shell.swift)
             if (s.on[op]) {
                 const answer = await s.on[op](args);
                 if (answer !== undefined) return answer;
@@ -93,12 +96,44 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
                     if (!['none', 'has-data', 'lost'].includes(args.set)) throw new Error('invalid state');
                     s.state = args.set;
                 }
-                return { state: s.state ?? 'none' };
+                if (args?.noted === true) s.note = false;
+                return { state: s.state ?? 'none', ...(s.ops.includes('app.restart') && { restarts: s.restarts, note: s.note, ...(s.full && { full: true }) }) };
+            }
+            if (op === 'app.restart') {
+                if (!s.ops.includes(op)) throw new Error('unsupported: app.restart');
+                if (!args?.fresh && !args?.quiet) { s.note = true; s.nextFull = args?.full === true; } // quiet keeps what is owed
+                s.next = args?.fresh ? 2 : Math.min(s.restarts + 1, 3);
+                return new Promise(() => {});
             }
             return true;
         });
         return s;
     }
+
+    // The shell of bd med-4kmt.19 (AppRestart.kt, LocalState.kt, MainActivity.kt;
+    // contract in Zulip post 111201; the process's age is left out): accepted,
+    // app.restart never answers and stops the page; refused, it answers with an
+    // error before that and changes nothing. local.state's `restarts` belongs to
+    // the process, `note` is on the phone's disk until { noted: true }.
+    function canRestart() {
+        Object.assign(shell, { restarts: 0, note: false, next: 0 });
+        shell.ops.push('app.restart');
+    }
+    const restarts = () => shell.call.mock.calls.filter(([op]) => op === 'app.restart').map(([, args]) => args);
+    const noted = () => shell.call.mock.calls.filter(([op, args]) => op === 'local.state' && args?.noted).length;
+    // The new process: sessionStorage ended with the old one.
+    async function bootRestarted(left) {
+        shell.restarts = shell.next;
+        shell.full = shell.nextFull;
+        session.clear();
+        await boot(left);
+    }
+    // Every opening of the record database from here on.
+    function countOpens() {
+        const opened = vi.spyOn(Object.getPrototypeOf(indexedDB), 'open'); // the browser's own, under the page's guard
+        return () => opened.mock.calls.filter(([name]) => name === 'medtracker-cloud').length;
+    }
+    const pause = (ms) => new Promise((done) => { setTimeout(done, ms); });
 
     beforeEach(async () => {
         allowConsoleNoise(); // location.reload is a jsdom "not implemented" error
@@ -116,17 +151,33 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
         }
     });
 
-    afterEach(() => {
-        closePage();
-        vi.restoreAllMocks();
-        vi.unstubAllGlobals();
+    afterEach(async () => {
+        vi.useRealTimers(); // a test that failed under fake ones must not hang the rest
+        try {
+            await closePage();
+        } finally {
+            vi.restoreAllMocks();
+            vi.unstubAllGlobals();
+        }
     });
 
-    function closePage() {
-        onLocalStoreGone(null); // the module outlives the page here; a real page's dies with it
-        cancelReminderRecompute({ accountId: 'local' });
-        env?.cleanup();
-        env = null;
+    // The screen of a loss draws only once it knows what the app's log can bring
+    // back, and again after a try that failed. A closed page has nothing to draw
+    // on, so it closes after that, or once the page is about to go (bd med-g3t9).
+    const drawn = () => {
+        const title = env.window.document.querySelector('.wg-held h1')?.textContent;
+        return (!!title && title !== 'Bringing your records back') || shell.locked || reload.mock.calls.length + restarts().length > 0;
+    };
+    async function closePage() {
+        try {
+            if (env && verdict === 'lost') await vi.waitFor(() => expect(drawn(), 'the loss screen is drawn').toBe(true), { timeout: 5000 });
+        } finally {
+            onLocalStoreGone(null); // the module outlives the page here; a real page's dies with it
+            allowStores(); // so does the factory
+            cancelReminderRecompute({ accountId: 'local' });
+            env?.cleanup();
+            env = null;
+        }
     }
 
     // Outside boot(): vitest never lets go of a vi.fn, and one made there would
@@ -143,24 +194,27 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
 
     // One app open. Resolves once the start check has its verdict and, for a
     // normal start, the app is ready.
-    async function boot() {
-        closePage();
+    // left: in local storage, by an earlier page.
+    async function boot(left = {}) {
+        await closePage();
+        verdict = null;
         writes.length = 0;
         shell.calls.length = 0;
         const { replace, schedule, permission, safeToast, ...mocks } = pageMocks();
         reload = mocks.reload;
         env = loadFrontendEnv();
         const { window } = env;
+        for (const [key, value] of Object.entries(left)) window.localStorage.setItem(key, value);
         window.fetch = globalThis.fetch;
         vi.stubGlobal('window', window);
-        let listed = null; // native/index.js has(): one answer per page, a refusal is an empty list
+        let listed = null; // native/index.js has(): one answer per page; a refusal is a "no" and is not kept
         const notifications = {
             isSupported: () => true,
             copy: { device: 'phone' }, // native/local-notifications.js, Android
             schedule,
             permission,
             onAction: (fn) => window.document.addEventListener('wg:notification-action', () => fn()),
-            __native: { platform: 'android', call: shell.call, has: async (op) => (await (listed ??= shell.call('shell.ops').catch(() => []))).includes(op) },
+            __native: { platform: 'android', call: shell.call, has: async (op) => (await (listed ??= shell.call('shell.ops').catch(() => { listed = null; return []; }))).includes(op) },
         };
         appLog.attach(notifications.__native);
         window.LocalNotifications = notifications;
@@ -180,7 +234,7 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
                 }
                 if (spec !== '/js/local-policy.js') return mod;
                 const win = {
-                    LocalNotifications: notifications, location: { reload }, document: window.document,
+                    LocalNotifications: notifications, location: { reload }, document: window.document, localStorage: window.localStorage,
                     sessionStorage: {
                         getItem: (k) => session.get(k) ?? null, setItem: (k, v) => { session.set(k, v); }, removeItem: (k) => { session.delete(k); },
                     },
@@ -188,7 +242,7 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
                 };
                 return {
                     ...mod,
-                    checkStore: async () => { const v = await mod.checkStore({ win }); resolve(v); return v; },
+                    checkStore: async ({ onSlow }) => { const v = await mod.checkStore({ win, onSlow }); resolve(v); return v; },
                     showReloadNoteOnce: (store) => mod.showReloadNoteOnce(store, { win }),
                 };
             };
@@ -198,8 +252,9 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
         if (verdict === 'start') {
             await window.MedTrackerCloudReady;
             await egressSettled(shell.call);
-            await vi.waitFor(() => expect(schedule).toHaveBeenCalled());
-            await materializationSettled();
+            // Reminders set, or the app's log told of a loss and the page leaves.
+            await vi.waitFor(() => expect(schedule.mock.calls.length + (shell.state === 'lost' ? reload.mock.calls.length : 0)).toBeGreaterThan(0));
+            if (schedule.mock.calls.length) await materializationSettled();
         }
         return window;
     }
@@ -227,7 +282,7 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
         await appLog.sent(); // a write of this page must not land in the next one's `writes`
     }
     async function loseDatabase() {
-        closePage();
+        await closePage();
         await deleteDb();
     }
     // Held: the app never becomes ready and has no API, whatever wakes the page.
@@ -270,7 +325,8 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
         env = null;
         await boot();
         await expectHeld('lost');
-        first.cleanup();
+        await closePage();
+        env = first; // closed after the test
     });
 
     it('a lost database holds the page even when the shell cannot store "lost"', async () => {
@@ -505,7 +561,9 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
 
         await startNewAfterLoss({ win });
         expect(shell.calls.filter((c) => c === 'local.reset')).toHaveLength(2);
-        expect(shell.call).not.toHaveBeenCalledWith('local.reset', expect.anything());
+        // Only here: the log and the damaged database the shell set aside stay (bd med-4kmt.22).
+        const both = ['local.reset', { keep: true, keepLog: true }];
+        expect(shell.call.mock.calls.filter(([op]) => op === 'local.reset')).toEqual([both, both]);
         expect(shell.state).toBe('none');
         expect(replace).toHaveBeenCalledWith('/');
         expect(window.localStorage.getItem('wg.health.anchors')).toBeNull();
@@ -592,17 +650,128 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
             expect(shell.state).toBe('none');
         });
 
-        it('killed between the clear and local.reset: no loss', async () => {
+        it('killed after the clear: no loss', async () => {
             await withRecords();
             const killed = new Promise((resolve) => {
-                shell.on['local.reset'] = () => { resolve(); return new Promise(() => {}); };
+                env.window.CloudVault.eraseDevice({ win: { ...eraseWin(), location: { replace: resolve } } });
             });
-            env.window.CloudVault.eraseDevice({ win: eraseWin() });
             await killed;
+            expect(await rows()).toEqual([]);
             delete shell.on['local.reset'];
             await boot();
             expect(verdict).toBe('start');
             expect(shell.state).toBe('none');
+        });
+
+        // bd med-4kmt.22: the shell could not store the state, or delete a damaged database it had set aside.
+        const NOT_FINISHED = 'The erase did not finish: some of your data may still be on this phone. If the phone is full, free up some space. Try again.';
+        const eraseFromSettings = async () => {
+            const { window } = env;
+            window.safeConfirm = vi.fn(async () => true);
+            await window.loadSettings();
+            window.document.getElementById('importexport-local-erase-btn').click();
+        };
+
+        it.each([
+            ['is locked', () => { throw new Error('locked'); }],
+            ['does not answer', () => new Promise(() => {})],
+        ])('a phone that %s in the middle: Settings says that it did not finish, the records stay, and a second tap erases', async (_, answer) => {
+            await withRecords();
+            const before = await rawRows();
+            shell.on['local.reset'] = answer;
+            await eraseFromSettings();
+            const error = env.document.getElementById('importexport-local-erase-error');
+            await vi.waitFor(() => expect(error.hidden).toBe(false), { timeout: 20000 });
+            expect(error.textContent).toBe("The erase did not finish. Your records are still on this phone, but some of the app's other data may already be gone. Try again.");
+            expect(await rawRows()).toEqual(before);
+            delete shell.on['local.reset'];
+            env.document.getElementById('importexport-local-erase-btn').click();
+            await vi.waitFor(async () => expect(await rawRows()).toEqual([]), { timeout: 5000 });
+            expect(error.hidden).toBe(true);
+        }, 40000);
+
+        it('a shell that fails its part: Settings says it did not finish, and nothing writes until a later try ends it', async () => {
+            await withRecords();
+            shell.on['local.reset'] = () => { throw new Error('write failed'); };
+            await eraseFromSettings();
+            const error = env.document.getElementById('importexport-local-erase-error');
+            await vi.waitFor(() => expect(error.hidden).toBe(false));
+            expect(error.textContent).toBe(NOT_FINISHED);
+            expect(await rawRows()).toEqual([]);
+
+            writes.length = 0;
+            shell.calls.length = 0;
+            env.window.safeAlert = vi.fn();
+            env.window.safeToast.mockClear();
+            await addWeight();
+            expect([...env.window.safeAlert.mock.calls, ...env.window.safeToast.mock.calls].map(([text]) => text)).toEqual([NOT_FINISHED]);
+            // A save or delete the full disk refused while the erase failed: this text, nothing added.
+            const full = new DOMException('Quota exceeded', 'QuotaExceededError');
+            for (const opts of [{}, { deleting: true }]) {
+                expect(saveFailure(full, opts)).toMatchObject({ message: NOT_FINISHED, saveUnsure: true, phoneFull: true });
+            }
+            env.document.dispatchEvent(new env.window.Event('visibilitychange')); // reminders and the dose writers behind them
+            env.document.dispatchEvent(new env.window.CustomEvent('wg:local-reminders-reschedule'));
+            await new Promise((r) => { setTimeout(r, 50); });
+            expect(writes).toEqual([]);
+            expect(await rawRows()).toEqual([]);
+            expect(shell.calls.filter((c) => c === 'notifications.schedule' || c.startsWith('local.state:') || c.startsWith('log.'))).toEqual([]);
+
+            await expect(env.window.CloudVault.exportAll()).rejects.toThrow(NOT_FINISHED);
+            await expect(env.window.CloudVault.importAll(JSON.stringify(VAULT_FIXTURE))).rejects.toThrow(NOT_FINISHED);
+            expect(await rawRows()).toEqual([]);
+
+            // Also when the phone takes no state either: "nothing was erased" would be false by now.
+            shell.on['local.state'] = () => { throw new Error('locked'); };
+            shell.on['local.reset'] = () => { throw new Error('locked'); };
+            await expect(env.window.CloudVault.eraseDevice({ win: eraseWin() })).rejects.toThrow(NOT_FINISHED);
+            expect(await rawRows()).toEqual([]);
+
+            delete shell.on['local.state'];
+            delete shell.on['local.reset'];
+            const win = eraseWin();
+            expect((await env.window.CloudVault.eraseDevice({ win })).erased).toBe(true);
+            expect(win.location.replace).toHaveBeenCalledWith('/');
+            for (const [, args] of shell.call.mock.calls.filter(([op]) => op === 'local.reset')) expect(args?.keep).toBeUndefined();
+            await boot();
+            expect(verdict).toBe('start');
+            expect(shell.state).toBe('none');
+        });
+
+        it('closed after that message: Settings of the empty app erases what was left', async () => {
+            await withRecords();
+            shell.on['local.reset'] = () => { throw new Error('write failed'); };
+            await expect(env.window.CloudVault.eraseDevice({ win: eraseWin() })).rejects.toThrow(NOT_FINISHED);
+            delete shell.on['local.reset'];
+            await boot();
+            expect(verdict).toBe('start');
+            expect(shell.state).toBe('none');
+            expect(shell.calls).not.toContain('local.reset'); // never by itself
+            await eraseFromSettings();
+            await vi.waitFor(() => expect(shell.calls).toContain('local.reset'));
+            expect(env.document.getElementById('importexport-local-erase-error').hidden).toBe(true);
+        });
+
+        it('a shell without local.reset erases as before', async () => {
+            await withRecords();
+            shell.on['local.reset'] = () => { throw new Error('unsupported: local.reset'); };
+            const win = eraseWin();
+            expect((await env.window.CloudVault.eraseDevice({ win })).erased).toBe(true);
+            expect(win.location.replace).toHaveBeenCalledWith('/');
+            await boot();
+            expect(await env.window.apiCall('/api/weight?days=0&limit=10')).toEqual([]);
+        });
+
+        it('no shell (a browser) erases as before', async () => {
+            await withRecords();
+            const win = { ...eraseWin(), LocalNotifications: undefined };
+            appLog.lost(); // the shell of this suite, which a browser does not have, keeps its log
+            shell.calls.length = 0;
+            expect((await env.window.CloudVault.eraseDevice({ win })).erased).toBe(true);
+            expect(win.location.replace).toHaveBeenCalledWith('/');
+            expect(shell.calls).not.toContain('local.reset');
+            await boot();
+            expect(await env.window.apiCall('/api/weight?days=0&limit=10')).toEqual([]);
         });
 
         // A full phone (MainActivity.kt, LocalState.set: commit() fails): every
@@ -667,10 +836,13 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
             expect(shell.state).toBe('lost');
         });
 
-        it('a full phone whose state is none already: erases', async () => {
+        it('a full phone whose state is none already: the shell\'s part fails, so not erased; with space it is', async () => {
             await boot();
             phoneFull();
             const win = eraseWin();
+            await expect(env.window.CloudVault.eraseDevice({ win })).rejects.toThrow(NOT_FINISHED);
+            expect(win.location.replace).not.toHaveBeenCalled();
+            phoneHasSpace();
             await env.window.CloudVault.eraseDevice({ win });
             expect(win.location.replace).toHaveBeenCalledWith('/');
         });
@@ -843,6 +1015,338 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
             await boot();
             expect(verdict).toBe('start');
             expect(screen()).toBeNull();
+        });
+
+        // DL12-DL16: the app's own log outlived the loss (bd med-4kmt.14.6).
+        // Every way through the rebuild itself: cloud.local-log.test.js.
+        describe('the app kept the records', () => {
+            const title = () => screen()?.querySelector('h1').textContent;
+            const DL12 = 'Bringing your records back';
+            const DL13 = 'Your records aren’t back yet';
+            const DL14 = 'Your records are still on this phone';
+            const DL15 = 'Some of your records can be brought back';
+            const comes = (heading) => vi.waitFor(() => expect(title()).toBe(heading), { timeout: 3000 });
+            // As the person sees it; the drawn titles, in their order.
+            let seen;
+            async function lostWithLog(change = () => {}, left) {
+                await withRecords();
+                await closePage();
+                await deleteDb({ before: true }); // the log stays
+                change(appLog.log);
+                await boot(left);
+                expect(verdict).toBe('lost');
+                seen = [];
+                const note = () => { if (env && title() && seen.at(-1) !== title()) seen.push(title()); };
+                note();
+                new env.window.MutationObserver(note).observe(env.window.document.body, { childList: true, subtree: true, characterData: true });
+            }
+            // log[op] fails until the returned function is called.
+            function failing(op, error = 'read failed') {
+                const { log } = appLog;
+                const real = log.answer;
+                log.answer = (asked, args) => { if (asked === op) throw new Error(error); return real(asked, args); };
+                return () => { log.answer = real; };
+            }
+            // How often the log was read; shell.calls does not see the log's ops.
+            function reads() {
+                const { log } = appLog;
+                const real = log.answer;
+                let count = 0;
+                log.answer = (asked, args) => { if (asked === 'log.read') count += 1; return real(asked, args); };
+                return () => count;
+            }
+            const weights = async () => (await env.window.apiCall('/api/weight?days=0&limit=10')).map((r) => r.weight);
+            async function expectBack() {
+                await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1), { timeout: 5000 });
+                expect(shell.state).toBe('has-data');
+                await boot();
+                expect(verdict).toBe('start');
+                expect(await weights()).toEqual([80]);
+            }
+            const plain = () => { // never how the app does it
+                expect(text()).not.toMatch(/\b(log|logs|copy|copies)\b/i);
+                expect(text()).toContain('on this phone');
+            };
+
+            it('DL12: no question and no button, at least 0.6 s, then Today', async () => {
+                await lostWithLog();
+                await comes(DL12);
+                const from = Date.now();
+                expect(text()).toContain('The app’s storage on this phone was emptied, but the app kept your records. You didn’t do anything wrong.');
+                expect(text()).toContain('Keep the app open until it finishes.');
+                plain();
+                expect(buttons()).toEqual(['Bringing them back…']);
+                expect(screen().querySelector('button').disabled).toBe(true);
+                expect(screen().querySelectorAll('li, .wg-facts')).toHaveLength(0);
+                expect(focused()).toBe(screen().querySelector('h1'));
+                await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1), { timeout: 5000 });
+                expect(Date.now() - from).toBeGreaterThan(500);
+                expect(seen).toEqual([DL12]);
+                await expectBack();
+            });
+
+            it('DL13: it failed; a restart fails again; Try again shows DL12 and brings them back', async () => {
+                let works;
+                await lostWithLog(() => { works = failing('log.read'); });
+                await comes(DL13);
+                expect(seen).toEqual([DL12, DL13]);
+                plain();
+                expect(buttons()).toEqual(['Try again', ...DL1]);
+                expect([...screen().querySelectorAll('.wg-btn--primary')].map((b) => b.textContent)).toEqual(['Try again']);
+                expect(text()).toContain('You can close the app. It tries again the next time you open it.');
+                expect(await rows()).toEqual([]);
+                expect(shell.state).toBe('lost');
+                press('Try again');
+                expect(title()).toBe(DL12);
+                await comes(DL13);
+                works();
+                press('Try again');
+                await expectBack();
+            });
+
+            // Rule B1b, acceptance 16.
+            it('the app restarted itself before the loss: DL13, nothing by itself; Try again brings them back', async () => {
+                canRestart();
+                shell.restarts = 1;
+                let read;
+                await lostWithLog(() => { read = reads(); });
+                await comes(DL13);
+                expect(seen).toEqual([DL13]);
+                expect(read()).toBe(0);
+                expect(await rows()).toEqual([]);
+                press('Try again');
+                await expectBack();
+            });
+
+            it('refused by itself once, then the app restarts itself again and again: no second try without a tap', async () => {
+                canRestart();
+                let read;
+                await lostWithLog(() => { failing('log.read'); read = reads(); });
+                await comes(DL13);
+                expect(read()).toBe(1);
+                for (shell.restarts = 1; shell.restarts <= 2; shell.restarts += 1) { // the third is held before the store is opened
+                    await boot();
+                    await comes(DL13);
+                    expect(read()).toBe(1);
+                }
+                appLog.lost(); // still held: nothing to compare after the test
+            });
+
+            it('the phone does not say what it has: DL13, never "gone"', async () => {
+                let works;
+                await lostWithLog(() => { works = failing('log.info'); });
+                await comes(DL13);
+                expect(seen).toEqual([DL13]);
+                works();
+                appLog.lost(); // still held: nothing to compare after the test
+            });
+
+            it('what the app kept is from before a restore: DL1, no try, by itself or by a tap', async () => {
+                let read;
+                await lostWithLog(() => { read = reads(); }, { 'wg-log-older-than-restore': '1' });
+                await comes('Your records on this phone are gone');
+                expect(seen).toEqual(['Your records on this phone are gone']);
+                expect(buttons()).toEqual(DL1);
+                expect(read()).toBe(0);
+                expect(reload).not.toHaveBeenCalled();
+                appLog.lost(); // still held: nothing to compare after the test
+            });
+
+            it.each([
+                [undefined, 'Reminders stop within a week', 'The ones already set still ring until then. After that, none ring until your records are back or you set them up again.'],
+                ['yes', 'Reminders have stopped', 'None ring until your records are back or you set them up again.'],
+                ['maybe', 'Reminders may have stopped', 'None ring until your records are back or you set them up again.'],
+            ])('reminders gone: %s → "%s"', async (gone, title, line) => {
+                let works;
+                await lostWithLog(() => { works = failing('log.read'); }, gone && { 'wg-reminders-gone': gone });
+                await comes(DL13);
+                expect(text()).toContain(title);
+                expect(text()).toContain(line);
+                expect(text().match(/Reminders (stop|have|may)/g)).toHaveLength(1);
+                works();
+                press('Try again');
+                await expectBack();
+            });
+
+            it.each([
+                [undefined, 'The reminders already set stop now'],
+                ['maybe', 'Any reminders still set stop now'],
+                ['yes', null],
+            ])('DL16, reminders gone: %s → "%s"', async (gone, line) => {
+                await lostWithLog((log) => { log.damaged = true; }, gone && { 'wg-reminders-gone': gone });
+                await comes(DL15);
+                press('Start new');
+                const lines = [...env.window.document.querySelectorAll('.mt-confirm-modal .wg-dialog__facts li')].map((li) => li.textContent.trim());
+                expect(lines).toEqual([...(line ? [line] : []), expect.stringContaining('The records the app kept stay on this phone')]);
+                press('Cancel');
+                appLog.lost(); // still held: nothing to compare after the test
+            });
+
+            it('DL15 alone scrolls as a whole, its buttons after the text', async () => {
+                await lostWithLog((log) => { log.damaged = true; });
+                await comes(DL15);
+                expect(screen().classList.contains('wg-held--flow')).toBe(true);
+                press('Bring back what’s left');
+                await vi.waitFor(() => expect(title()).toBe(DL12));
+                expect(screen().classList.contains('wg-held--flow')).toBe(false);
+                await expectBack();
+            });
+
+            it('DL13: a file that cannot be used leaves the screen; a good one restores, and the app keeps what it had', async () => {
+                await lostWithLog(() => { failing('log.read'); });
+                await comes(DL13);
+                pick('hello');
+                await vi.waitFor(() => expect(alert()).toBe(UNUSABLE));
+                expect(title()).toBe(DL13);
+                expect(buttons()).toEqual(['Try again', ...DL1]);
+                expect(focused().textContent).toBe('Restore from a backup file');
+                const { gen } = appLog.log.active;
+                pick(JSON.stringify(VAULT_FIXTURE));
+                await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+                await boot();
+                expect((await env.window.apiCall('/api/weight?days=0&limit=1000')).length).toBe(VAULT_FIXTURE.data.weight.logs.length);
+                await appLog.sent();
+                expect(appLog.log.kept.map((l) => l.gen)).toEqual([gen]);
+            });
+
+            it('DL14: too many records; Restore is the sun control', async () => {
+                await lostWithLog((log) => { log.max = 10; });
+                await comes(DL14);
+                expect(seen).toEqual([DL14]);
+                plain();
+                expect(text()).toContain('This version can’t bring back that many records. We’re working on it. Removing the app or clearing its storage would delete them.');
+                expect(text()).toContain('Restore a backup file or start new. The records the app kept stay on this phone.');
+                expect(buttons()).toEqual(DL1);
+                expect(screen().querySelector('.wg-btn--primary').textContent).toBe('Restore from a backup file');
+                appLog.log.max = 5_000_000;
+                appLog.lost(); // still held: nothing to compare after the test
+            });
+
+            it('DL15: damaged. The warning first, nothing happens without the tap; then DL12 and the note', async () => {
+                await lostWithLog((log) => { log.damaged = true; });
+                await comes(DL15);
+                expect(seen).toEqual([DL15]);
+                plain();
+                expect(text()).toContain('Entries can be missing or oldCheck your medicines, doses and stock before you rely on them.');
+                expect(text()).toContain('You can close the app and decide later. Nothing changes until you choose below.');
+                expect(buttons()).toEqual(['Bring back what’s left', ...DL1]);
+                await new Promise((r) => { setTimeout(r, 700); });
+                expect(reload).not.toHaveBeenCalled();
+                expect(await rows()).toEqual([]);
+                press('Bring back what’s left');
+                expect(title()).toBe(DL12);
+                await expectBack();
+                expect(await env.window.CloudVault.recordsBack()).toEqual({ partial: true, changed: false });
+            });
+
+            // local.reset {keepLog} stores "none" before it touches the log (MainActivity.kt since b9245de95).
+            it('Start new, "none" cannot be stored: nothing has changed, and the records still come back', async () => {
+                await lostWithLog((log) => { log.damaged = true; });
+                await comes(DL15);
+                shell.on['local.reset'] = () => { throw new Error('write failed'); };
+                press('Start new');
+                press('Start new');
+                await vi.waitFor(() => expect(alert()).toContain('That didn’t work.'));
+                expect(shell.state).toBe('lost');
+                expect(appLog.log.kept).toEqual([]);
+                press('Bring back what’s left');
+                await expectBack();
+            });
+
+            it('Start new, the app stops after "none" was stored: the loss screen comes again and offers the records', async () => {
+                await lostWithLog((log) => { log.damaged = true; });
+                await comes(DL15);
+                // An error here, not a dead page: its 15 s limit would run out in a later test.
+                shell.on['local.reset'] = () => { shell.state = 'none'; throw new Error('stopped'); };
+                press('Start new');
+                press('Start new');
+                await vi.waitFor(() => expect(alert()).toContain('That didn’t work.'));
+                expect(shell.state).toBe('none');
+                delete shell.on['local.reset'];
+                await boot();
+                expect(shell.state).toBe('lost');
+                expect(reload).toHaveBeenCalled();
+                await boot();
+                expect(verdict).toBe('lost');
+                await comes(DL15);
+                press('Bring back what’s left');
+                await expectBack();
+            });
+
+            it.each([
+                [DL13, () => { failing('log.read'); }],
+                [DL14, (log) => { log.max = 10; }],
+                [DL15, (log) => { log.damaged = true; }],
+            ])('DL16 from "%s": says that the records stay and how to delete them; Cancel has the focus; then an empty app', async (heading, change) => {
+                await lostWithLog(change);
+                await comes(heading);
+                const { gen } = appLog.log.active;
+                press('Start new');
+                const dialog = env.window.document.querySelector('.mt-confirm-modal');
+                expect(dialog.textContent).toContain('Start with an empty app?');
+                expect([...dialog.querySelectorAll('.wg-dialog__facts li')].map((li) => li.textContent.trim())).toEqual([
+                    'The reminders already set stop now',
+                    'The records the app kept stay on this phone, but this version can’t bring them back after you start new. “Erase data on this phone” in Settings deletes them.',
+                ]);
+                expect(focused().textContent).toBe('Cancel');
+                press('Cancel');
+                await vi.waitFor(() => expect(focused().textContent).toBe('Start new'));
+                expect(title()).toBe(heading);
+                shell.on['local.reset'] = () => { throw new Error('erase failed'); };
+                press('Start new');
+                press('Start new');
+                await vi.waitFor(() => expect(alert()).toContain('That didn’t work.'));
+                expect([...screen().querySelectorAll('button')].some((b) => b.disabled)).toBe(false);
+                delete shell.on['local.reset'];
+                press('Start new');
+                press('Start new');
+                await vi.waitFor(() => expect(shell.calls).toContain('replace'));
+                expect(appLog.log.kept.map((l) => l.gen)).toContain(gen);
+                appLog.log.max = 5_000_000;
+                await boot();
+                expect(verdict).toBe('start');
+                expect((await env.window.apiCall('/api/bootstrap')).needs_first_run).toBe(true);
+                expect(await weights()).toEqual([]);
+            });
+        });
+
+        it.each([
+                ['the app opens empty', () => {}, 'opens'],
+                ['the file picker is open: it stays', () => { press('Restore from a backup file'); }, 'waits'],
+                ['the question is open again: it stays', () => { press('Start new'); }, 'waits'],
+                ['a restore began meanwhile: that goes on', () => { press('Restore from a backup file'); pick(JSON.stringify(VAULT_FIXTURE)); }, 'restores'],
+                ['a second try began meanwhile: its own answer counts', () => { press('Start new'); press('Start new'); }, 'tries'],
+            ])('Start new, the phone answers after 16 s: %s', async (_, meanwhile, then) => {
+            const opens = then === 'opens';
+            await lost();
+            const answers = [];
+            shell.on['local.reset'] = () => new Promise((resolve) => { answers.push(resolve); });
+            vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+            press('Start new');
+            press('Start new');
+            await vi.waitFor(() => expect(answers).toHaveLength(1));
+            await vi.advanceTimersByTimeAsync(16_000);
+            vi.useRealTimers();
+            await vi.waitFor(() => expect(alert()).toContain('That didn’t work.'));
+            expect(shell.calls).not.toContain('replace');
+            env.window.localStorage.setItem('wg-probe', '1');
+            meanwhile();
+            if (then === 'restores' || then === 'tries') await vi.waitFor(() => expect(alert()).toBeUndefined());
+            answers[0]();
+            if (opens) await vi.waitFor(() => expect(shell.calls).toContain('replace'));
+            else await new Promise((r) => { setTimeout(r, 50); });
+            expect(shell.calls.includes('replace')).toBe(opens);
+            expect(env.window.localStorage.getItem('wg-probe')).toBe(opens ? null : '1');
+            if (then === 'tries') {
+                await vi.waitFor(() => expect(answers).toHaveLength(2));
+                answers[1]();
+                await vi.waitFor(() => expect(shell.calls).toContain('replace'));
+            }
+            if (then !== 'restores') return;
+            await vi.waitFor(() => expect(reload).toHaveBeenCalled());
+            await boot();
+            expect((await env.window.apiCall('/api/weight?days=0&limit=1000')).length).toBe(VAULT_FIXTURE.data.weight.logs.length);
+            await appLog.sent();
         });
 
         it('DL5: Start new asks once more with the focus on Cancel; Cancel and Back change nothing; then a new install', async () => {
@@ -1021,6 +1525,9 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
             shell.calls.length = 0;
             forceCloseDatabase(await handle());
             expect(await outcome(put(81))).toBe(GONE);
+            expect(await addWeight(83)).toBeNull(); // from the screen: bd med-9h3o's text
+            expect([...env.window.document.querySelectorAll('.mt-confirm-modal__message')].map((m) => m.textContent))
+                .toEqual(["This may not have been saved. Check that it's there before you save it again."]);
             await reloaded();
             expect(sets()).toEqual([]);
             expect(await rawCount()).toBe(count);
@@ -1028,6 +1535,43 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
             expect(verdict).toBe('start');
             expect(shell.state).toBe('has-data');
             expect(await outcome(put(82))).toBe('saved');
+        });
+
+        // bd med-9h3o: the failed save's own read must not take the new, empty
+        // store for the old one; from the memo it would reach the reminders.
+        it('closed and deleted before the save under way ends: no read of the new store, nobody gets an empty list', async () => {
+            await withRecords();
+            const db = await handle();
+            const { put: realPut } = globalThis.IDBObjectStore.prototype;
+            let abort;
+            globalThis.IDBObjectStore.prototype.put = function (...args) {
+                const req = realPut.apply(this, args);
+                if (args[0]?.recordType !== 'weight') return req;
+                globalThis.IDBObjectStore.prototype.put = realPut;
+                const tx = this.transaction;
+                tx.oncomplete = () => { abort = () => tx.onabort({ target: tx }); }; // the browser's abort comes late
+                return req;
+            };
+            const save = outcome(put(81));
+            await vi.waitFor(() => expect(abort).toBeTruthy());
+            forceCloseDatabase(db);
+            await deleteRaw();
+            const reads = [];
+            const { transaction } = globalThis.IDBDatabase.prototype;
+            vi.spyOn(globalThis.IDBDatabase.prototype, 'transaction').mockImplementation(function (names, ...rest) {
+                if ([].concat(names).includes('records')) reads.push(this === db ? 'old' : 'new');
+                return transaction.call(this, names, ...rest);
+            });
+            await handle(); // the new, empty store is open
+            await reloaded(); // storeGone's own look at it is over
+            reads.length = 0;
+            shell.calls.length = 0;
+            abort();
+            expect(await save).toBe('UnknownError');
+            expect(reads).toEqual([]);
+            expect(await outcome(localRecordsPort().list('weight'))).toBe(GONE);
+            expect(await outcome(localRecordsPort().listRaw('weight'))).toBe(GONE);
+            expect(shell.calls).toEqual([]); // no new reminder list for the phone
         });
 
         // bd med-4kmt.18: the save that was reported as failed may be stored.
@@ -1245,6 +1789,893 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
             expect(verdict).toBe('start');
         });
 
+        // bd med-4kmt.20: on a full phone, opening the store again in the same
+        // process deletes it.
+        describe('a shell that can restart the app', () => {
+            const notes = () => env.window.document.querySelectorAll('#app-banners #store-reload-banner').length;
+            const held = () => env.window.document.querySelector('.wg-held');
+            const press = (label) => [...held().querySelectorAll('button')].find((b) => b.textContent === label).click();
+            // passkey-diag.js posts straight to the Android bridge.
+            function diag() {
+                const post = vi.fn();
+                env.window.wgNative = { postMessage: post, addEventListener() {} };
+                return () => post.mock.calls.map(([m]) => m).filter((m) => m.includes('app.restart'));
+            }
+            async function running() {
+                canRestart();
+                await withRecords();
+                const db = await handle();
+                shell.call.mockClear();
+                return { db, opens: countOpens() };
+            }
+            async function expectRestart(opens, args) {
+                await vi.waitFor(() => expect(restarts()).toHaveLength(1));
+                await pause(100);
+                expect(restarts()).toEqual([args]);
+                expect(opens()).toBe(0);
+                expect(reload).not.toHaveBeenCalled();
+                expect(session.size).toBe(0);
+            }
+            // How the browser fails a write: the error on the request, or none at all.
+            const quota = () => new DOMException('Quota exceeded', 'QuotaExceededError');
+            const failPut = (error) => globalThis.IDBObjectStore.prototype.put.mockImplementationOnce(function refused() {
+                queueMicrotask(() => { // past the callback, which goes on
+                    if (error) {
+                        this.transaction.onerror({ target: { error } });
+                        Object.defineProperty(this.transaction, 'error', { value: error }); // set after that event
+                    }
+                    this.transaction.abort();
+                });
+                return {};
+            });
+
+            it('the connection closed: nothing is opened or reloaded, one restart; then the message, once', async () => {
+                const { db, opens } = await running();
+                forceCloseDatabase(db);
+                expect(await outcome(put(81))).toBe(GONE);
+                await expect(readAllLocalRecords()).rejects.toThrow();
+                await expectRestart(opens, undefined);
+                expect(env.window.document.body.inert).toBe(true);
+                let seen = null;
+                shell.on['local.state'] = (args) => { if (args?.noted) seen = notes(); };
+                await bootRestarted();
+                expect(verdict).toBe('start');
+                expect(notes()).toBe(1);
+                expect(seen).toBe(1); // told to the shell with the banner in the page
+                expect(shell.note).toBe(false);
+                await bootRestarted();
+                expect(notes()).toBe(0);
+            });
+
+            // An opening asked for before the engine's close can be carried out after
+            // it, and the page can't take it back: so there is one, at the start.
+            it('a page opens one database, once: start, saves, feedback, its retry, online and back in front', async () => {
+                canRestart();
+                await withRecords();
+                await closePage();
+                dropCachedDb();
+                const factory = Object.getPrototypeOf(indexedDB);
+                const opened = vi.spyOn(factory, 'open');
+                const others = ['databases', 'deleteDatabase'].map((name) => vi.spyOn(factory, name));
+                await boot();
+                expect(verdict).toBe('start');
+                // db.js with the real Dexie: what the page can reach is not one.
+                const dexie = { exports: {} };
+                new Function('module', 'exports', readFileSync(fileURLToPath(new URL('../../vendor/dexie.min.js', import.meta.url)), 'utf8'))(dexie, dexie.exports); // eslint-disable-line no-new-func
+                env.window.Dexie = dexie.exports;
+                env.window.eval(readFileSync(fileURLToPath(new URL('../db.js', import.meta.url)), 'utf8'));
+                expect(env.window.MedTrackerDB.db.api_cache).toBeDefined();
+                expect(env.window.MedTrackerDB.db).not.toBeInstanceOf(dexie.exports);
+                await env.window.MedTrackerDB.ApiCache.set('bp', 1);
+                expect(await env.window.MedTrackerDB.ApiCache.get('bp')).toBe(1);
+                await put(82);
+                const feedback = await import('../../../cloud/js/feedback-submit.js');
+                const send = vi.fn(async () => { throw new Error('network'); });
+                vi.stubGlobal('document', env.window.document);
+                vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+                feedback.setFeedbackTransport({ send });
+                const stopDrain = feedback.startFeedbackAutoDrain();
+                // Asked again until it runs: one that meets a drain still under way is dropped.
+                const tried = (n, step) => vi.waitFor(async () => {
+                    step();
+                    await vi.advanceTimersByTimeAsync(300);
+                    expect(send.mock.calls.length).toBeGreaterThanOrEqual(n);
+                });
+                await feedback.putFeedbackItem({ client_id: 'a', ciphertext: 'x' });
+                await tried(1, () => { feedback.drainFeedbackOutbox().catch(() => {}); });
+                await tried(2, () => { env.window.dispatchEvent(new env.window.Event('online')); });
+                await tried(3, () => { env.window.document.dispatchEvent(new env.window.Event('visibilitychange')); });
+                await vi.advanceTimersByTimeAsync(0);
+                await tried(4, () => vi.advanceTimersByTimeAsync(10 * 60_000)); // the retry timer
+                stopDrain();
+                vi.useRealTimers();
+                expect(opened.mock.calls.map(([name]) => name)).toEqual(['medtracker-cloud']);
+                for (const other of others) expect(other).not.toHaveBeenCalled();
+                feedback.__resetDrainForTest();
+            });
+
+            // The engine's close can come right after a failed read, and carries out
+            // an opening asked for before it (W15).
+            describe('the first read of a start fails', () => {
+                const failures = [
+                    ['the opening', () => vi.spyOn(Object.getPrototypeOf(indexedDB), 'open').mockImplementationOnce(() => { throw new DOMException('Internal error', 'UnknownError'); })],
+                    ['the transaction, on a closed connection', () => {
+                        const real = globalThis.IDBDatabase.prototype.transaction;
+                        vi.spyOn(globalThis.IDBDatabase.prototype, 'transaction').mockImplementationOnce(function closing() { this.close(); return real.call(this, 'records'); });
+                    }],
+                ];
+                async function firstFails(fail) {
+                    await withRecords();
+                    await closePage();
+                    dropCachedDb();
+                    fail();
+                    const opened = vi.spyOn(Object.getPrototypeOf(indexedDB), 'open');
+                    return () => opened.mock.calls.length;
+                }
+
+                it.each(failures)('%s: one opening, one quiet restart, and the start after it says nothing', async (_, fail) => {
+                    canRestart();
+                    const opens = await firstFails(fail);
+                    boot(); // never has a verdict
+                    await vi.waitFor(() => expect(restarts()).toEqual([{ quiet: true }]));
+                    await pause(2_300);
+                    expect(opens()).toBe(1);
+                    expect(restarts()).toHaveLength(1);
+                    expect(env.window.document.querySelector('.wg-held')).toBeNull();
+                    dropCachedDb(); // the connection ended with the process
+                    await bootRestarted();
+                    expect(verdict).toBe('start');
+                    expect(notes()).toBe(0);
+                    expect((await rows()).length).toBeGreaterThan(0);
+                });
+
+                it('already restarted once, the read fails and the engine closes the database after it: still held, no restart by itself', async () => {
+                    canRestart();
+                    await firstFails(() => {
+                        vi.spyOn(globalThis.IDBDatabase.prototype, 'transaction').mockImplementationOnce(() => { throw new DOMException('Internal error', 'UnknownError'); });
+                    });
+                    shell.restarts = 1;
+                    await boot();
+                    await expectHeld('unreadable');
+                    forceCloseDatabase(await handle());
+                    await pause(50);
+                    expect(restarts()).toEqual([]);
+                    expect(() => indexedDB.open('medtracker-cloud')).toThrow('restarting');
+                    [...env.window.document.querySelectorAll('.wg-held button')].find((b) => b.textContent === 'Try again').click();
+                    await vi.waitFor(() => expect(restarts()).toEqual([{ fresh: true }]));
+                });
+
+                it.each([1, 2].flatMap((n) => failures.map(([name, fail]) => [name, n, fail])))('%s, already restarted (%i): held at once, not opened again, no restart by itself', async (_, before, fail) => {
+                    canRestart();
+                    const opens = await firstFails(fail);
+                    shell.restarts = before;
+                    await boot();
+                    await expectHeld('unreadable');
+                    expect(opens()).toBe(1);
+                    expect(restarts()).toEqual([]);
+                    [...env.window.document.querySelectorAll('.wg-held button')].find((b) => b.textContent === 'Try again').click();
+                    await vi.waitFor(() => expect(restarts()).toEqual([{ fresh: true }]));
+                    expect(opens()).toBe(1);
+                });
+
+                it('behind the app lock nothing is opened; after the unlock a failed first read restarts as ever', async () => {
+                    canRestart();
+                    const opens = await firstFails(failures[0][1]);
+                    shell.locked = true;
+                    await boot();
+                    expect(verdict).toBe('locked');
+                    expect(opens()).toBe(0);
+                    expect(restarts()).toEqual([]);
+                    shell.locked = false;
+                    env.window.document.dispatchEvent(new env.window.Event('visibilitychange'));
+                    await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1));
+                    boot(); // the reload
+                    await vi.waitFor(() => expect(restarts()).toEqual([{ quiet: true }]));
+                    expect(opens()).toBe(1);
+                });
+
+                it('a slow read is waited for: no restart, no second opening', async () => {
+                    canRestart();
+                    const real = Object.getPrototypeOf(indexedDB).open;
+                    const opens = await firstFails(() => {});
+                    Object.getPrototypeOf(indexedDB).open.mockImplementationOnce(function slow(...args) {
+                        const req = real.apply(this, args);
+                        const wrap = {};
+                        req.onupgradeneeded = () => {};
+                        req.onsuccess = () => setTimeout(() => { wrap.result = req.result; wrap.onsuccess(); }, 1_500);
+                        return wrap;
+                    });
+                    await boot();
+                    expect(verdict).toBe('start');
+                    expect(opens()).toBe(1);
+                    expect(restarts()).toEqual([]);
+                });
+
+                // The opening answers when the returned function is called.
+                async function opensSlowly() {
+                    const { open } = Object.getPrototypeOf(indexedDB);
+                    const opens = await firstFails(() => {});
+                    let answer = null;
+                    Object.getPrototypeOf(indexedDB).open.mockImplementationOnce(function slow(...args) {
+                        const req = open.apply(this, args);
+                        const wrap = {};
+                        req.onsuccess = () => { answer = () => { wrap.result = req.result; wrap.onsuccess(); }; };
+                        return wrap;
+                    });
+                    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+                    const booted = boot();
+                    await vi.waitFor(() => expect(answer).not.toBeNull());
+                    await vi.advanceTimersByTimeAsync(15_100);
+                    await vi.waitFor(() => expect(env.window.document.querySelector('.wg-held h1').textContent).toBe('Your records can’t be opened right now'));
+                    vi.useRealTimers();
+                    return { opens, answer, booted };
+                }
+
+                it.each(['the shell can restart', 'no app.restart'])('the opening takes longer than 15 s, %s: the screen shows, then goes by itself, with one opening', async (shellKind) => {
+                    if (shellKind === 'the shell can restart') canRestart();
+                    const { opens, answer, booted } = await opensSlowly();
+                    const under = [...env.window.document.body.children].filter((node) => node.inert);
+                    expect(under.length).toBeGreaterThan(0);
+                    answer();
+                    await booted;
+                    expect(verdict).toBe('start');
+                    expect(env.window.document.querySelector('.wg-held')).toBeNull();
+                    expect(under.filter((node) => node.inert)).toEqual([]);
+                    expect(opens()).toBe(1);
+                    expect(restarts()).toEqual([]);
+                    expect(reload).not.toHaveBeenCalled();
+                    expect((await rows()).length).toBeGreaterThan(0);
+                });
+
+                it('Try again under that screen, no app.restart: the same opening is waited for, then a reload', async () => {
+                    const { opens, answer } = await opensSlowly();
+                    [...env.window.document.querySelectorAll('.wg-held button')].find((b) => b.textContent === 'Try again').click();
+                    await pause(100);
+                    answer();
+                    await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1), { timeout: 3_000 });
+                    expect(opens()).toBe(1);
+                    expect(shell.state).toBe('has-data');
+                });
+
+                it.each(failures)('%s, the restart refused: the second try, as before', async (_, fail) => {
+                    canRestart();
+                    shell.on['app.restart'] = () => { throw new Error('forbidden'); };
+                    const opens = await firstFails(fail);
+                    await boot();
+                    expect(verdict).toBe('start');
+                    expect(opens()).toBe(2);
+                });
+
+                it.each(failures)('%s, no app.restart: the second try, as before', async (_, fail) => {
+                    const opens = await firstFails(fail);
+                    await boot();
+                    expect(verdict).toBe('start');
+                    expect(opens()).toBe(2);
+                });
+            });
+
+            // The real Today over the real caches (db.js, today.js): what the frames say.
+            async function today() {
+                const { window } = env;
+                window.Dexie = class { version() { return { stores() {} }; } }; // db.js has no tables but its own
+                for (const file of ['db.js', 'cached-fetch.js', 'components/wg-sparkline.js', 'features/today.js']) {
+                    window.eval(readFileSync(fileURLToPath(new URL(`../${file}`, import.meta.url)), 'utf8').replace('let db =', 'var db ='));
+                }
+                const root = window.document.getElementById('today-content');
+                window.AppStore.set('currentTab', 'today');
+                const said = [];
+                new window.MutationObserver(() => said.push(root.textContent)).observe(root, { childList: true, subtree: true });
+                return { root, said, loading: window.loadToday() };
+            }
+
+            it('Today loads its doses through caches in memory', async () => {
+                await withRecords();
+                const { root, said, loading } = await today();
+                await loading;
+                expect(root.querySelector('.wg-skel')).toBeNull();
+                expect(root.querySelector('.wg-error')).toBeNull();
+                expect(root.querySelector('[data-section="next-up"]')).not.toBeNull();
+                expect(said.length).toBeGreaterThan(1);
+            });
+
+            it('the store closes while Today is still loading: it goes on loading, and never says that nothing is there', async () => {
+                const { db, opens } = await running();
+                const { root, said } = await today();
+                forceCloseDatabase(db);
+                await expectRestart(opens, undefined);
+                await pause(2_300); // the shell never answers: the page can be used again
+                expect(root.querySelector('.wg-error')).toBeNull();
+                for (const text of [...said, root.textContent]) expect(text).not.toMatch(/Nothing scheduled|Couldn/);
+                await expect(put(81)).rejects.toThrow();
+            });
+
+            it('after the call nothing in the page opens a database of the origin, whoever asks; after a refusal it can again', async () => {
+                const { db } = await running();
+                const opened = vi.spyOn(Object.getPrototypeOf(indexedDB), 'open');
+                const module = { exports: {} };
+                new Function('module', 'exports', readFileSync(fileURLToPath(new URL('../../vendor/dexie.min.js', import.meta.url)), 'utf8'))(module, module.exports); // eslint-disable-line no-new-func
+                const cacheDb = () => { // db.js's MedTrackerDB
+                    const dexie = new module.exports('MedTrackerDB-probe', { indexedDB, IDBKeyRange });
+                    dexie.version(1).stores({ cache: 'id' });
+                    return dexie;
+                };
+                const caches = () => { const d = cacheDb(); return d.table('cache').count().finally(() => d.close()); };
+                expect(await caches()).toBe(0);
+                const open = cacheDb();
+                expect(await open.table('cache').count()).toBe(0); // stays connected
+                // Feedback: something waits, its last try failed, the next is on a timer.
+                const feedback = await import('../../../cloud/js/feedback-submit.js');
+                const send = vi.fn(async () => { throw new Error('network'); });
+                vi.stubGlobal('document', env.window.document);
+                vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+                feedback.setFeedbackTransport({ send });
+                const item = (id) => ({ client_id: id, ciphertext: 'x' });
+                await feedback.putFeedbackItem(item('a'));
+                const stopDrain = feedback.startFeedbackAutoDrain();
+                await feedback.drainFeedbackOutbox().catch(() => {});
+                const tried = send.mock.calls.length;
+                expect(tried).toBeGreaterThan(0);
+                opened.mockClear();
+                forceCloseDatabase(db);
+                expect(() => indexedDB.open('any')).toThrow(); // in the same step
+                expect(() => indexedDB.databases()).toThrow();
+                expect(() => indexedDB.deleteDatabase('any')).toThrow();
+                await vi.waitFor(() => expect(restarts()).toHaveLength(1));
+                env.window.dispatchEvent(new env.window.Event('online'));
+                env.window.document.dispatchEvent(new env.window.Event('visibilitychange'));
+                await vi.advanceTimersByTimeAsync(60 * 60_000);
+                expect(send).toHaveBeenCalledTimes(tried);
+                await expect(feedback.putFeedbackItem(item('b'))).rejects.toThrow(); // Send
+                stopDrain();
+                vi.useRealTimers();
+                const { recomputeState } = await import('../../../cloud/js/local-state.js');
+                // openDb is what push.js goes through.
+                for (const way of [cachedDb, openDb, caches, readAllLocalRecords, () => put(81)]) {
+                    await expect(way(), way.name).rejects.toThrow();
+                }
+                await expect(open.table('cache').put({ id: 1 })).rejects.toThrow();
+                open.close();
+                expect(await recomputeState()).toBe(false);
+                expect(opened).not.toHaveBeenCalled();
+                feedback.__resetDrainForTest();
+                await closePage();
+                shell.on['app.restart'] = () => { throw new Error('forbidden'); };
+                await boot();
+                forceCloseDatabase(await handle());
+                await reloaded();
+                expect(await caches()).toBe(0);
+            });
+
+            it('a write meets the closed connection before its close event: the same', async () => {
+                const { db, opens } = await running();
+                db.close();
+                expect(await outcome(put(81))).toBe(GONE);
+                await expectRestart(opens, undefined);
+            });
+
+            it('behind the app lock too, which the shell lets through', async () => {
+                const { db, opens } = await running();
+                shell.locked = true;
+                forceCloseDatabase(db);
+                await expectRestart(opens, undefined);
+            });
+
+            it('the shell refuses: counted, message and reload as before, and a line in the log', async () => {
+                const { db } = await running();
+                const lines = diag();
+                shell.on['app.restart'] = () => { throw new Error('forbidden'); };
+                forceCloseDatabase(db);
+                await reloaded();
+                expect(lines()).toHaveLength(1);
+                expect(lines()[0]).toContain('refused');
+                await boot();
+                expect(verdict).toBe('start');
+                expect(notes()).toBe(1);
+                expect(noted()).toBe(0); // the shell owes none
+            });
+
+            it('no answer: still nothing opened after 2 s, one line in the log; a save under way fails', async () => {
+                const { db, opens } = await running();
+                const lines = diag();
+                forceCloseDatabase(db);
+                let saved = 'pending';
+                const port = (await import('../../../cloud/js/local-state.js')).holdReads(async () => put(81));
+                port('/api/weight', 'POST').then(() => { saved = 'saved'; }, (e) => { saved = e.name; });
+                await pause(1000);
+                expect(saved).toBe('pending');
+                await vi.waitFor(() => expect(saved).toBe(GONE), { timeout: 2500 });
+                await pause(500);
+                expect(lines().at(-1)).toContain('no answer yet');
+                expect(env.window.document.body.inert).toBe(false); // the message can be read and closed
+                expect(await outcome(port('/api/weight', 'POST'))).toBe(GONE); // at once
+                await expectRestart(opens, undefined);
+            });
+
+            it('no answer for a minute: nothing opened, no reload, one line in the log', async () => {
+                const { db, opens } = await running();
+                const lines = diag();
+                vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+                forceCloseDatabase(db);
+                await vi.waitFor(() => expect(restarts()).toHaveLength(1));
+                await vi.advanceTimersByTimeAsync(60_000);
+                vi.useRealTimers();
+                expect(lines()).toHaveLength(1);
+                expect(lines()[0]).toContain('no answer yet');
+                await expectRestart(opens, undefined); // no opening, no reload
+            });
+
+            it.each([['no room', quota, { full: true }], ['no error object', () => null, undefined]])('a refused write, %s: a restart before any close', async (_, error, args) => {
+                const { opens } = await running();
+                failPut(error());
+                expect(await outcome(put(81))).not.toBe('saved');
+                expect(await outcome(put(82))).toBe(GONE);
+                await expectRestart(opens, args);
+                await bootRestarted();
+                const text = env.window.document.querySelector('#store-reload-banner .wg-banner__text').textContent;
+                expect(text.endsWith(' Your phone may be full. Free some space.')).toBe(Boolean(args));
+            });
+
+            // bd med-e20g: after the message the open tab reads again. The close comes
+            // at the first read after the refused save, before the browser's event.
+            it.each([
+                ['the shell can restart', true, 0],
+                ['no app.restart: only the guard opens it, once, to count the rows', false, 1],
+            ])('a refused save, and the connection closes as the store is read back; %s', async (_, restartable, opened) => {
+                if (restartable) canRestart();
+                await withRecords();
+                const db = await handle();
+                const opens = countOpens();
+                const real = db.transaction.bind(db);
+                let wrote = false;
+                let closed = 0;
+                db.transaction = (names, mode, ...rest) => {
+                    if (mode === 'readwrite') wrote = true;
+                    else if (wrote) { closed += 1; db.close(); }
+                    return real(names, mode, ...rest);
+                };
+                const { window } = env;
+                const refresh = vi.spyOn(window.DataStore, 'requestTabRefresh');
+                failPut(quota());
+                const err = await window.apiCall('/api/weight', 'POST', { weight: 81 }, { throwUnsure: true }).catch((e) => e);
+                expect(err.saveUnsure).toBe(true);
+                expect(closed).toBe(restartable ? 0 : 1); // the guard is there before the store is read back
+                window.tellWriteFailed(err, () => { throw new Error('the own text'); });
+                expect(refresh).toHaveBeenCalled();
+                for (const type of ['weight', 'bp', 'intake']) await outcome(localRecordsPort().list(type));
+                expect(await outcome(localRecordsPort().list('sleep'))).toBe(GONE); // no memo
+                expect(await outcome(put(82))).toBe(GONE);
+                if (restartable) await expectRestart(opens, { full: true });
+                else await reloaded();
+                await pause(100);
+                expect(opens()).toBe(opened);
+            });
+
+            it.each([
+                ['a setting', async () => (await import('../../../cloud/js/sync.js')).deviceValues.set('k', 1)],
+                ['the feedback outbox', async () => (await import('../../../cloud/js/feedback-submit.js')).putFeedbackItem({ client_id: 'a' })],
+            ])('%s is refused: the same', async (_, write) => {
+                const { opens } = await running();
+                const before = opens();
+                failPut(quota());
+                await expect(write()).rejects.toThrow();
+                const own = opens() - before; // the outbox opens for each call
+                await vi.waitFor(() => expect(restarts()).toHaveLength(1));
+                expect(await outcome(put(81))).toBe(GONE);
+                expect(opens() - before).toBe(own);
+            });
+
+            it('a failed read, a refusal of the domain layer, a row that cannot be stored, another error: no restart', async () => {
+                await running();
+                const port = localRecordsPort();
+                vi.spyOn(globalThis.IDBObjectStore.prototype, 'getAll').mockImplementationOnce(function failed() {
+                    this.transaction.onerror({ target: { error: quota() } });
+                    this.transaction.abort();
+                    return {};
+                });
+                await expect(readAllLocalRecords()).rejects.toThrow();
+                await put(81);
+                await expect(port.update('weight', 'w-81', () => { throw new Error('no'); })).rejects.toThrow('no');
+                await expect(port.update('weight', 'w-81', (r) => ({ ...r, note: () => {} }))).rejects.toThrow();
+                failPut(new DOMException('exists', 'ConstraintError'));
+                expect(await outcome(put(82))).not.toBe('saved');
+                expect(await outcome(put(83))).toBe('saved');
+                expect(restarts()).toEqual([]);
+                expect(reload).not.toHaveBeenCalled();
+            });
+
+            it('without the op a refused write is only a failed save', async () => {
+                await withRecords();
+                failPut(quota());
+                expect(await outcome(put(81))).not.toBe('saved');
+                expect(await outcome(put(82))).toBe('saved');
+                expect(reload).not.toHaveBeenCalled();
+            });
+
+            it('three restarts in a row: cannot be opened, the store not touched, the message still owed; Try again restarts', async () => {
+                const { db } = await running();
+                shell.restarts = 2;
+                forceCloseDatabase(db);
+                await vi.waitFor(() => expect(restarts()).toHaveLength(1));
+                await closePage();
+                dropCachedDb(); // a new process has none
+                shell.call.mockClear();
+                const opens = countOpens();
+                const before = opens();
+                await bootRestarted();
+                expect(shell.restarts).toBe(3);
+                await expectHeld('unreadable');
+                expect(opens() - before).toBe(0);
+                expect(notes()).toBe(0);
+                expect(noted()).toBe(0);
+                expect([...held().querySelectorAll('.wg-facts li')].map((li) => li.textContent)[0])
+                    .toBe('Your phone may be fullFree up some space first, for example by deleting videos.');
+                press('Try again');
+                await vi.waitFor(() => expect(restarts()).toEqual([{ fresh: true }]));
+                await pause(800);
+                expect(opens() - before).toBe(0);
+                expect(reload).not.toHaveBeenCalled();
+                expect(held().querySelector('button').textContent).toBe('Trying…');
+                await bootRestarted();
+                expect(verdict).toBe('start');
+                expect(notes()).toBe(1);
+                expect(shell.note).toBe(false);
+            });
+
+            it('Try again refused by the shell: tries as before', async () => {
+                canRestart();
+                await withRecords();
+                shell.restarts = 3;
+                await boot();
+                await vi.waitFor(() => expect(held()).not.toBeNull());
+                shell.on['app.restart'] = () => { throw new Error('forbidden'); };
+                shell.restarts = 0;
+                press('Try again');
+                await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1), { timeout: 2000 });
+                expect(env.window.document.body.inert).toBe(false);
+            });
+
+            it('the message stays owed behind the lock, and a loss drops it', async () => {
+                canRestart();
+                await withRecords();
+                shell.note = true;
+                shell.locked = true;
+                await boot();
+                expect(verdict).toBe('locked');
+                shell.locked = false;
+                expect(shell.note).toBe(true);
+                await loseDatabase();
+                await boot();
+                expect(verdict).toBe('lost');
+                expect(notes()).toBe(0);
+                expect(shell.note).toBe(false);
+            });
+
+            it('a restore the full phone refuses on the loss screen: a restart, not a second try; the screen again', async () => {
+                canRestart();
+                await withRecords();
+                await loseDatabase();
+                await boot();
+                await vi.waitFor(() => expect(held()).not.toBeNull());
+                expect(held().textContent).toContain('If your phone is nearly full, free up some space first, but keep that file.');
+                await handle();
+                shell.call.mockClear();
+                const opens = countOpens();
+                failPut(quota());
+                const input = held().querySelector('input[type=file]');
+                Object.defineProperty(input, 'files', { configurable: true, value: [new env.window.File([JSON.stringify(VAULT_FIXTURE)], 'b.json')] });
+                input.dispatchEvent(new env.window.Event('change'));
+                await expectRestart(opens, { full: true });
+                expect(held().querySelector('[role=alert]')).toBeNull();
+                await bootRestarted();
+                await expectHeld('lost');
+            });
+
+            it('a restore in Settings the full phone refuses: a restart, the old records are all there', async () => {
+                const { opens } = await running();
+                const before = (await rows()).map((r) => r.recordId).sort();
+                failPut(quota());
+                env.window.CloudVault.importAll(JSON.stringify(VAULT_FIXTURE)).catch(() => {});
+                await expectRestart(opens, { full: true });
+                await bootRestarted();
+                expect(verdict).toBe('start');
+                expect(notes()).toBe(1);
+                expect((await rows()).map((r) => r.recordId).sort()).toEqual(before);
+            });
+
+            it('the connection closes under the screen that says it cannot be opened: no restart by itself, nothing opened', async () => {
+                canRestart();
+                await withRecords();
+                session.set('wg-store-gone-reloads', JSON.stringify([Date.now(), Date.now(), Date.now()]));
+                await boot();
+                expect(verdict).toBe('unreadable');
+                const db = await handle();
+                const opens = countOpens();
+                forceCloseDatabase(db);
+                await pause(50);
+                expect(restarts()).toEqual([]);
+                expect(opens()).toBe(0);
+                expect(() => indexedDB.open('medtracker-cloud')).toThrow('restarting');
+            });
+
+            // The import is in, only the conversion after it did not fit: whoever
+            // reloads after importAll would open the store before the restart.
+            it('a restore whose conversion is refused: the restart, and no answer to reload on', async () => {
+                canRestart();
+                await withRecords();
+                const spied = globalThis.IDBObjectStore.prototype.put; // beforeEach's
+                const real = spied.getMockImplementation();
+                let refused = 0;
+                spied.mockImplementation(function some(row, ...rest) {
+                    if (refused || !String(row?.recordId).startsWith('sleep-hk-')) return real.call(this, row, ...rest);
+                    refused += 1;
+                    failPut(quota());
+                    return this.put(row, ...rest);
+                });
+                const opens = countOpens();
+                let answered = false;
+                env.window.CloudVault.importAll(JSON.stringify(VAULT_FIXTURE)).then(() => { answered = true; }, () => { answered = true; });
+                await vi.waitFor(() => expect(restarts()).toEqual([{ full: true }]), { timeout: 5_000 });
+                await pause(200);
+                expect(refused).toBe(1);
+                expect(answered).toBe(false);
+                expect(opens()).toBe(0);
+            });
+
+            // W11: an import the full phone refuses must not start again by itself.
+            it.each([
+                ['not copied: said, and the copy is cleared', false, 1],
+                ['copied already, only the clear was lost: cleared without a word', true, 0],
+            ])('records from an account, first start after a restart, %s', async (_, copied, alerts) => {
+                const { pickupLeaveStash } = await policy();
+                canRestart();
+                await withRecords();
+                if (copied) await env.window.CloudVault.importAll(JSON.stringify(VAULT_FIXTURE));
+                shell.restarts = 1;
+                await boot();
+                shell.on['leave.take'] = () => ({ vault: JSON.stringify(VAULT_FIXTURE) });
+                const seen = new Map();
+                const restoreVault = vi.fn(async () => ({ imported: true }));
+                const pageWin = {
+                    LocalNotifications: env.window.LocalNotifications, nativeHas: async () => true, safeAlert: vi.fn(async () => {}),
+                    sessionStorage: { getItem: (k) => seen.get(k) ?? null, setItem: (k, v) => seen.set(k, v) },
+                    SettingsImportExport: { restoreVault },
+                };
+                shell.calls.length = 0;
+                await pickupLeaveStash({ win: pageWin });
+                expect(restoreVault).not.toHaveBeenCalled();
+                expect(pageWin.safeAlert).toHaveBeenCalledTimes(alerts);
+                expect(shell.calls.filter((c) => c === 'leave.clear')).toHaveLength(1);
+                // An account left later in the same process is copied as ever.
+                await pickupLeaveStash({ win: pageWin });
+                expect(restoreVault).toHaveBeenCalledTimes(1);
+            });
+
+            it.each([[10 * 60_000, null], [2 * 3_600_000, 'kept']])('a backup date %i ms old at a start that owes the message', async (age, kept) => {
+                canRestart();
+                await withRecords();
+                const { showReloadNoteOnce } = await policy();
+                shell.note = true;
+                await boot();
+                shell.note = true;
+                const { checkLocalStore } = await import('../../../cloud/js/local-state.js');
+                const { window } = env;
+                const at = String(Date.now() - age);
+                window.localStorage.setItem('wg.backup.last', at);
+                await checkLocalStore(window.LocalNotifications.__native, window);
+                showReloadNoteOnce('unreadable', { win: window });
+                expect(window.localStorage.getItem('wg.backup.last')).toBe(kept && at);
+            });
+
+            // The app's own log on a full phone (bd med-4kmt.14.5).
+            describe('with the app\'s own log', () => {
+                const OLD = 'wg-log-older-than-restore';
+                const BEHIND = 'wg-log-behind';
+                const missing = async () => (await env.window.CloudVault.recordsBack()).behind; // "some may be missing or old"
+                const DL13 = 'Your records aren’t back yet';
+                const comes = (heading) => vi.waitFor(() => expect(held()?.querySelector('h1').textContent).toBe(heading), { timeout: 3000 });
+                const weights = async () => (await env.window.apiCall('/api/weight?days=0&limit=10')).map((r) => r.weight);
+                function reads() {
+                    const { log } = appLog;
+                    const real = log.answer;
+                    let count = 0;
+                    log.answer = (asked, args) => { if (asked === 'log.read') count += 1; return real(asked, args); };
+                    return () => count;
+                }
+                async function lose() { // the log stays
+                    await closePage();
+                    dropCachedDb();
+                    await deleteDb({ before: true });
+                }
+                async function tryAgainBringsBack() {
+                    press('Try again');
+                    await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1), { timeout: 5000 });
+                    await boot();
+                    expect(verdict).toBe('start');
+                    expect(await weights()).toEqual([80]);
+                }
+                // The first write `match` accepts is refused for lack of room.
+                function refuseFirst(method, match) {
+                    const spied = globalThis.IDBObjectStore.prototype[method];
+                    const real = spied.getMockImplementation();
+                    let refused = 0;
+                    spied.mockImplementation(function some(...args) {
+                        if (refused || !match(this, args)) return real.apply(this, args);
+                        refused += 1;
+                        queueMicrotask(() => {
+                            this.transaction.onerror({ target: { error: quota() } });
+                            Object.defineProperty(this.transaction, 'error', { value: quota() });
+                            this.transaction.abort();
+                        });
+                        return {};
+                    });
+                    return () => refused;
+                }
+
+                // bd med-4kmt.22: behind a refused commit the engine writes its own
+                // clean-up, and the next start deletes the database.
+                it('a refused save, and the database deleted at the next start: every confirmed save comes back by a tap, the refused one was never confirmed', async () => {
+                    const { opens } = await running();
+                    failPut(quota());
+                    expect(await outcome(put(81))).not.toBe('saved');
+                    await expectRestart(opens, { full: true });
+                    await lose();
+                    const read = reads();
+                    await bootRestarted();
+                    await expectHeld('lost');
+                    await comes(DL13);
+                    expect(read()).toBe(0); // rule B1b
+                    expect(held().textContent).toContain('free up some space on it');
+                    await tryAgainBringsBack();
+                    expect(await missing()).toBe(true); // nothing is, but the app can't know
+                });
+
+                it('killed instead of restarted, or opened again before the tap: the note says it all the same', async () => {
+                    const { opens } = await running();
+                    failPut(quota());
+                    await outcome(put(81));
+                    await expectRestart(opens, { full: true });
+                    await lose();
+                    shell.next = 0; // the person opened the app
+                    await bootRestarted();
+                    await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1), { timeout: 5000 });
+                    await boot();
+                    expect(await weights()).toEqual([80]);
+                    expect(await missing()).toBe(true);
+                });
+
+                it('no restart, only the log refused a save: the next start remembers; once the log has every row it forgets', async () => {
+                    await withRecords();
+                    const { log } = appLog;
+                    const real = log.answer;
+                    log.answer = (op, args) => { if (op === 'log.append') throw new Error('write failed'); return real(op, args); };
+                    expect(await outcome(put(81))).toBe('saved');
+                    await vi.waitFor(() => expect(env.window.localStorage.getItem(BEHIND)).toBe('1'));
+                    log.answer = real;
+                    await boot({ [BEHIND]: '1' }); // sends it
+                    await vi.waitFor(() => expect(env.window.localStorage.getItem(BEHIND)).toBeNull());
+                    await lose();
+                    await boot({ [BEHIND]: '1' }); // as if the loss had come before that
+                    await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1), { timeout: 5000 });
+                    await boot();
+                    expect(await missing()).toBe(true);
+                });
+
+                // Limit L16: the log lies on the same full phone. The app says that
+                // something can be missing, not what.
+                it('the full phone took a save into the store but not into the log, then deleted the store: that save is missing, and the note says so', async () => {
+                    const { opens } = await running();
+                    const { log } = appLog;
+                    const real = log.answer;
+                    log.answer = (op, args) => { if (op === 'log.append') throw new Error('write failed'); return real(op, args); };
+                    expect(await outcome(put(81))).toBe('saved');
+                    await pause(50);
+                    failPut(quota());
+                    expect(await outcome(put(82))).not.toBe('saved');
+                    await expectRestart(opens, { full: true });
+                    log.answer = real;
+                    await lose();
+                    await bootRestarted();
+                    await comes(DL13);
+                    await tryAgainBringsBack(); // 80 alone
+                    expect(await missing()).toBe(true);
+                });
+
+                it('a rebuild the full phone refuses: one restart, then DL13 and no second one by itself', async () => {
+                    canRestart();
+                    await withRecords();
+                    await lose();
+                    shell.call.mockClear();
+                    const opens = countOpens();
+                    const refused = refuseFirst('put', () => true); // a held start writes nothing before it
+                    await boot();
+                    await vi.waitFor(() => expect(restarts()).toEqual([{ full: true }]));
+                    await pause(800);
+                    expect(restarts()).toHaveLength(1);
+                    expect(refused()).toBe(1);
+                    expect(opens()).toBe(1); // the start's own
+                    expect(reload).not.toHaveBeenCalled();
+                    expect(held().querySelector('h1').textContent).toBe('Bringing your records back');
+                    await closePage();
+                    shell.call.mockClear();
+                    dropCachedDb();
+                    await bootRestarted();
+                    await expectHeld('lost');
+                    await comes(DL13);
+                    expect(restarts()).toEqual([]);
+                    expect(await rows()).toEqual([]);
+                    await tryAgainBringsBack();
+                });
+
+                it('a rebuild that throws on a phone with room: DL13, no restart', async () => {
+                    canRestart();
+                    await withRecords();
+                    await lose();
+                    shell.call.mockClear();
+                    globalThis.IDBObjectStore.prototype.put.mockImplementationOnce(() => { throw new DOMException('no', 'DataError'); });
+                    await boot();
+                    await comes(DL13);
+                    expect(restarts()).toEqual([]);
+                    expect(reload).not.toHaveBeenCalled();
+                    expect(await rows()).toEqual([]);
+                    await tryAgainBringsBack();
+                });
+
+                // Rule B12b along the real way: the page is stopped before it could
+                // take the mark back itself.
+                it('a restore in Settings the full phone refuses: the next start takes the mark back, and a later loss brings the records back', async () => {
+                    const { opens } = await running();
+                    failPut(quota());
+                    env.window.CloudVault.importAll(JSON.stringify(VAULT_FIXTURE), { win: env.window }).catch(() => {});
+                    await expectRestart(opens, { full: true });
+                    const mark = env.window.localStorage.getItem(OLD);
+                    expect(mark).toBeTruthy();
+                    await bootRestarted({ [OLD]: mark });
+                    expect(verdict).toBe('start');
+                    await vi.waitFor(() => expect(env.window.localStorage.getItem(OLD)).toBeNull());
+                    await lose();
+                    await boot();
+                    await comes(DL13);
+                    await tryAgainBringsBack();
+                });
+
+                it('the confirmation of a sent row is refused: a restart, nothing opened; the next start sends it again', async () => {
+                    const { opens } = await running();
+                    const refused = refuseFirst('delete', (store, [key]) => store.name === 'device' && Array.isArray(key));
+                    expect(await outcome(put(81))).toBe('saved');
+                    await expectRestart(opens, { full: true });
+                    expect(refused()).toBe(1);
+                    await bootRestarted();
+                    expect(verdict).toBe('start');
+                    await appLog.sent();
+                });
+
+                it('the new log after a restore cannot be begun: a restart, and no answer to reload on; the next start begins it', async () => {
+                    const { opens } = await running();
+                    const refused = refuseFirst('put', (store, [, key]) => key === 'logGen' && store.transaction.objectStoreNames.length === 1);
+                    let answered = false;
+                    env.window.CloudVault.importAll(JSON.stringify(VAULT_FIXTURE), { win: env.window }).then(() => { answered = true; }, () => { answered = true; });
+                    await expectRestart(opens, { full: true });
+                    expect(refused()).toBe(1);
+                    expect(answered).toBe(false);
+                    const mark = env.window.localStorage.getItem(OLD);
+                    expect(mark).toBeTruthy();
+                    await bootRestarted({ [OLD]: mark });
+                    expect(verdict).toBe('start');
+                    await appLog.sent();
+                    expect(env.window.localStorage.getItem(OLD)).toBeNull();
+                });
+            });
+
+            it('an erase is never answered with a restart', async () => {
+                const { db } = await running();
+                const { beginErase } = await import('../../../cloud/js/local-state.js');
+                await beginErase();
+                forceCloseDatabase(db);
+                await pause(50);
+                expect(restarts()).toEqual([]);
+            });
+        });
+
         it('the page\'s own erase never reloads before local.reset has answered', async () => {
             await withRecords();
             let atReset = null;
@@ -1355,14 +2786,14 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
             expect(reload).toHaveBeenCalledTimes(1);
         }, 30000);
 
-        it('a shell slower than 3 s after the unlock: one reload, at its first answer', async () => {
+        it('a shell slower than 5 s after the unlock: one reload, at its first answer', async () => {
             await withRecords();
             shell.locked = true;
             await boot();
             shell.locked = false;
-            shell.on['shell.ops'] = () => new Promise((resolve) => { setTimeout(() => resolve(shell.ops), 3500); });
+            shell.on['shell.ops'] = () => new Promise((resolve) => { setTimeout(() => resolve(shell.ops), 5500); });
             setVisible(true);
-            await wait(3300);
+            await wait(5300);
             expect(reload).not.toHaveBeenCalled();
             await vi.waitFor(() => expect(reload).toHaveBeenCalledTimes(1), { timeout: 2000 });
             await wait(5500);
@@ -1411,7 +2842,7 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
         });
     });
 
-    // The start gave up after 3 s and runs the app; the answer comes then.
+    // The start gave up after 5 s and runs the app; the answer comes then.
     describe('the shell answers the state too late for the start', () => {
         async function bootLate(state, { lose = true } = {}) {
             await withRecords();
@@ -1437,7 +2868,7 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
             await new Promise((done) => { setTimeout(done, 100); });
             expect(reload).not.toHaveBeenCalled();
             expect(shell.state).toBe('has-data');
-        }, 15000);
+        }, 20000);
 
         it('a new install whose first entry was saved meanwhile: goes on', async () => {
             await boot();
@@ -1455,13 +2886,13 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
             answer(undefined);
             await new Promise((done) => { setTimeout(done, 100); });
             expect(reload).not.toHaveBeenCalled();
-        }, 15000);
+        }, 20000);
 
         it('a shell this slow at every start: the next one waits longer and is held', async () => {
             const answer = await bootLate('lost');
             answer();
             await vi.waitFor(() => expect(reload).toHaveBeenCalled());
-            shell.on['local.state'] = () => new Promise((resolve) => { setTimeout(() => resolve(undefined), 3500); });
+            shell.on['local.state'] = () => new Promise((resolve) => { setTimeout(() => resolve(undefined), 5500); });
             await boot();
             await expectHeld('lost');
         }, 20000);
@@ -1498,7 +2929,7 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
             ['nothing', 'late', 'records', 'start', 'runs', 'has-data'],
         ])('%s, %s, store %s: %s, %s', async (answer, when, store, expected, then, after) => {
             await withRecords();
-            if (store === 'empty') await loseDatabase(); else closePage();
+            if (store === 'empty') await loseDatabase(); else await closePage();
             const isState = ['none', 'has-data', 'lost'].includes(answer);
             shell.state = isState ? answer : 'has-data';
             let send;
@@ -1549,6 +2980,7 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
             // left its ledger cut and the settings row above: not the data.
             if (shell.state !== 'has-data') return;
             delete shell.on['local.state'];
+            if (then === 'runs') await appLog.sent(); // as in withRecords
             await boot();
             if (store === 'empty') await expectHeld('lost');
             else expect(verdict).toBe('start');
@@ -1636,7 +3068,7 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
     }
     async function reopenStore() {
         const { dropCachedDb } = await import('../../../cloud/js/localdb.js');
-        closePage();
+        await closePage();
         dropCachedDb();
     }
 
@@ -1707,15 +3139,15 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
             expect(shell.state).toBe('has-data'); // as it was left
         });
 
-        it('answers never: normal start after 3 s', async () => {
+        it('answers never: normal start after 5 s', async () => {
             await withRecords();
             const { STATE_ANSWER_MS } = await import('../../../cloud/js/local-state.js');
-            expect(STATE_ANSWER_MS).toBe(3000);
+            expect(STATE_ANSWER_MS).toBe(5000);
             shell.on['local.state'] = () => new Promise(() => {});
             const from = Date.now();
             await boot();
             expect(verdict).toBe('start');
-            expect(Date.now() - from).toBeGreaterThanOrEqual(2900);
+            expect(Date.now() - from).toBeGreaterThanOrEqual(4900);
         }, 15000);
 
         it('a write in such a start never takes the state out of lost', async () => {

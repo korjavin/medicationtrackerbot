@@ -223,6 +223,85 @@ describe('Today loader — features/today-loader.js', () => {
             expect(retry.textContent).toBe('Retry');
         });
 
+        // bd med-4kmt.20: without an account the caches are empty at every start.
+        it.each([true, false])('without an account, online %s: the skeleton until every read is done, never "Nothing scheduled" before the dose', async (online) => {
+            window.document.documentElement.classList.add('wg-local-vault');
+            setOnline(window, online);
+            window.offlineAwareApiCall = async () => null;
+            const rows = {};
+            window.MedTrackerDB = makeApiCache(rows);
+            const gate = makeDeferred();
+            window.DataStore.fetchFresh = vi.fn(async (key) => {
+                if (key === 'settings_bundle') {
+                    const data = { featureSettings: { ...FEATURES_MED_ONLY }, foodTargets: {}, tabOrder: ['today', 'meds'], weightUnitPreference: 'kg' };
+                    rows.settings_bundle = { data, timestamp: Date.now() };
+                }
+            });
+            window.readPendingDoses = async () => [];
+            window.cachedFetch = vi.fn(async (key) => {
+                await gate.promise;
+                if (key === 'next_intake') rows.next_intake = { data: { scheduled_at: new Date(Date.now() + 3600e3).toISOString(), medication_names: ['Aspirin'], medication_ids: [11] }, timestamp: Date.now() };
+                return rows[key] || null;
+            });
+            const root = env.document.getElementById('today-content');
+            const loading = window.loadToday();
+            await vi.waitFor(() => expect(rows.settings_bundle).toBeDefined());
+            await window.TodayLoader._todayRender(window.todayFoodKey(new Date())); // a refresh in between
+            expect(root.querySelector('.wg-skel')).not.toBeNull();
+            expect(root.textContent).not.toContain('Nothing scheduled');
+            gate.resolve();
+            await loading;
+            expect(root.querySelector('.wg-skel')).toBeNull();
+            expect(root.querySelector('[data-next="med"] .wg-row__title').textContent).toBe('Aspirin');
+        });
+
+        it.each(['the next dose', 'the doses due'])('without an account, %s cannot be read: an error with Retry, never "Nothing scheduled"', async (which) => {
+            window.document.documentElement.classList.add('wg-local-vault');
+            window.offlineAwareApiCall = async () => null;
+            const rows = { settings_bundle: { data: { featureSettings: { ...FEATURES_MED_ONLY }, foodTargets: {}, tabOrder: ['today', 'meds'], weightUnitPreference: 'kg' }, timestamp: Date.now() } };
+            window.MedTrackerDB = makeApiCache(rows);
+            window.DataStore.fetchFresh = vi.fn(async () => null);
+            const none = { data: { scheduled_at: null, medication_names: [] }, timestamp: Date.now() };
+            let fails = true;
+            window.readPendingDoses = async () => (fails && which === 'the doses due' ? null : []);
+            window.cachedFetch = vi.fn(async (key) => {
+                if (key !== 'next_intake') return null;
+                if (fails && which === 'the next dose') throw new Error('read failed');
+                rows.next_intake = none;
+                return none;
+            });
+            const root = env.document.getElementById('today-content');
+            await window.loadToday();
+            expect(root.textContent).not.toContain('Nothing scheduled');
+            expect(root.querySelector('.wg-error').textContent).toBe('Couldn’t load your day.Retry');
+            fails = false;
+            await window.loadToday();
+            expect(root.querySelector('.wg-error')).toBeNull();
+            expect(root.textContent).toContain('Nothing scheduled');
+        });
+
+        it('without an account, a next dose an invalidation threw away is read again: no error', async () => {
+            window.document.documentElement.classList.add('wg-local-vault');
+            window.offlineAwareApiCall = async () => null;
+            const rows = { settings_bundle: { data: { featureSettings: { ...FEATURES_MED_ONLY }, foodTargets: {}, tabOrder: ['today', 'meds'], weightUnitPreference: 'kg' }, timestamp: Date.now() } };
+            window.MedTrackerDB = makeApiCache(rows);
+            window.DataStore.fetchFresh = vi.fn(async () => null);
+            window.readPendingDoses = async () => [];
+            let reads = 0;
+            window.cachedFetch = vi.fn(async (key) => {
+                if (key !== 'next_intake') return null;
+                reads += 1;
+                if (reads === 1) return { data: null }; // cached-fetch.js: superseded, nothing cached
+                rows.next_intake = { data: { scheduled_at: null, medication_names: [] }, timestamp: Date.now() };
+                return rows.next_intake;
+            });
+            const root = env.document.getElementById('today-content');
+            await window.loadToday();
+            expect(reads).toBe(2);
+            expect(root.querySelector('.wg-error')).toBeNull();
+            expect(root.textContent).toContain('Nothing scheduled');
+        });
+
         it('a repaint while the first refetch is still in flight keeps the skeleton (no error flash)', async () => {
             setOnline(window, true);
             window.MedTrackerDB = makeApiCache({});
@@ -257,6 +336,80 @@ describe('Today loader — features/today-loader.js', () => {
     // Next up's missed doses are the Meds pending set (bd med-ry7b.7):
     // features/meds.js readCachedPendingDoses paints, readPendingDoses (the
     // badge's read) refetches on every load. meds.js is not loaded here.
+    // A drawing reads the caches, then waits for "Start here": without a check
+    // the one begun first can finish last (bd med-4g8q).
+    describe('an older drawing never replaces a newer one', () => {
+        const NEXT = (names) => ({ data: { scheduled_at: names.length ? new Date(Date.now() + 3600e3).toISOString() : null, medication_names: names }, timestamp: Date.now() });
+        const shown = () => env.document.getElementById('today-content').textContent;
+        let caches;
+        let gates; // one per drawing, in the order they began
+
+        beforeEach(() => {
+            setOnline(window, true);
+            caches = {
+                settings_bundle: { data: { featureSettings: { ...FEATURES_MED_ONLY }, foodTargets: {}, weightUnitPreference: 'kg' }, timestamp: Date.now() },
+                next_intake: NEXT(['Aspirin'])
+            };
+            window.MedTrackerDB = makeApiCache(caches);
+            gates = [];
+            window.apiCall = vi.fn((url) => {
+                if (url !== START_HERE_URL) return Promise.resolve(null);
+                const gate = makeDeferred();
+                gates.push(gate);
+                return gate.promise;
+            });
+        });
+
+        it('a dose taken meanwhile stays taken, and the older load still refetches', async () => {
+            const older = window.loadToday();
+            await vi.waitFor(() => expect(gates).toHaveLength(1));
+            caches.next_intake = NEXT([]); // taken: nothing due any more
+            const newer = window.TodayLoader._todayRender(window.todayFoodKey(new Date()));
+            await vi.waitFor(() => expect(gates).toHaveLength(2));
+            gates[1].resolve(null);
+            await newer;
+            expect(shown()).not.toContain('Aspirin');
+
+            gates[0].resolve(null);
+            // The older load goes on to its refetch and its settled drawing.
+            await vi.waitFor(() => expect(gates).toHaveLength(3));
+            expect(shown()).not.toContain('Aspirin');
+            expect(window.DataStore.fetchFresh).toHaveBeenCalledWith('gamification_goal_line', expect.anything(), expect.anything());
+            const draw = vi.spyOn(window.TodayDashboard, 'renderToday');
+            gates[2].resolve(null);
+            await older;
+            expect(draw).toHaveBeenCalledTimes(1);
+            expect(draw.mock.calls[0][2].settled).toBe(true);
+        });
+
+        it('across midnight, the drawing of the day before does not come back', async () => {
+            const draw = vi.spyOn(window.TodayDashboard, 'renderToday');
+            const before = window.TodayLoader._todayRender('food_2026-05-01_day');
+            await vi.waitFor(() => expect(gates).toHaveLength(1));
+            const after = window.TodayLoader._todayRender('food_2026-05-02_day');
+            await vi.waitFor(() => expect(gates).toHaveLength(2));
+            gates[1].resolve(null);
+            await after;
+            gates[0].resolve(null);
+            await before;
+            expect(draw).toHaveBeenCalledTimes(1);
+        });
+
+        it('a newer drawing that fails leaves the older one to be drawn', async () => {
+            const key = window.todayFoodKey(new Date());
+            const older = window.TodayLoader._todayRender(key);
+            await vi.waitFor(() => expect(gates).toHaveLength(1));
+            const newer = window.TodayLoader._todayRender(key);
+            await vi.waitFor(() => expect(gates).toHaveLength(2));
+            vi.spyOn(window.TodayDashboard, 'renderToday').mockImplementationOnce(() => { throw new Error('boom'); });
+            gates[1].resolve(null);
+            await expect(newer).rejects.toThrow('boom');
+            gates[0].resolve(null);
+            expect((await older).rendered).toBe(true);
+            expect(shown()).toContain('Aspirin');
+        });
+    });
+
     describe('missed doses from the pending set', () => {
         it('renders a Missed row from the cached pending set and refetches it online', async () => {
             setOnline(window, true);

@@ -227,7 +227,7 @@ describe('data-store.js unit tests', () => {
       }
 
       // Simulate a write-path invalidation (matches what `await DataStore.invalidateByTag('history')`
-      // does after confirmLogPast / triggerNextIntake).
+      // does after confirmLogPast).
       await window.DataStore.invalidateByTag('history');
 
       resolveStaleFetch([{ id: 1 }, { id: 2 }, { id: 3 }]);
@@ -235,6 +235,41 @@ describe('data-store.js unit tests', () => {
 
       expect(onFresh).not.toHaveBeenCalled();
       expect(result.fresh).toBeNull();
+    } finally {
+      cleanup();
+    }
+  });
+
+  it.each([
+    ['records', [{ id: 1 }]],
+    ['an empty list', []],
+  ])('loadSWR reads again when an invalidation threw the first read away and nothing is painted: %s', async (_, data) => {
+    const { window, cleanup } = loadDataStoreEnv();
+    try {
+      const fetcher = vi.fn(async () => {
+        if (fetcher.mock.calls.length === 1) await window.DataStore.invalidateByTag('medications');
+        return data;
+      });
+      const onFresh = vi.fn();
+      await window.DataStore.loadSWR({ key: 'medications', tags: ['medications'], fetcher, onFresh });
+      expect(fetcher).toHaveBeenCalledTimes(2);
+      expect(onFresh.mock.calls).toEqual([[data, null]]);
+    } finally {
+      cleanup();
+    }
+  });
+
+  it('loadSWR gives up when every read is thrown away, and reads a failed one only once', async () => {
+    const { window, cleanup } = loadDataStoreEnv();
+    try {
+      const onFresh = vi.fn();
+      const thrownAway = vi.fn(async () => { await window.DataStore.invalidateByTag('medications'); return []; });
+      await window.DataStore.loadSWR({ key: 'medications', tags: ['medications'], fetcher: thrownAway, onFresh });
+      expect(thrownAway).toHaveBeenCalledTimes(3);
+      const failed = vi.fn(async () => null);
+      await window.DataStore.loadSWR({ key: 'medications', tags: ['medications'], fetcher: failed, onFresh });
+      expect(failed).toHaveBeenCalledTimes(1);
+      expect(onFresh).not.toHaveBeenCalled();
     } finally {
       cleanup();
     }

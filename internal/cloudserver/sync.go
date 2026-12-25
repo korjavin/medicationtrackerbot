@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/korjavin/medicationtrackerbot/internal/cloudstore"
@@ -33,6 +34,15 @@ const (
 	// accidental base64 sub-limit — is what a too-large snapshot actually trips.
 	maxSnapshotBodyBytes = 96 << 20 // 96 MiB request body (base64 of a 64 MiB CT + overhead)
 	maxSnapshotCTLen     = 64 << 20 // 64 MiB decoded ciphertext
+
+	// The op a full-vault import posts right before its snapshot, and the
+	// header with which a page says that it loads the account's latest changes
+	// before it uploads one (bd med-y5xo; sync.js uploadImport).
+	importBumpTagPrefix = "importbump:"
+	importHeader        = "X-Import"
+	importHeaderV2      = "2"
+	// The account's compaction floor after a snapshot upload.
+	snapshotFloorHeader = "X-Snapshot-Floor"
 )
 
 // syncStore is the subset of *cloudstore.Repo the sync (oplog) endpoints
@@ -135,6 +145,14 @@ func (a *SyncAPI) PostOps(w http.ResponseWriter, r *http.Request) {
 	}
 	ops := make([]cloudstore.OpInput, len(req.Ops))
 	for i, op := range req.Ops {
+		// An app page from before bd med-y5xo uploads an import without loading
+		// what other devices wrote first, which deletes it for the account. Its
+		// import waits on the device until the page is reloaded. This stops
+		// outdated pages, it is no security boundary.
+		if strings.HasPrefix(op.RecordTypeTag, importBumpTagPrefix) && r.Header.Get(importHeader) != importHeaderV2 {
+			writeUpdateRequired(w, session.AccountID, "import")
+			return
+		}
 		if op.RecordTypeTag == "" || len(op.RecordTypeTag) > maxRecordTypeTagLen ||
 			len(op.Nonce) == 0 || len(op.Nonce) > maxOpNonceLen ||
 			len(op.CT) == 0 || len(op.CT) > maxOpCTLen {
@@ -296,6 +314,14 @@ func (a *SyncAPI) PostSnapshot(w http.ResponseWriter, r *http.Request) {
 	// A full-vault import lands as a forced snapshot; waking here lets the
 	// other tabs re-bootstrap from it (pullTail sees snapshot_seq > cursor).
 	a.notifySync(session.AccountID)
+	// PutSnapshot ignores an upload at or below the floor and still answers
+	// success. The floor above the uploaded seq tells an import that it lost
+	// (bd med-y5xo). Without the header the client learns it at its next pull.
+	if floor, err := a.store.CompactionFloor(r.Context(), session.AccountID); err != nil {
+		slog.Warn("sync: floor after snapshot", "accountID", session.AccountID, "error", err)
+	} else {
+		w.Header().Set(snapshotFloorHeader, strconv.FormatInt(floor, 10))
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 

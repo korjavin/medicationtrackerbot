@@ -1,7 +1,9 @@
+import 'fake-indexeddb/auto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { readFileSync, readdirSync } from 'node:fs';
 import { JSDOM } from 'jsdom';
 import { fileURLToPath } from 'node:url';
+import { device, failRecordPut, fixtureAccount, syncServer, uploadStore } from './helpers/two-devices.js';
 import * as realVault from '../../../domain/vault.js';
 import { loadFrontendEnv } from '../../../static/js/tests/helpers/frontend-harness.js';
 import { allowConsoleNoise } from '../../../static/js/tests/helpers/setup.js';
@@ -21,6 +23,8 @@ const SRC = readFileSync(
 ).replace(/\bimport\(/g, '__imp(');
 
 async function runBoot({ hash = '', modules, setupWindow, console = { error() {}, warn() {} } }) {
+  // A page's document and CustomEvent are of one realm.
+  if (globalThis.document?.defaultView) vi.stubGlobal('CustomEvent', document.defaultView.CustomEvent);
   const location = { hash, href: '' };
   const window = {};
   if (setupWindow) setupWindow(window);
@@ -318,7 +322,7 @@ describe('cloud-boot warm-unlock redirect gate (med-eas.16)', () => {
 
   // bd med-inf4.11: a drain that brought records hands them to the reminder
   // recompute (reminders.js gates it to the app shells and debounces it).
-  it('hands a drain with arrivals, and only that, to the reminder recompute', async () => {
+  it('hands a drain that brought records or reached the tail, and only that, to the reminder recompute', async () => {
     let drainOpts;
     const seen = [];
     await runBoot({
@@ -332,17 +336,21 @@ describe('cloud-boot warm-unlock redirect gate (med-eas.16)', () => {
           startReconnectAutoDrain: (_ctx, opts) => { drainOpts = opts; return () => {}; },
           getSyncStatus: async () => ({ authExpired: false }),
         },
-        'reminders.js': { recomputeOnArrival: (ctx, info) => seen.push([ctx.accountId, info.arrived]), recomputeAndPush: async () => {} },
+        'reminders.js': { recomputeOnArrival: (ctx, info) => seen.push([ctx.accountId, info.arrived, info.tail]), recomputeAndPush: async () => {} },
         'mcp-responder.js': { refreshResponder: () => {} },
       },
     });
     const flush = () => new Promise((r) => setTimeout(r, 0));
-    await drainOpts.onSettled({ resumed: true, arrived: false, failed: null, tail: true });
+    await drainOpts.onSettled({ resumed: true, arrived: false, failed: 'offline', tail: false });
     await flush();
     expect(seen).toEqual([]);
     await drainOpts.onSettled({ resumed: false, arrived: true, failed: null, tail: true });
     await flush();
-    expect(seen).toEqual([['a', true]]);
+    expect(seen).toEqual([['a', true, true]]);
+    // A finished pull that brought nothing: reminders.js runs only if the widget's list waits for it (bd med-3p2h.1).
+    await drainOpts.onSettled({ resumed: true, arrived: false, failed: null, tail: true });
+    await flush();
+    expect(seen.slice(1)).toEqual([['a', false, true]]);
   });
 
   // bd med-zhrx: a sync that found another clock offset uploads the reminders
@@ -606,8 +614,9 @@ describe('cloud-boot warm-unlock redirect gate (med-eas.16)', () => {
     let drainOpts;
     const calls = [];
     const shimCall = async (endpoint, method) => { calls.push(`${method} ${String(endpoint).split('?')[0]}`); return null; };
-    shimCall.unifyLegacy = async () => {};
+    shimCall.unifyLegacy = vi.fn(async () => {});
     shimCall.floorTimeZone = async () => false;
+    let importPending = false;
     const updateExercise = vi.fn(async () => {});
     const linkExerciseLibrary = vi.fn(async () => 1);
     shimCall.domains = { workout: { updateExercise, linkExerciseLibrary } };
@@ -620,7 +629,7 @@ describe('cloud-boot warm-unlock redirect gate (med-eas.16)', () => {
           pulledThisSession: () => pulled,
           hasCaughtUp: async () => false,
           startReconnectAutoDrain: (_ctx, opts) => { drainOpts = opts; return () => {}; },
-          getSyncStatus: async () => ({ authExpired: false }),
+          getSyncStatus: async () => ({ authExpired: false, importPending }),
         },
         'reminders.js': { scheduleReminderRecompute: () => {}, recomputeAndPush: async () => {} },
         'mcp-responder.js': { refreshResponder: () => {} },
@@ -630,6 +639,12 @@ describe('cloud-boot warm-unlock redirect gate (med-eas.16)', () => {
     await new Promise((r) => setTimeout(r, 0));
     expect(linkExerciseLibrary).not.toHaveBeenCalled(); // offline boot: no derivation from a stale mirror
     pulled = true;
+    importPending = true; // bd med-y5xo: nor from an import the account may never get
+    await drainOpts.onSettled();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(linkExerciseLibrary).not.toHaveBeenCalled();
+    expect(shimCall.unifyLegacy).not.toHaveBeenCalled();
+    importPending = false;
     await drainOpts.onSettled();
     await drainOpts.onSettled();
     await new Promise((r) => setTimeout(r, 0));
@@ -748,6 +763,100 @@ describe('cloud-boot warm-unlock redirect gate (med-eas.16)', () => {
     await drainOpts.onSettled();
     expect(mounted).toEqual([true]);
     expect(calls).toBe(3);
+  });
+
+  // bd med-ggsf: what Today and Backup & import are told about a stopped sync.
+  it('syncStopped names only the lasting stop; Try again answers with what stopped it, and sends the reminders on success', async () => {
+    const ok = { wedged: false, writeError: null, offline: false, authExpired: false, updateRequired: false, storeFailed: null };
+    const full = { ...ok, wedged: true, writeError: { status: 413 } };
+    let status = ok;
+    let drainOpts;
+    const recompute = vi.fn();
+    const moved = vi.fn();
+    const dom = new JSDOM('<!doctype html><body></body>');
+    vi.stubGlobal('document', dom.window.document);
+    dom.window.document.addEventListener('sync:status', moved);
+    try {
+      const { window } = await runBoot({
+        modules: {
+          'unlock.js': { warmUnlock: async () => ({ accountId: 'a', kData: {}, kMac: {} }) },
+          'apishim.js': { installApiShim: () => () => Promise.resolve(null) },
+          'sync.js': {
+            pullOnOpen: async () => {},
+            startReconnectAutoDrain: (_ctx, opts) => { drainOpts = opts; return () => {}; },
+            getSyncStatus: async () => status,
+            retryStoppedSync: async () => status,
+            requestDrain: async () => {},
+          },
+          'reminders.js': { scheduleReminderRecompute: recompute, recomputeAndPush: async () => {} },
+          'mcp-responder.js': { refreshResponder: () => {} },
+        },
+      });
+      await vi.waitFor(() => expect(moved).toHaveBeenCalled()); // boot
+      moved.mockClear();
+      drainOpts.onSyncStopped();
+      expect(moved).toHaveBeenCalledTimes(1);
+      for (const [now, cause] of [
+        [ok, null], [full, 'full'], [{ ...full, writeError: { status: 400 } }, 'refused'],
+        [{ ...ok, offline: true, writeError: { status: 413 }, snapshotError: { status: 413 } }, null],
+        [{ ...full, authExpired: true }, null], [{ ...full, updateRequired: true }, null],
+      ]) {
+        status = now;
+        expect(await window.CloudVault.syncStopped()).toBe(cause);
+      }
+      status = { ...full, authExpired: true, updateRequired: true };
+      expect(await window.CloudVault.syncStopped({ behindStrip: true })).toBe('full');
+      // A restore the server refused (bd med-pzc6).
+      const restored = { ...ok, importRejected: true, snapshotError: { status: 413 } };
+      expect(await window.CloudVault.restoreRefused()).toBeNull(); // only entries were
+      for (const [now, answer] of [
+        [restored, { paused: false, full: true, merged: false }],
+        [{ ...restored, snapshotError: { status: 400 }, importMerged: true }, { paused: false, full: false, merged: true }],
+        [{ ...restored, wedged: true, restoreBlocked: true }, { paused: true, full: true, merged: false }],
+        [{ ...restored, authExpired: true }, null], [ok, null],
+      ]) {
+        status = now;
+        expect(await window.CloudVault.restoreRefused()).toEqual(answer);
+      }
+      status = { ...restored, updateRequired: true };
+      expect(await window.CloudVault.restoreRefused({ behindStrip: true })).toMatchObject({ full: true });
+      for (const [now, answer] of [
+        [{ ...restored, importRefusedAgain: true }, 'restore-full'], [{ ...restored, importRefusedAgain: true, snapshotError: { status: 400 } }, 'restore-refused'],
+        [{ ...restored, offline: true }, 'offline'], [restored, null],
+        [{ ...restored, wedged: true, restoreBlocked: true, importRefusedAgain: true }, null],
+      ]) {
+        status = now;
+        expect(await window.CloudVault.retrySync()).toBe(answer);
+      }
+      status = ok;
+      expect(await window.CloudVault.syncStopped({ behindStrip: true })).toBeNull();
+      await new Promise((r) => setTimeout(r, 0));
+      recompute.mockClear();
+      for (const [now, answer] of [
+        [{ ...full, refused: true }, 'full'], [{ ...full, refused: true, writeError: { status: 400 } }, 'refused'], [full, null],
+        [{ ...full, offline: true }, 'offline'], [{ ...full, storeFailed: 'QuotaExceededError' }, 'device-full'],
+        [{ ...full, authExpired: true }, null],
+      ]) {
+        status = now;
+        expect(await window.CloudVault.retrySync()).toBe(answer);
+      }
+      await new Promise((r) => setTimeout(r, 0));
+      expect(recompute).not.toHaveBeenCalled();
+      for (const [now, answer] of [
+        [{ ...ok, importLanded: true }, 'restored'], [{ ...full, importLanded: true }, 'restored'],
+        [{ ...full, refused: true, importLanded: true }, 'full'], [{ ...restored, importLanded: true }, null],
+      ]) {
+        status = now;
+        expect(await window.CloudVault.retrySync()).toBe(answer);
+      }
+      await new Promise((r) => setTimeout(r, 0));
+      recompute.mockClear();
+      status = ok;
+      expect(await window.CloudVault.retrySync()).toBeNull();
+      await vi.waitFor(() => expect(recompute).toHaveBeenCalledTimes(1));
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('a 426-gated sync mounts the "Update required" banner whose Reload loads the current build (med-wi09.5)', async () => {
@@ -1005,7 +1114,8 @@ describe('cloud-boot feedback launcher mount gate (med-dni.2 Task 3)', () => {
       '[cloud-boot] move pickup failed (Error)',
       '[cloud-boot] move pickup failed (Error)',
     ]);
-    const all = JSON.stringify(lines());
+    // Without each line's own time, which can hold '142' or ':12:5' (bd med-i1yf).
+    const all = JSON.stringify(lines().map((l) => l.replace(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z /, '')));
     for (const leak of [RECORD, 'Aspirin', 'aspirin', 'Ibuprofen', 'medications', '100mg', 'secret', 'q=', 'anna', 'example.com', '?v=', 'Weight', '80 kg', '142', 'tok9secret', '/s/', 'typed', '/x:1:2', 'aspirin.js', '..', '%2e', '123456789', '987654321', ':604', ':12:5']) {
       expect(all).not.toContain(leak);
     }
@@ -1191,7 +1301,7 @@ describe('cloud-boot inbox wake (med-5fo)', () => {
 
   // Boot far enough to reach the post-unlock inbox block, with a fake SW
   // collecting every `message` listener. `inbox` overrides the inbox.js surface.
-  async function bootInbox(inbox = {}, setupWindow) {
+  async function bootInbox(inbox = {}, setupWindow, sync = {}) {
     const handlers = [];
     fakeServiceWorker(handlers);
     let pollersStarted = 0;
@@ -1200,6 +1310,7 @@ describe('cloud-boot inbox wake (med-5fo)', () => {
     let streamCtx = null;
     let streamOpts = null;
     const syncDrains = [];
+    let settled = null;
     // Reminder-horizon bookkeeping (med-9y9): recomputes counts the UN-debounced
     // recomputeAndPush calls, debounced counts anything still going through the
     // 2s scheduler — which, on the boot + drain paths, must stay at zero.
@@ -1214,10 +1325,11 @@ describe('cloud-boot inbox wake (med-5fo)', () => {
         'apishim.js': { installApiShim: () => () => Promise.resolve(null) },
         'sync.js': {
           pullOnOpen: async () => {},
-          startReconnectAutoDrain: () => () => {},
+          startReconnectAutoDrain: (_c, opts) => { settled = opts.onSettled; return () => {}; },
           requestDrain: (c, opts) => { syncDrains.push({ c, opts }); },
           getSyncStatus: async () => ({ authExpired: false }),
           readAllLiveRecords: async () => [],
+          ...sync,
         },
         'reminders.js': {
           scheduleReminderRecompute: () => { debounced += 1; },
@@ -1251,6 +1363,7 @@ describe('cloud-boot inbox wake (med-5fo)', () => {
       streamCtx: () => streamCtx,
       streamOpts: () => streamOpts,
       syncDrains,
+      settle: (info) => settled(info),
       recomputes: () => recomputes,
       recomputeOpts,
       debounced: () => debounced,
@@ -1287,6 +1400,26 @@ describe('cloud-boot inbox wake (med-5fo)', () => {
     await flush();
     expect(drains).toBe(2);
     expect(acks).toEqual(['ack']); // no other SW message may ack or drain
+  });
+
+  // bd med-ggsf: a stopped sync leaves doses confirmed in Telegram waiting.
+  it('Try again pulls and collects the waiting Telegram messages, but not while sync stays stopped', async () => {
+    let win;
+    let wedged = true;
+    const drainInbox = vi.fn(async () => ({ applied: 0 }));
+    const requestDrain = vi.fn(async () => {});
+    await bootInbox({ drainInbox }, (w) => { win = w; }, {
+      retryStoppedSync: async () => ({ wedged, refused: wedged, writeError: wedged ? { status: 413 } : null }),
+      requestDrain,
+    });
+    drainInbox.mockClear();
+    requestDrain.mockClear();
+    for (const [answer, calls] of [['full', 0], [null, 1]]) {
+      expect(await win.CloudVault.retrySync()).toBe(answer);
+      await flush();
+      expect([requestDrain.mock.calls.length, drainInbox.mock.calls.length]).toEqual([calls, calls]);
+      wedged = false;
+    }
   });
 
   // bd med-9d1a — a warm notification body tap: the SW hands over the reminder
@@ -1328,6 +1461,18 @@ describe('cloud-boot inbox wake (med-5fo)', () => {
     await flush();
     expect(acks).toEqual(['ack']); // the wake listener is live too
     expect(drains).toBe(2);
+  });
+
+  // bd med-rm4d: the key waits for a complete copy of the account and for its
+  // own upload, so the boot's try can come too early.
+  it('asks for the mailbox key again after every later sync', async () => {
+    let asked = 0;
+    const { settle } = await bootInbox({ ensureInboxKey: async () => { asked += 1; if (asked < 3) throw new Error('key publish 500'); return null; } });
+    expect(asked).toBe(1);
+    await settle({ arrived: false, tail: false });
+    await settle({ arrived: false, tail: true });
+    await flush();
+    expect(asked).toBe(3);
   });
 
   // med-9y9 — the horizon is computed HERE and nowhere else, so a recompute the
@@ -1473,14 +1618,11 @@ describe('cloud-boot inbox wake (med-5fo)', () => {
   });
 });
 
-describe('CloudVault.resetLocalSync inbox-clear ordering (med-eas.51)', () => {
-  // A wedged account pauses the inbox poller's drain (drainInbox's wedge guard).
-  // resetLocalSync clears syncWedged, which un-pauses the drain, so the server
-  // inbox MUST be cleared while sync is still wedged — otherwise a live poll tick
-  // between un-wedge and clear re-fetches the poison event and re-wedges the
-  // account. Pin that clearInbox runs BEFORE sync.resetLocalSync.
-  async function bootWithReset(resetImpl) {
-    const order = [];
+describe('CloudVault: Reset local sync and the waiting messages (med-rxhu)', () => {
+  // The reset is local: it sends the server nothing about the mailbox. Only the
+  // messages this device can't open are deleted, by id, when the user asks.
+  it('resets without touching the inbox, and hands the un-openable messages to inbox.js', async () => {
+    const calls = [];
     const { window } = await runBoot({
       modules: {
         'unlock.js': { warmUnlock: async () => ({ accountId: 'a', kData: {}, kMac: {} }) },
@@ -1489,63 +1631,422 @@ describe('CloudVault.resetLocalSync inbox-clear ordering (med-eas.51)', () => {
           pullOnOpen: async () => {},
           startReconnectAutoDrain: () => () => {},
           getSyncStatus: async () => ({ authExpired: false }),
-          resetLocalSync: resetImpl || (async () => { order.push('reset'); }),
+          resetLocalSync: async () => { calls.push('reset'); },
         },
-        'inbox.js': { clearInbox: async () => { order.push('clear'); return 0; } },
-        'reminders.js': { scheduleReminderRecompute: () => {}, recomputeAndPush: async () => {} },
-        'mcp-responder.js': { refreshResponder: () => {} },
-      },
-    });
-    return { window, order };
-  }
-
-  it('clears the server inbox before un-wedging local sync', async () => {
-    const { window, order } = await bootWithReset();
-    await window.CloudVault.resetLocalSync();
-    expect(order).toEqual(['clear', 'reset']);
-  });
-
-  it('still resets locally when the server inbox clear fails', async () => {
-    const order = [];
-    const { window } = await runBoot({
-      modules: {
-        'unlock.js': { warmUnlock: async () => ({ accountId: 'a', kData: {}, kMac: {} }) },
-        'apishim.js': { installApiShim: () => () => Promise.resolve(null) },
-        'sync.js': {
-          pullOnOpen: async () => {},
-          startReconnectAutoDrain: () => () => {},
-          getSyncStatus: async () => ({ authExpired: false }),
-          resetLocalSync: async () => { order.push('reset'); },
-        },
-        'inbox.js': { clearInbox: async () => { throw new Error('network down'); } },
+        'inbox.js': { getUnopenableIds: () => [3, 5], deleteUnopenable: async (_ctx, ids) => { calls.push(ids); return ids.length; } },
         'reminders.js': { scheduleReminderRecompute: () => {}, recomputeAndPush: async () => {} },
         'mcp-responder.js': { refreshResponder: () => {} },
       },
     });
     await window.CloudVault.resetLocalSync();
-    expect(order).toEqual(['reset']);
+    expect(calls).toEqual(['reset']);
+    await expect(window.CloudVault.getInboxUnopenableIds()).resolves.toEqual([3, 5]);
+    await expect(window.CloudVault.deleteInboxUnopenable([3])).resolves.toBe(1);
+    expect(calls).toEqual(['reset', [3]]);
   });
 });
 
-describe('CloudVault.getInboxUnopenableCount (med-0tp)', () => {
-  // Settings surfaces the last drain's un-openable seal count above the reset
-  // escape hatch. Pin that CloudVault delegates to inbox.js's getter.
-  it('delegates to the inbox module getter', async () => {
-    const { window } = await runBoot({
-      modules: {
-        'unlock.js': { warmUnlock: async () => ({ accountId: 'a', kData: {}, kMac: {} }) },
-        'apishim.js': { installApiShim: () => () => Promise.resolve(null) },
-        'sync.js': {
-          pullOnOpen: async () => {},
-          startReconnectAutoDrain: () => () => {},
-          getSyncStatus: async () => ({ authExpired: false }),
-        },
-        'inbox.js': { clearInbox: async () => 0, getUnopenableCount: () => 3 },
-        'reminders.js': { scheduleReminderRecompute: () => {}, recomputeAndPush: async () => {} },
-        'mcp-responder.js': { refreshResponder: () => {} },
-      },
+// bd med-y5xo: a restore uploads the whole local store as the account's
+// snapshot. Real cloud-boot, sync.js, IndexedDB and vault module, two devices.
+// The upload itself, retries and overtaken imports: sync.import.test.js.
+describe('CloudVault.importAll on a store that lacks another device\'s changes', () => {
+  afterEach(() => { vi.unstubAllGlobals(); vi.resetModules(); });
+
+  const IDS = /^(bp-|inboxkey)/;
+  const boot = async (d, ctx, safeAlert, modules = {}) => (await runBoot({
+    setupWindow: safeAlert && ((win) => { win.safeAlert = safeAlert; vi.stubGlobal('document', { readyState: 'complete' }); }),
+    modules: {
+      'unlock.js': { warmUnlock: async () => ctx },
+      'apishim.js': { installApiShim: () => () => Promise.resolve(null), withMaterializationStopped: (fn) => fn() },
+      'sync.js': d.sync,
+      '/domain/vault.js': realVault,
+      ...modules,
+    },
+  })).window;
+
+  const bp = (id, day, systolic) => ({
+    recordId: id, clientTs: Date.parse(day), deleted: false, systolic, diastolic: 80, measured_at: `${day}T08:00:00Z`,
+  });
+  const backup = (...rows) => JSON.stringify(realVault.recordsToVault(rows.map((r) => ({ ...r, recordType: 'bp' })), { now: Date.now() }));
+  const FILE = backup(bp('bp-0', '2026-06-01', 120));
+
+  // The account's saved state holds bp-1, saved by B.
+  async function setup() {
+    const server = syncServer();
+    const ctx = await fixtureAccount();
+    const b = await device(server, ctx);
+    await b.sync.pullOnOpen(ctx);
+    await b.sync.writeRecord(ctx, 'bp', bp('bp-1', '2026-07-01', 121));
+    expect(await b.sync.flushConfirmed(ctx)).toBe(true);
+    expect(await uploadStore(b.sync, ctx)).toBe('synced');
+    const saveOnB = async () => {
+      b.use();
+      await b.sync.writeRecord(ctx, 'bp', bp('bp-2', '2026-07-02', 122));
+      await b.sync.writeRecord(ctx, 'inboxkey', { recordId: 'inboxkey', clientTs: 2, deleted: false, privateKey: 'AA==' });
+      expect(await b.sync.flushConfirmed(ctx)).toBe(true);
+      expect(server.tags()).toEqual(expect.arrayContaining(['bp:bp-2', 'inboxkey:inboxkey'])); // on the server, acknowledged
+    };
+    // What a new device sees: what the server holds.
+    const fresh = async () => {
+      const c = await device(server, ctx);
+      await c.sync.pullOnOpen(ctx);
+      return c;
+    };
+    return { server, ctx, b, saveOnB, fresh };
+  }
+
+  // When B's changes reach the server, and what A knows of them. A restore
+  // pulls once before its dialog (importexport.js runRestore → hasUserContent).
+  //   control          that pull works
+  //   pull-fails       A has the snapshot, the changes never load
+  //   during-dialog    that pull works, B saves while A's dialog is open
+  //   cannot-store     A reads the changes, but its disk is too full for them
+  const INCOMPLETE = ['pull-fails', 'cannot-store'];
+  async function restoreOnA(scenario, mode) {
+    const all = await setup();
+    const { server, ctx, b, saveOnB, fresh } = all;
+    if (scenario !== 'during-dialog') await saveOnB();
+
+    const a = await device(server, ctx);
+    server.opsDown = scenario === 'pull-fails';
+    if (scenario === 'cannot-store') failRecordPut('bp-2');
+    const window = await boot(a, ctx);
+    const probe = await window.CloudVault.hasUserContent();
+    expect(probe).toBe(scenario === 'pull-fails' ? undefined : true);
+    if (scenario === 'during-dialog') await saveOnB();
+    a.use();
+    expect(await a.ids(IDS)).toEqual(scenario === 'control' ? ['bp-1', 'bp-2', 'inboxkey'] : ['bp-1']);
+    const outcome = await window.CloudVault.importAll(FILE, { mode }).catch((e) => e);
+    if (scenario === 'cannot-store') {
+      expect((await a.sync.getSyncStatus(ctx))).toMatchObject({ storeFailed: expect.any(String),integrityErrors: 0 }); // stopped, not marked
+      vi.mocked(IDBObjectStore.prototype.put).mockRestore(); // room again
+    }
+    server.opsDown = false;
+
+    b.use();
+    await b.sync.pullOnOpen(ctx);
+    const onB = await b.ids(IDS);
+    return { ...all, a, outcome, onB, onServer: await (await fresh()).ids(IDS) };
+  }
+
+  const missing = (ids, wanted) => wanted.filter((id) => !ids.includes(id));
+  it.each(['control', 'pull-fails', 'during-dialog', 'cannot-store'])('merge loses no reading and no mailbox key of another device (%s)', async (scenario) => {
+    const { server, ctx, a, outcome, onB, onServer } = await restoreOnA(scenario, 'merge');
+    const wanted = ['bp-1', 'bp-2', 'inboxkey'];
+    expect({ missingOnB: missing(onB, wanted), missingOnServer: missing(onServer, wanted) }).toEqual({ missingOnB: [], missingOnServer: [] });
+    if (!INCOMPLETE.includes(scenario)) {
+      expect(outcome).toEqual({ upload: 'synced' });
+      expect(onServer).toHaveLength(4);
+      return;
+    }
+    // Without that pull a merge does not start: nothing changed, here either.
+    expect(outcome.message).toBe(scenario === 'cannot-store'
+      ? 'Nothing was merged. This device doesn\'t have enough free space for the latest records from your account.'
+      : 'Nothing was merged. The latest records from your account couldn\'t be loaded. Check your internet connection.');
+    a.use();
+    expect((await a.sync.getSyncStatus(ctx)).importPending).toBe(false);
+    expect(await a.ids(IDS)).toEqual(['bp-1']);
+    expect(server.bumps).toBe(1); // B's, in setup
+  });
+
+  // A replace drops the readings on purpose, as its dialog says. The mailbox
+  // key is not in a backup and has to stay.
+  it.each(['control', 'pull-fails', 'during-dialog', 'cannot-store'])('replace keeps the mailbox key (%s)', async (scenario) => {
+    const { server, ctx, a, outcome, onB, onServer, fresh } = await restoreOnA(scenario, undefined);
+    expect({ missingOnB: missing(onB, ['inboxkey']), missingOnServer: missing(onServer, ['inboxkey']) }).toEqual({ missingOnB: [], missingOnServer: [] });
+    expect(outcome).toEqual({ upload: INCOMPLETE.includes(scenario) ? 'retrying' : 'synced' });
+    if (!INCOMPLETE.includes(scenario)) return;
+    // It may start without that pull, uploads nothing, and lands at the next
+    // open that has one.
+    expect(server.bumps).toBe(1); // B's, in setup
+    a.use();
+    await a.sync.pullOnOpen(ctx);
+    expect((await a.sync.getSyncStatus(ctx)).importPending).toBe(false);
+    expect(await (await fresh()).ids(IDS)).toContain('inboxkey');
+  });
+
+  // The import's rows are stamped before its pull: a change another device
+  // saves from there on is newer than the file's row of the same record.
+  it.each([undefined, 'merge'])('an edit on another device while the restore uploads wins over the file (%s)', async (mode) => {
+    const { server, ctx, b, fresh } = await setup();
+    const a = await device(server, ctx);
+    const window = await boot(a, ctx);
+    server.beforeAppend = async () => {
+      server.beforeAppend = null;
+      b.use();
+      const [mine] = (await b.sync.readAllLiveRecords(ctx)).filter((r) => r.recordId === 'bp-1');
+      await b.sync.writeRecord(ctx, 'bp', { ...mine, systolic: 199, clientTs: Date.now() });
+      expect(await b.sync.flushConfirmed(ctx)).toBe(true);
+      a.use();
+    };
+    expect(await window.CloudVault.importAll(backup(bp('bp-1', '2026-07-01', 121)), { mode })).toEqual({ upload: 'synced' });
+    const rows = await (await fresh()).sync.readAllLiveRecords(ctx);
+    expect(rows.filter((r) => r.recordId === 'bp-1').map((r) => r.systolic)).toEqual([199]);
+  });
+
+  // A merge needs a pull that counts, and none does while an earlier import
+  // waits. The refusal names what is known, and the connection only when that failed.
+  it.each([
+    ['the account is full', async (server) => {
+      vi.stubGlobal('fetch', async (url, init) => (init?.body?.includes('importbump:') ? new Response('', { status: 413 }) : server.fetch(url, init)));
+    }, 'An earlier restore may not be in your account yet because your account is full.'],
+    ['the server refuses it for another reason', async (server) => {
+      vi.stubGlobal('fetch', async (url, init) => (init?.body?.includes('importbump:') ? new Response('', { status: 400 }) : server.fetch(url, init)));
+    }, 'An earlier restore may not be in your account yet.'],
+    ['the session ended', async (server) => {
+      vi.stubGlobal('fetch', async (url, init) => (init?.body?.includes('importbump:') ? new Response('', { status: 401 }) : server.fetch(url, init)));
+    }, 'An earlier restore may not be in your account yet.'],
+    ['its upload arrived, the answer was lost and the connection is gone', async (server) => {
+      server.loseSnapshotAnswer = true;
+      server.afterRestore = () => vi.stubGlobal('fetch', async () => { throw new TypeError('offline'); });
+    }, 'An earlier restore may not be in your account yet. Check your internet connection.'],
+    ['the account was full before that', async (server) => {
+      let full = true;
+      vi.stubGlobal('fetch', async (url, init) => (full && init?.body?.includes('importbump:') ? new Response('', { status: 413 }) : server.fetch(url, init)));
+      server.afterRestore = async (a, ctx) => {
+        expect((await a.sync.getSyncStatus(ctx)).importRejected).toBe(true);
+        full = false;
+        server.loseSnapshotAnswer = true;
+        await a.sync.pullOnOpen(ctx); // uploaded, and nobody told
+        vi.stubGlobal('fetch', async () => new Response('', { status: 401 }));
+      };
+    }, 'An earlier restore may not be in your account yet.'],
+    ['there is no connection', async () => { vi.stubGlobal('fetch', async () => { throw new TypeError('offline'); }); }, 'An earlier restore may not be in your account yet. Check your internet connection.'],
+  ])('a merge after a restore that waits is refused and says why (%s)', async (_what, block, why) => {
+    const { server, ctx } = await setup();
+    const a = await device(server, ctx);
+    await a.sync.pullOnOpen(ctx);
+    const window = await boot(a, ctx);
+    await block(server);
+    await window.CloudVault.importAll(FILE, {});
+    await server.afterRestore?.(a, ctx);
+    const before = await a.ids(IDS);
+    await expect(window.CloudVault.importAll(FILE, { mode: 'merge' })).rejects.toThrow(new Error(`Nothing was merged. ${why}`));
+    expect(await a.ids(IDS)).toEqual(before);
+  });
+
+  // bd med-pzc6: the server refused A's restore, then B compacted past A's cursor,
+  // so A keeps the restored records and syncing pauses there.
+  describe('while a refused restore has paused syncing', () => {
+    // By their values: an import gives the file's records new ids.
+    const values = async (d, ctx) => (await d.sync.readAllLiveRecords(ctx)).filter((r) => r.recordType === 'bp').map((r) => r.systolic).sort();
+
+    async function pausedOnA() {
+      const all = await setup();
+      const { server, ctx, b, saveOnB } = all;
+      const a = await device(server, ctx);
+      const window = await boot(a, ctx);
+      server.snapshotStatus = 413;
+      expect(await window.CloudVault.importAll(FILE, {})).toEqual({ upload: 'rejected' });
+      expect(await window.CloudVault.restoreRefused()).toEqual({ paused: false, full: true, merged: false });
+      server.snapshotStatus = 0;
+      await saveOnB();
+      await b.sync.pullOnOpen(ctx);
+      expect(await uploadStore(b.sync, ctx)).toBe('synced');
+      a.use();
+      await a.sync.pullOnOpen(ctx);
+      expect(await window.CloudVault.restoreRefused()).toEqual({ paused: true, full: true, merged: false });
+      await a.sync.writeRecord(ctx, 'bp', bp('bp-mine', '2026-07-03', 124));
+      return { ...all, a, window };
+    }
+
+    it('a backup saved now holds the restored records and what waits, and restoring it lands at once', async () => {
+      const { ctx, a, b, window, fresh } = await pausedOnA();
+      const saved = await window.CloudVault.exportAll();
+      expect(saved.match(/"systolic": ?\d+/g).map((m) => Number(m.slice(-3))).sort()).toEqual([120, 124]);
+      expect(await window.CloudVault.importAll(saved, {})).toEqual({ upload: 'synced' });
+      expect(await a.sync.getSyncStatus(ctx)).toMatchObject({ restoreBlocked: false, wedged: false, importRejected: false, pendingCount: 0 });
+      expect(await a.sync.importWasOvertaken()).toBe(false);
+      const c = await fresh();
+      expect(await values(c, ctx)).toEqual([120, 124]);
+      expect(await c.ids(/^inboxkey$/)).toEqual(['inboxkey']); // no backup carries it: it came from the account
+      b.use();
+      await b.sync.pullOnOpen(ctx);
+      expect(await values(b, ctx)).toEqual([120, 124]);
     });
-    await expect(window.CloudVault.getInboxUnopenableCount()).resolves.toBe(3);
+
+    it('refused again, it stays on this device and syncing goes on', async () => {
+      const { server, ctx, a, window } = await pausedOnA();
+      server.snapshotStatus = 413;
+      expect(await window.CloudVault.importAll(FILE, {})).toEqual({ upload: 'rejected' });
+      expect(await window.CloudVault.restoreRefused()).toEqual({ paused: false, full: true, merged: false });
+      expect(await values(a, ctx)).toEqual([120]);
+      expect(await a.ids(/^inboxkey$/)).toEqual(['inboxkey']); // the account was loaded first
+      expect((await a.sync.getSyncStatus(ctx)).wedged).toBe(false);
+    });
+
+    it.each(['merge', 'offline'])('nothing is replaced (%s)', async (why) => {
+      const { ctx, a, window } = await pausedOnA();
+      if (why === 'offline') vi.stubGlobal('fetch', async () => { throw new TypeError('offline'); });
+      const mode = why === 'merge' ? why : undefined;
+      await expect(window.CloudVault.importAll(FILE, { mode })).rejects.toThrow(why === 'merge' ? 'Nothing was merged. An earlier restore may not be in your account yet.' : /^Nothing was replaced\./);
+      expect(await values(a, ctx)).toEqual([120, 124]);
+      expect(await a.sync.getSyncStatus(ctx)).toMatchObject({ restoreBlocked: true, pendingCount: 1 });
+    });
+  });
+
+  it('a refused "Keep both" is told apart from a replace', async () => {
+    const { server, ctx } = await setup();
+    const a = await device(server, ctx);
+    const window = await boot(a, ctx);
+    server.snapshotStatus = 400;
+    expect(await window.CloudVault.importAll(FILE, { mode: 'merge' })).toEqual({ upload: 'rejected' });
+    expect(await window.CloudVault.restoreRefused()).toEqual({ paused: false, full: false, merged: true });
+  });
+
+  // The session ended: no pull, and it isn't the connection.
+  it('a merge that can\'t load the account for another reason names no cause', async () => {
+    const { server, ctx } = await setup();
+    const a = await device(server, ctx);
+    await a.sync.pullOnOpen(ctx);
+    const window = await boot(a, ctx);
+    vi.stubGlobal('fetch', async () => new Response('', { status: 401 }));
+    await expect(window.CloudVault.importAll(FILE, { mode: 'merge' })).rejects.toThrow(new Error('Nothing was merged. The latest records from your account couldn\'t be loaded.'));
+  });
+
+  // A replace drops what was here before it began, also a row stamped by a fast
+  // clock, and keeps what another device saves from then on.
+  it('a replace keeps what another device saved after it began, not what was here before', async () => {
+    const { server, ctx, b, fresh } = await setup();
+    b.use();
+    await b.sync.writeRecord(ctx, 'bp', { ...bp('bp-fast', '2026-07-02', 122), clientTs: Date.now() + 3600_000 });
+    expect(await b.sync.flushConfirmed(ctx)).toBe(true);
+    const a = await device(server, ctx);
+    await a.sync.pullOnOpen(ctx);
+    expect(await a.ids(IDS)).toEqual(['bp-1', 'bp-fast']);
+    const window = await boot({ sync: { ...a.sync, requestFreshDrain: async (...args) => {
+      b.use();
+      await b.sync.writeRecord(ctx, 'bp', { ...bp('bp-new', '2026-07-03', 123), clientTs: Date.now() + 1000 });
+      expect(await b.sync.flushConfirmed(ctx)).toBe(true);
+      a.use();
+      return a.sync.requestFreshDrain(...args);
+    } } }, ctx);
+    expect(await window.CloudVault.importAll(FILE, {})).toEqual({ upload: 'synced' });
+    const ids = await (await fresh()).ids(IDS);
+    expect(ids).toHaveLength(2); // and the file's
+    expect(ids).toContain('bp-new');
+  });
+
+  // The conversion's rows go out as ordinary ops, which would reach the account
+  // even if the import never does.
+  it.each([[503, 'retrying', 0], [401, 'auth', 0], [0, 'synced', 1]])('converts legacy sleep only once the import is uploaded (%s → %s)', async (status, upload, times) => {
+    const { server, ctx } = await setup();
+    const a = await device(server, ctx);
+    const unifyLegacy = vi.fn(async () => {});
+    const window = await boot(a, ctx, undefined, { '/domain/vitals.js': { createVitalsDomain: () => ({ unifyLegacy }) } });
+    server.snapshotStatus = status;
+    expect(await window.CloudVault.importAll(FILE, {})).toEqual({ upload });
+    expect(unifyLegacy).toHaveBeenCalledTimes(times);
+  });
+
+  // The page syncs while importAll waits between its replace and the upload (a
+  // wake) and finds another device's restore there.
+  it.each([['a restore', {}], ['a move', { source: 'move' }], ['a merge', { mode: 'merge' }]])('%s that a sync right after the replace finds overtaken says so', async (_what, opts) => {
+    const { server, ctx, b, fresh } = await setup();
+    const a = await device(server, ctx);
+    let first = true;
+    const window = await boot({ sync: { ...a.sync, evictTags: async () => {
+      if (!first) return;
+      first = false;
+      b.use();
+      expect(await uploadStore(b.sync, ctx)).toBe('synced');
+      a.use();
+      await a.sync.pullOnOpen(ctx);
+    } } }, ctx);
+    expect(await window.CloudVault.importAll(FILE, opts)).toEqual({ upload: 'overtaken' });
+    expect(await a.sync.importWasOvertaken()).toBe(true);
+    expect(await a.ids(IDS)).toEqual(await (await fresh()).ids(IDS));
+  });
+
+  // An older version's restore waits, and B compacted before it: this version
+  // can't tell what A missed and loads the account. A new one starts clean.
+  it.each([['restore', {}, ['bp-0', 'inboxkey'], false], ['merge', { mode: 'merge' }, ['bp-0', 'bp-1', 'bp-2', 'inboxkey'], true]])('a new %s over an older version\'s overtaken one uploads', async (_what, opts, left, told) => {
+    const { server, ctx, b, saveOnB, fresh } = await setup();
+    const a = await device(server, ctx);
+    await a.sync.pullOnOpen(ctx);
+    await saveOnB();
+    expect(await uploadStore(b.sync, ctx)).toBe('synced');
+    a.use();
+    await a.sync.replaceAllRecords((here) => ({ records: [...here, { ...bp('bp-old', '2026-05-01', 119), recordType: 'bp' }] }));
+    const db = await new Promise((resolve) => { const r = indexedDB.open('medtracker-cloud'); r.onsuccess = () => resolve(r.result); });
+    const tx = db.transaction('sync_meta', 'readwrite');
+    tx.objectStore('sync_meta').put(true, 'forceSnapshotPending');
+    await new Promise((resolve) => { tx.oncomplete = resolve; });
+    db.close();
+    const window = await boot({ sync: { ...a.sync, startReconnectAutoDrain: () => () => {}, pullOnOpen: async () => {} } }, ctx);
+    expect(await window.CloudVault.importAll(FILE, opts)).toEqual({ upload: 'synced' });
+    expect((await (await fresh()).ids(IDS)).map((id) => (/^bp-\d{6,}$/.test(id) ? 'bp-0' : id)).sort()).toEqual(left); // the file's row gets an id of its own
+    a.use();
+    expect(await a.sync.importWasOvertaken()).toBe(told); // bp-old is in neither
+  });
+
+  // Another tab of this device pulls B's entry between importAll's last look at
+  // the store and its replace: it was saved after the restore began and stands.
+  it.each([['a restore', {}, ['bp-0', 'bp-2', 'inboxkey']], ['a merge', { mode: 'merge' }, ['bp-0', 'bp-1', 'bp-2', 'inboxkey']]])('%s starts over when another tab pulled just before the replace', async (_what, opts, left) => {
+    const { server, ctx, b, fresh } = await setup();
+    const a = await device(server, ctx);
+    let calls = 0;
+    const window = await boot({ sync: { ...a.sync, replaceAllRecords: async (input, options) => a.sync.replaceAllRecords(async (here) => {
+      const out = await input(here);
+      if (++calls === 1) {
+        b.use();
+        await b.sync.writeRecord(ctx, 'bp', { ...bp('bp-2', '2026-07-02', 122), clientTs: Date.now() + 1000 });
+        await b.sync.writeRecord(ctx, 'inboxkey', { recordId: 'inboxkey', clientTs: 2, deleted: false, privateKey: 'AA==' });
+        expect(await b.sync.flushConfirmed(ctx)).toBe(true);
+        await (await device(server, ctx, a.idb)).sync.pullOnOpen(ctx);
+        a.use();
+      }
+      return out;
+    }, options) } }, ctx);
+    expect(await window.CloudVault.importAll(FILE, opts)).toEqual({ upload: 'synced' });
+    expect(calls).toBe(2);
+    expect((await (await fresh()).ids(IDS)).map((id) => (/^bp-\d{6,}$/.test(id) ? 'bp-0' : id)).sort()).toEqual(left); // the file's row gets an id of its own
+  });
+
+  // Another device's restore landed first: the next open loads the account and
+  // says so, until OK is tapped.
+  it('says that the restored records were not uploaded, again at every open until OK', async () => {
+    const { server, ctx, b } = await setup();
+    const a = await device(server, ctx);
+    const window = await boot(a, ctx);
+    server.snapshotStatus = 503;
+    expect(await window.CloudVault.importAll(FILE, {})).toEqual({ upload: 'retrying' });
+    server.snapshotStatus = 0;
+    b.use();
+    await b.sync.pullOnOpen(ctx);
+    expect(await uploadStore(b.sync, ctx)).toBe('synced');
+
+    // The account can't load: no notice yet.
+    let safeAlert = vi.fn(() => new Promise(() => {})); // open, never tapped
+    server.opsDown = true;
+    let next = await device(server, ctx, a.idb);
+    await boot(next, ctx, safeAlert);
+    await next.sync.pullOnOpen(ctx);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(safeAlert).not.toHaveBeenCalled();
+    server.opsDown = false;
+
+    next = await device(server, ctx, a.idb);
+    await boot(next, ctx, safeAlert);
+    await vi.waitFor(() => expect(safeAlert).toHaveBeenCalledTimes(1));
+    expect(await next.ids(IDS)).toEqual(['bp-1']);
+    expect(safeAlert).toHaveBeenCalledWith(
+      'Your account was changed on another device. This device now shows it as it is there, and the records you restored or moved here may not be in it.\n\n'
+      + 'Check your records first. If something is missing, the backup file or copy they came from was not changed.',
+      { title: 'Records may be missing', tone: 'info' },
+    );
+
+    safeAlert = vi.fn(async () => {}); // OK
+    next = await device(server, ctx, a.idb);
+    await boot(next, ctx, safeAlert);
+    await vi.waitFor(async () => expect(await next.sync.importWasOvertaken()).toBe(false));
+    expect(safeAlert).toHaveBeenCalledTimes(1);
+
+    next = await device(server, ctx, a.idb);
+    await boot(next, ctx, safeAlert);
+    await next.sync.pullOnOpen(ctx);
+    await new Promise((r) => setTimeout(r, 50));
+    expect(safeAlert).toHaveBeenCalledTimes(1);
   });
 });
 
@@ -1556,15 +2057,17 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
   // server snapshot over the import. importAll must refuse to wipe until the
   // account cursor exists — throwing so importexport.js skips the reload.
   function syncModule(overrides) {
-    const calls = { replaceAllRecords: 0, forceSnapshot: 0, markForceSnapshotPending: 0, dropPendingForTypes: [], order: [] };
+    const calls = { replaceAllRecords: 0, forceSnapshot: 0, order: [] };
     const mod = {
         pullOnOpen: async () => {},
         startReconnectAutoDrain: () => () => {},
         getSyncStatus: async () => ({ authExpired: false }),
         readAllLiveRecords: async () => [],
         readAllRawRecords: async () => [],
-        bootstrapIfNeeded: async () => {},
-        // A merge passes a function of the current rows (read inside the
+        healMarkedStore: async () => true,
+        requestFreshDrain: async () => true, // the pull reached the end
+        importWasOvertaken: async () => false,
+        // importAll passes a function of the current rows (read inside the
         // records lock); readAllRawRecords stands in for those rows here.
         replaceAllRecords: async (input, opts) => {
           calls.replaceAllRecords += 1;
@@ -1578,8 +2081,6 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
           calls.order.push('replace');
         },
         forceSnapshot: async () => { calls.forceSnapshot += 1; calls.order.push('snapshot'); },
-        markForceSnapshotPending: async () => { calls.markForceSnapshotPending += 1; calls.order.push('mark'); },
-        dropPendingForTypes: async (types) => { calls.dropPendingForTypes.push(types); calls.order.push('drop'); },
         allRecordTags,
         // The real sync.js evictTags (window.DataStore.invalidateTags, never
         // rejects), with its place in the order recorded.
@@ -1612,8 +2113,299 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
     await expect(window.CloudVault.importAll(VAULT_JSON)).rejects.toThrow(/Sync not ready/);
     expect(sync.calls.replaceAllRecords).toBe(0);
     expect(sync.calls.forceSnapshot).toBe(0);
-    expect(sync.calls.markForceSnapshotPending).toBe(0);
-    expect(sync.calls.dropPendingForTypes).toHaveLength(0);
+  });
+
+  // bd med-w614: a store marked incomplete. Against the real sync.js:
+  // sync.test.js "a restore on a marked store".
+  it.each([
+    ['the server cannot be reached: a merge is refused', false, 'merge', 'This device couldn\'t load all of your account\'s records yet, so nothing was merged. Your account is not changed.'],
+    ['the server cannot be reached: a replace is refused', false, 'replace', /^Nothing was replaced\. This device must first load/],
+    ['the saved state stays unreadable: a merge is refused', true, 'merge', /so nothing was merged/],
+    ['the saved state stays unreadable: a replace goes through', true, 'replace', null],
+  ])('a store marked incomplete, %s', async (_what, healed, mode, refused) => {
+    const sync = syncModule({
+      isBootstrapped: async () => true,
+      healMarkedStore: async () => healed,
+      getSyncStatus: async () => ({ authExpired: false, integrityErrors: 1 }),
+    });
+    const window = await bootWithSync(sync);
+    const run = window.CloudVault.importAll(VAULT_JSON, { mode });
+    if (refused) await expect(run).rejects.toThrow(refused); else await run;
+    expect(sync.calls.order).toEqual(refused ? [] : ['replace', 'evict', 'snapshot', 'evict']);
+  });
+
+  // The same with the real sync.js: B's saved state holds the mailbox key, which
+  // no backup file carries, and this device could not read that saved state.
+  describe('a replace on a device that could not read the saved state', () => {
+    afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.resetModules(); });
+
+    async function markedDevice({ opened = true, stub = {} } = {}) {
+      const server = syncServer();
+      const ctx = await fixtureAccount();
+      const b = await device(server, ctx);
+      await b.sync.pullOnOpen(ctx);
+      await b.sync.writeRecord(ctx, 'inboxkey', { recordId: 'inboxkey', clientTs: 1, deleted: false, key: 'k' });
+      await b.sync.writeRecord(ctx, 'bp', { recordId: 'bp-1', clientTs: 1, deleted: false, systolic: 120, diastolic: 80 });
+      expect(await b.sync.flushConfirmed(ctx)).toBe(true);
+      expect(await uploadStore(b.sync, ctx)).toBe('synced');
+      server.snapshotGarbled = true;
+      const a = await device(server, ctx);
+      if (!opened) vi.stubGlobal('fetch', async () => { throw new TypeError('offline'); }); // the app starts offline
+      const { window } = await runBoot({
+        modules: {
+          'unlock.js': { warmUnlock: async () => ctx },
+          'apishim.js': { installApiShim: () => () => Promise.resolve(null), withMaterializationStopped: (fn) => fn() },
+          'sync.js': { ...a.sync, startReconnectAutoDrain: () => () => {}, ...stub },
+          '/domain/vault.js': realVault,
+          'reminders.js': { scheduleReminderRecompute: () => {}, recomputeAndPush: async () => {} },
+          'mcp-responder.js': { refreshResponder: () => {} },
+        },
+      });
+      if (opened) await a.sync.pullOnOpen(ctx);
+      else await vi.waitFor(async () => expect((await a.sync.getSyncStatus(ctx)).offline).toBe(true));
+      expect((await a.sync.getSyncStatus(ctx)).integrityErrors).toBe(opened ? 1 : 0);
+      vi.stubGlobal('fetch', server.fetch);
+      const idb = indexedDB;
+      return { server, ctx, a: { ...a, use: () => vi.stubGlobal('indexedDB', idb) }, b, importAll: (opts, file = VAULT_JSON) => window.CloudVault.importAll(file, opts) };
+    }
+
+    it('readable by now: loaded first, so the mailbox key stays on the server and on B', async () => {
+      const { server, ctx, b, importAll } = await markedDevice();
+      server.snapshotGarbled = false;
+      expect((await importAll()).upload).toBe('synced');
+      b.use();
+      await b.sync.pullOnOpen(ctx);
+      expect(await b.ids(/^(inboxkey|bp-1)$/)).toEqual(['inboxkey']);
+      const c = await device(server, ctx);
+      await c.sync.pullOnOpen(ctx);
+      expect(await c.ids(/^(inboxkey|bp-1)$/)).toEqual(['inboxkey']);
+    });
+
+    it('offline: refused, nothing changed', async () => {
+      const { server, ctx, a, importAll } = await markedDevice();
+      await a.sync.writeRecord(ctx, 'bp', { recordId: 'bp-2', clientTs: 2, deleted: false, systolic: 120, diastolic: 80 });
+      const before = [...server.snapshots];
+      vi.stubGlobal('fetch', async () => { throw new TypeError('offline'); });
+      await expect(importAll()).rejects.toMatchObject({ alertTitle: 'Backup not restored' });
+      vi.stubGlobal('fetch', async () => new Response('{"snapshot_seq":')); // breaks off
+      await expect(importAll()).rejects.toMatchObject({ alertTitle: 'Backup not restored' });
+      expect(await a.ids(/^bp-/)).toEqual(['bp-2']);
+      expect(await a.sync.getSyncStatus(ctx)).toMatchObject({ integrityErrors: 1, importPending: false });
+      expect(server.snapshots).toEqual(before);
+    });
+
+    describe('the import is the first to load the account, unreadable', () => {
+      async function first() {
+        const m = await markedDevice({ opened: false });
+        m.server.requests.length = 0;
+        const later = Date.now() + 3600_000; // past the bootstrap backoff
+        vi.spyOn(Date, 'now').mockImplementation(() => later);
+        return m;
+      }
+
+      it('a merge is refused', async () => {
+        const { server, ctx, a, importAll } = await first();
+        const before = [...server.snapshots];
+        await expect(importAll({ mode: 'merge' })).rejects.toThrow(/so nothing was merged/);
+        expect(server.requests).toContain('GET snapshot');
+        expect((await a.sync.getSyncStatus(ctx)).integrityErrors).toBe(1);
+        expect(server.snapshots).toEqual(before);
+      });
+
+      it('a replace keeps what the readable changes above it hold', async () => {
+        const { server, ctx, a, b, importAll } = await first();
+        b.use();
+        await b.sync.writeRecord(ctx, 'voiceprovisioning', { recordId: 'voiceprovisioning', clientTs: 1, deleted: false, token: 't' });
+        expect(await b.sync.flushConfirmed(ctx)).toBe(true);
+        a.use();
+        expect((await importAll()).upload).toBe('synced');
+        server.snapshotGarbled = false;
+        const c = await device(server, ctx);
+        await c.sync.pullOnOpen(ctx);
+        expect(await c.ids(/^voiceprovisioning$/)).toEqual(['voiceprovisioning']);
+      });
+    });
+
+    // Restored here and refused by the server for good: this device has the only copy.
+    describe('a restore the server refused', () => {
+      const BACKUP = JSON.stringify({ format: 'medtracker-vault', version: 1, data: { diary: { notes: [{ content: 'only here', created_at: '2026-07-01T10:00:00Z' }] } } });
+      const texts = async (d, ctx) => (await d.sync.readAllLiveRecords(ctx)).filter((r) => r.recordType === 'note').map((r) => r.content);
+
+      async function refused() {
+        const m = await markedDevice();
+        m.server.snapshotStatus = 400; // too large: PostSnapshot, internal/cloudserver/sync.go
+        expect((await m.importAll({}, BACKUP)).upload).toBe('rejected');
+        expect(await texts(m.a, m.ctx)).toEqual(['only here']);
+        m.server.snapshotGarbled = false; // a reload would succeed now
+        return m;
+      }
+      async function restart(m) {
+        m.a.use();
+        const idb = indexedDB;
+        const again = await device(m.server, m.ctx);
+        vi.stubGlobal('indexedDB', idb);
+        return again;
+      }
+
+      it('stays at the next start, and is still called local-only', async () => {
+        const m = await refused();
+        const again = await restart(m);
+        await again.sync.pullOnOpen(m.ctx);
+        expect(await texts(again, m.ctx)).toEqual(['only here']);
+        expect(await again.sync.getSyncStatus(m.ctx)).toMatchObject({ importRejected: true });
+        expect(await again.sync.describeSyncStatus(m.ctx)).not.toContain('close the app and open it again'); // it would not help
+      });
+
+      it('stays when a second replace is refused offline', async () => {
+        const m = await refused();
+        vi.stubGlobal('fetch', async () => { throw new TypeError('offline'); });
+        await expect(m.importAll()).rejects.toMatchObject({ alertTitle: 'Backup not restored' });
+        vi.stubGlobal('fetch', async () => new Response('{"snapshot_seq":')); // breaks off
+        await expect(m.importAll()).rejects.toMatchObject({ alertTitle: 'Backup not restored' });
+        expect(await texts(m.a, m.ctx)).toEqual(['only here']);
+        expect(await m.a.sync.getSyncStatus(m.ctx)).toMatchObject({ importRejected: true });
+      });
+
+      it('stays when a merge is refused', async () => {
+        const m = await refused();
+        await expect(m.importAll({ mode: 'merge' })).rejects.toThrow(/so nothing was merged/);
+        expect(await texts(m.a, m.ctx)).toEqual(['only here']);
+      });
+
+      it('a second replace that lands keeps the mailbox key', async () => {
+        const m = await refused();
+        m.server.snapshotStatus = 0;
+        expect((await m.importAll()).upload).toBe('synced');
+        const c = await device(m.server, m.ctx);
+        await c.sync.pullOnOpen(m.ctx);
+        expect(await c.ids(/^(inboxkey|bp-1)$/)).toEqual(['inboxkey']);
+        expect(await texts(c, m.ctx)).toEqual([]);
+      });
+
+      // Another tab loads a newer saved state while the import runs, and the
+      // answer arrives damaged: the store is incomplete after all.
+      const KEYS = ['inboxkey', 'inboxkey-2'];
+      it.each([
+        ['replace', 'healMarkedStore', false, 'synced', KEYS],
+        ['replace', 'replaceAllRecords', false, 'synced', KEYS],
+        ['replace', 'replaceAllRecords', false, 'synced', KEYS, true],
+        ['merge', 'replaceAllRecords', false, 'synced', ['bp-1', ...KEYS]],
+        ['merge', 'replaceAllRecords', true, /so nothing was merged/, ['bp-1', ...KEYS]],
+      ])('a %s loses nothing when another tab marks the store incomplete around %s (still unreadable: %s) → %s', async (mode, step, stays, outcome, left, before = false) => {
+        let real;
+        let hook = null;
+        const wrapped = (name) => async (...args) => {
+          const run = hook;
+          if (name !== step || !run) return real[name](...args);
+          hook = null;
+          if (name !== 'healMarkedStore') { await run(); return real[name](...args); }
+          const healed = await real[name](...args); // right after it
+          await run();
+          return healed;
+        };
+        const stub = Object.fromEntries(['healMarkedStore', 'replaceAllRecords'].map((n) => [n, wrapped(n)]));
+        const m = await markedDevice({ stub });
+        real = m.a.sync;
+        const idb = indexedDB;
+        m.server.snapshotGarbled = before; // was marked already, by the older saved state
+        hook = async () => {
+          m.b.use();
+          await m.b.sync.writeRecord(m.ctx, 'inboxkey', { recordId: 'inboxkey-2', clientTs: 1, deleted: false, key: 'k2' });
+          expect(await uploadStore(m.b.sync, m.ctx)).toBe('synced');
+          m.server.snapshotGarbled = true;
+          await (await device(m.server, m.ctx, idb)).sync.pullOnOpen(m.ctx);
+          m.server.snapshotGarbled = stays;
+        };
+        const run = m.importAll({ mode });
+        if (stays) await expect(run).rejects.toThrow(outcome); else expect((await run).upload).toBe(outcome);
+        expect(hook).toBe(null);
+        m.server.snapshotGarbled = false;
+        const c = await device(m.server, m.ctx);
+        await c.sync.pullOnOpen(m.ctx);
+        expect(await c.ids(/^(inboxkey.*|bp-1)$/)).toEqual(left);
+      });
+
+      // A marker as an older version left it: no importHonest.
+      const oldMarker = async (patch = {}) => {
+        const db = await new Promise((resolve) => { const r = indexedDB.open('medtracker-cloud'); r.onsuccess = () => resolve(r.result); });
+        const tx = db.transaction('sync_meta', 'readwrite');
+        for (const [key, value] of Object.entries({ forceSnapshotPending: true, ...patch })) tx.objectStore('sync_meta').put(value, key);
+        await new Promise((resolve) => { tx.oncomplete = resolve; });
+        db.close();
+      };
+      const REFUSED = { importRejected: true, snapshotError: { status: 413, at: 1 } }; // its bump: the vault was full
+
+      it.each([
+        ['still waits', {}],
+        ['the server refused', REFUSED],
+      ])('a replace over an import that %s keeps the mailbox key', async (_what, marker) => {
+        const m = await markedDevice();
+        m.a.use();
+        await oldMarker(marker);
+        m.server.snapshotGarbled = false;
+        expect((await m.importAll()).upload).toBe('synced');
+        const c = await device(m.server, m.ctx);
+        await c.sync.pullOnOpen(m.ctx);
+        expect(await c.ids(/^(inboxkey|bp-1)$/)).toEqual(['inboxkey']);
+      });
+
+      it('made in one tab while another starts, whichever status read it lands after: stays', async () => {
+        const get = IDBObjectStore.prototype.get;
+        for (let nth = 1; nth <= 6; nth += 1) {
+          const m = await markedDevice();
+          const again = await restart(m);
+          m.server.snapshotGarbled = false;
+          let reads = 0;
+          IDBObjectStore.prototype.get = function patched(key) {
+            const req = get.call(this, key);
+            if (key === 'importRejected' && ++reads === nth) { // readMeta's last key
+              const tx = this.transaction.db.transaction(['records', 'sync_meta'], 'readwrite'); // queued right behind that read
+              tx.objectStore('records').clear();
+              tx.objectStore('records').put({ recordId: 'note-1', recordType: 'note', clientTs: 1, deleted: false, content: 'only here' });
+              tx.objectStore('sync_meta').put('another-import', 'importGen');
+              tx.objectStore('sync_meta').put(true, 'importRejected');
+            }
+            return req;
+          };
+          try { await again.sync.pullOnOpen(m.ctx); } finally { IDBObjectStore.prototype.get = get; }
+          expect(reads).toBeGreaterThanOrEqual(nth);
+          expect(await texts(again, m.ctx), `after read ${nth}`).toEqual(['only here']);
+        }
+      });
+
+      it('made in one tab while another is reloading the store: stays', async () => {
+        const m = await markedDevice();
+        const again = await restart(m);
+        let release;
+        const asked = new Promise((resolve) => {
+          vi.stubGlobal('fetch', async (url, init) => {
+            const res = await m.server.fetch(url, init);
+            if (String(url).endsWith('/snapshot') && !init?.method && !release) await new Promise((r) => { release = r; resolve(); });
+            return res;
+          });
+        });
+        m.server.snapshotGarbled = false;
+        const reload = again.sync.pullOnOpen(m.ctx);
+        await asked;
+        m.server.snapshotGarbled = true;
+        m.server.snapshotStatus = 400;
+        expect((await m.importAll({}, BACKUP)).upload).toBe('rejected');
+        m.server.requests.length = 0;
+        release();
+        await reload;
+        expect(m.server.requests).toEqual([]); // no pull over it either
+        expect(await texts(again, m.ctx)).toEqual(['only here']);
+      });
+    });
+
+    it('still unreadable: goes through, as the way out', async () => {
+      const { server, ctx, importAll } = await markedDevice();
+      expect((await importAll()).upload).toBe('synced');
+      server.snapshotGarbled = false;
+      const c = await device(server, ctx);
+      await c.sync.pullOnOpen(ctx);
+      expect((await c.sync.getSyncStatus(ctx)).integrityErrors).toBe(0);
+    });
   });
 
   it('wipes and forces a snapshot once bootstrapped', async () => {
@@ -1627,7 +2419,7 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
     // snapshot over the freshly imported records.
     expect(sync.calls.order.indexOf('mark')).toBeLessThan(sync.calls.order.indexOf('replace'));
     // ...and the replace re-arms it in its own tx (bd med-yrq1).
-    expect(sync.calls.replaceOpts).toEqual({ armImport: true });
+    expect(sync.calls.replaceOpts).toEqual({ armImport: true, incompleteAt: null });
   });
 
   it('a corrupt backup aborts inside the real vaultToRecords, wiping nothing (med-deq.3)', async () => {
@@ -1654,8 +2446,6 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
       });
       await expect(window.CloudVault.importAll(json)).rejects.toThrow(/Corrupt backup/);
       expect(sync.calls.replaceAllRecords).toBe(0);
-      expect(sync.calls.markForceSnapshotPending).toBe(0);
-      expect(sync.calls.dropPendingForTypes).toHaveLength(0);
       expect(sync.calls.forceSnapshot).toBe(0);
     }
   });
@@ -1708,17 +2498,15 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
     expect(await register({}, {})).toBeUndefined();
   });
 
-  it('drops pending managed writes before the replace so they cannot survive the backup', async () => {
-    // Replace-only: a not-yet-flushed managed write (create/update/delete) must
-    // be discarded before replaceAllRecords, or its pending overlay resurrects
-    // it over the imported backup and later flushes over it.
-    const sync = syncModule({ isBootstrapped: async () => true });
+  it('takes pending managed writes out of the queue inside the replace, and no others', async () => {
+    // One not flushed yet would be laid over the imported backup and later
+    // flush over it. In the replace itself: one that replaces nothing keeps it.
+    const row = (recordType, recordId) => ({ recordType, recordId, clientTs: 1, deleted: false });
+    const sync = syncModule({ isBootstrapped: async () => true, readAllRawRecords: async () => [row('note', 'n-1'), row('nk', 'nk'), row('bp', 'bp-1')] });
     const window = await bootWithSync(sync);
     await window.CloudVault.importAll(VAULT_JSON);
-    expect(sync.calls.dropPendingForTypes).toHaveLength(1);
-    expect(sync.calls.dropPendingForTypes[0]).toBe(MANAGED);
-    // Drop must run before the replace, else the overlay re-adds the stale rows.
-    expect(sync.calls.order).toEqual(['mark', 'drop', 'replace', 'evict', 'snapshot', 'evict']);
+    expect(sync.calls.computed.dropPendingIds).toEqual(new Set(['n-1', 'bp-1']));
+    expect(sync.calls.order).toEqual(['replace', 'evict', 'snapshot', 'evict']);
   });
 
   // bd med-sjsa: a row cached before the import (Today's Sleep tile read an
@@ -1839,8 +2627,7 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
     await window.CloudVault.importAll(VAULT_JSON, { mode: 'merge' });
     expect(sync.calls.replaced).toEqual([...MINE, THEIRS[2]]);
     expect(sync.calls.computed.dropPendingIds).toEqual(new Set());
-    expect(sync.calls.dropPendingForTypes).toHaveLength(0);
-    expect(sync.calls.order).toEqual(['mark', 'replace', 'evict', 'snapshot', 'evict']);
+    expect(sync.calls.order).toEqual(['replace', 'evict', 'snapshot', 'evict']);
   });
 
   // bd med-1kro: mergeRecords needs the merge instant and this device's zone.
@@ -1929,8 +2716,7 @@ describe('CloudVault.importAll data-loss guard (null cursor)', () => {
     await window.CloudVault.importAll(VAULT_JSON, { mode: 'merge' });
     // Dropped inside the replace's records lock, not by a separate call.
     expect(sync.calls.computed.dropPendingIds).toEqual(new Set(['weight-1']));
-    expect(sync.calls.dropPendingForTypes).toHaveLength(0);
-    expect(sync.calls.order).toEqual(['mark', 'replace', 'evict', 'snapshot', 'evict']);
+    expect(sync.calls.order).toEqual(['replace', 'evict', 'snapshot', 'evict']);
     expect(sync.calls.replaced.find((r) => r.recordId === 'weight-1').weight_trend).toBe(98);
   });
 });
@@ -2386,6 +3172,23 @@ describe('cloud-boot local → cloud move pickup (med-nt9p.32.18)', () => {
     expect(window.sessionStorage.getItem('wg-move-picked-at')).toBeNull();
   });
 
+  // bd med-y5xo: the account loaded without the moved records. The next page
+  // says so (tellOvertaken); a copy its move.clear left behind is not offered.
+  it('an overtaken pickup shows no "Sync is on" and is not offered again after the reload', async () => {
+    const first = await boot({ importAll: () => ({ upload: 'overtaken' }) });
+    await vi.waitFor(() => expect(first.log).toContain('move.clear'));
+    expect(first.window.sessionStorage.getItem('wg-move-picked-up')).toBeNull();
+    const at = first.window.sessionStorage.getItem('wg-move-picked-at');
+    env.cleanup();
+    env = loadFrontendEnv();
+    env.window.sessionStorage.setItem('wg-move-picked-at', at);
+    const { window, log } = await boot({ content: true });
+    await vi.waitFor(() => expect(log).toContain('move.clear'));
+    await settle();
+    expect(log).toEqual(['shell.ops', 'move.clear']);
+    expect(window.safeToast).not.toHaveBeenCalled();
+  });
+
   it('a notice flag without a fresh pickup stamp still takes the stash (asks, never drops it)', async () => {
     for (const at of [null, String(Date.now() - 10 * 60 * 1000)]) {
       env.cleanup();
@@ -2668,6 +3471,18 @@ describe('cloud-boot local → cloud move pickup (med-nt9p.32.18)', () => {
     expect(window.safeConfirm.mock.calls[0][2]).toMatchObject({ title: "Erase didn't finish", confirmLabel: 'Try again' });
   });
 
+  // bd med-4kmt.25/.26: out of time the shell erases nothing and says so, at every Try again.
+  it('join and erase: an erase that expired is reported at each try, never closed as done', async () => {
+    env.window.sessionStorage.setItem('wg-join-enrolled', '1');
+    let tries = 0;
+    const erase = async () => { if (++tries < 3) throw new Error('erase expired'); return true; };
+    const { window, call } = await boot({ ops: ['shell.ops', 'local.erase'], stash: null, erase });
+    await vi.waitFor(() => expect(call.mock.calls.filter(([op]) => op === 'local.erase')).toHaveLength(3));
+    await settle();
+    expect(window.safeConfirm).toHaveBeenCalledTimes(2);
+    for (const [, , opts] of window.safeConfirm.mock.calls) expect(opts).toMatchObject({ title: "Erase didn't finish", confirmLabel: 'Try again' });
+  });
+
   // A wipe that never answers (hung WebKit) is reported too, never silent.
   it('join and erase: no answer within the time box is reported as not finished', async () => {
     // The 60 s time box (JOIN_ERASE_MS) runs out at once here.
@@ -2691,5 +3506,164 @@ describe('cloud-boot local → cloud move pickup (med-nt9p.32.18)', () => {
     await vi.waitFor(() => expect(window.safeConfirm).toHaveBeenCalledTimes(1));
     await settle();
     expect(call.mock.calls.filter(([op]) => op === 'local.erase')).toHaveLength(1);
+  });
+});
+
+// bd med-mjlb: a dose reminder tapped on the phone asks the account first. The
+// real cloud-boot, sync.js, apishim and page on this device; the dose is
+// answered on another device this one has not heard from yet.
+describe('a reminder tap for a dose answered on another device (med-mjlb)', () => {
+  const SLOT = Math.floor((Date.now() - 60 * 60 * 1000) / 60000) * 60;
+  const slotIso = new Date(SLOT * 1000).toISOString();
+  const link = (ids) => `/?action=medication_confirm&ids=${encodeURIComponent(ids)}&scheduled=${encodeURIComponent(slotIso)}`;
+  let server;
+  let ctx;
+  let env;
+
+  beforeEach(async () => {
+    allowConsoleNoise();
+    server = syncServer();
+    ctx = await fixtureAccount();
+  });
+  afterEach(async () => {
+    env?.cleanup();
+    env = null;
+    vi.unstubAllGlobals();
+    vi.resetModules();
+  });
+
+  const router = async (dev) => {
+    dev.use();
+    return (await import('../apishim.js')).createApiRouter(ctx, { rxnorm: null });
+  };
+  // This phone, synced once with both doses due, then closed.
+  async function phoneWithDueDoses(names = ['Candecor']) {
+    const phone = await device(server, ctx);
+    const now = Date.now();
+    for (const [i, name] of names.entries()) {
+      await phone.sync.writeRecord(ctx, 'medication', { recordId: i + 1, clientTs: now, deleted: false, name, dosage: '5mg', schedule: JSON.stringify({ type: 'as_needed' }), archived: false, supplement: false, start_date: null, end_date: null, created_at: slotIso });
+      await phone.sync.writeRecord(ctx, 'intake', { recordId: `intake-${i + 1}-${SLOT}`, clientTs: now, deleted: false, medication_id: i + 1, scheduled_at: slotIso, status: 'PENDING', taken_at: null });
+    }
+    await phone.sync.pullOnOpen(ctx);
+    return phone;
+  }
+  async function elsewhere(...acts) {
+    const other = await device(server, ctx);
+    await other.sync.pullOnOpen(ctx);
+    const call = await router(other);
+    for (const [action, ...ids] of acts) {
+      await call('/api/doses/act', 'POST', { action, occ_ids: ids.map((id) => `intake-${id}-${SLOT}`) });
+    }
+    await other.sync.pullOnOpen(ctx);
+  }
+  // The app opened on `phone` by a tap on the reminder; each pull takes pullMs.
+  // unlockMs: the shell hands the tap over while the vault still opens that long.
+  async function open(phone, { pullMs = 800, ids = '1', unlockMs = 0 } = {}) {
+    const answer = server.fetch;
+    const slow = async (u, init) => {
+      if (String(u).includes('/api/sync/ops') && init?.method !== 'POST') await new Promise((r) => setTimeout(r, pullMs));
+      return answer(u, init);
+    };
+    const { sync, use } = await device({ fetch: slow }, ctx, phone.idb);
+    const shim = await import('../apishim.js');
+    env = loadFrontendEnv({ url: `https://acct.example.test${link(ids)}` });
+    const { window } = env;
+    const modules = {
+      'unlock.js': { warmUnlock: async () => { if (unlockMs) await new Promise((r) => setTimeout(r, unlockMs)); return ctx; } },
+      'apishim.js': { ...shim, installApiShim: (c, opts) => shim.installApiShim(c, { ...opts, win: window, rxnorm: null, registerEgress: async () => null }) },
+      'sync.js': sync,
+      '/domain/vault.js': realVault,
+    };
+    const __imp = (spec) => {
+      const key = spec.replace('/js/', '');
+      return key in modules ? Promise.resolve(modules[key]) : Promise.reject(new Error(`not in this test: ${spec}`));
+    };
+    // eslint-disable-next-line no-new-func
+    new Function('window', 'document', 'location', 'navigator', '__imp', SRC)(window, window.document, window.location, window.navigator, __imp);
+    if (unlockMs) window.handleDeepLinks();
+    await window.MedTrackerCloudReady;
+    return { window, sync, use, sheet: window.document.getElementById('med-confirm-modal') };
+  }
+  const offered = (sheet) => [...sheet.querySelectorAll('.med-confirm-check')].map((c) => c.textContent);
+
+  const answered = /Candecor was already taken at \d/;
+  const settled = (sheet, text) => vi.waitFor(() => expect(sheet.textContent).toMatch(text), { timeout: 6000 });
+  const isOpen = (sheet) => !sheet.classList.contains('hidden');
+
+  it('taken elsewhere, this phone cold and not synced: says so and offers no Take', async () => {
+    const phone = await phoneWithDueDoses();
+    await elsewhere(['take', 1]);
+    const { window, sheet } = await open(phone);
+    window.handleDeepLinks();
+    expect(isOpen(sheet)).toBe(true);
+    await settled(sheet, 'Checking if this is already logged…');
+    await settled(sheet, answered);
+    expect(offered(sheet)).toEqual([]);
+    expect(isOpen(sheet)).toBe(true);
+  });
+
+  it('tapped before the account is open in the page: checked all the same, no Take', async () => {
+    const phone = await phoneWithDueDoses();
+    await elsewhere(['take', 1]);
+    const { sheet } = await open(phone, { unlockMs: 200 });
+    await vi.waitFor(() => expect(sheet.querySelector('.med-confirm-check, .wg-med-confirm-modal__answer')).not.toBeNull(), { timeout: 6000 });
+    expect(offered(sheet)).toEqual([]);
+    await settled(sheet, answered);
+  });
+
+  it('the account opens later than the wait: the dose is offered with the line, never bare', async () => {
+    const phone = await phoneWithDueDoses();
+    await elsewhere(['take', 1]);
+    const { sheet } = await open(phone, { unlockMs: 4500 });
+    await settled(sheet, /Couldn't check your other devices\. This dose may already be logged there\./);
+  }, 15000);
+
+  it('taken elsewhere while this app was in the background: the same answer on a warm tap', async () => {
+    const phone = await phoneWithDueDoses();
+    const { window, sync, use, sheet } = await open(phone, { pullMs: 0 });
+    await vi.waitFor(() => expect(sync.pulledThisSession()).toBe(true));
+    await elsewhere(['take', 1]);
+    use();
+    window.handleDeepLinks();
+    await settled(sheet, answered);
+    expect(offered(sheet)).toEqual([]);
+  });
+
+  it('one taken, one skipped elsewhere: both named, no Take; only one logged: the other is offered below it', async () => {
+    const phone = await phoneWithDueDoses(['Candecor', 'Magnesium', 'Iron']);
+    await elsewhere(['take', 1], ['skip', 2]);
+    const { window, sheet } = await open(phone, { ids: '1,2', pullMs: 50 });
+    window.handleDeepLinks();
+    await settled(sheet, /All doses for this reminder are already logged:Candecor · taken [\d:]+.*Magnesium · skipped/);
+    expect(offered(sheet)).toEqual([]);
+
+    window.history.replaceState({}, '', link('1,2,3'));
+    window.handleDeepLinks();
+    await settled(sheet, /Already logged: Candecor \(taken [^)]+\), Magnesium \(skipped\)\./);
+    expect(offered(sheet)).toEqual([expect.stringContaining('Iron')]);
+    expect(sheet.textContent).not.toContain("Couldn't check");
+  });
+
+  it('moved elsewhere: the out-of-date note, no sheet', async () => {
+    const phone = await phoneWithDueDoses();
+    const other = await device(server, ctx);
+    await other.sync.pullOnOpen(ctx);
+    await other.sync.recordsPort(ctx).del('intake', `intake-1-${SLOT}`);
+    await other.sync.pullOnOpen(ctx);
+    const { window, sheet } = await open(phone);
+    const outOfDate = vi.spyOn(window, 'showMedsReminderOutOfDate').mockImplementation(() => {});
+    window.handleDeepLinks();
+    await vi.waitFor(() => expect(outOfDate).toHaveBeenCalledWith({ medId: 1, scheduled: slotIso }), { timeout: 6000 });
+    expect(isOpen(sheet)).toBe(false);
+  });
+
+  it('no answer from the server: Take as before, with a line that the other devices were not checked', async () => {
+    const phone = await phoneWithDueDoses();
+    await elsewhere(['take', 1]);
+    server.opsDown = true;
+    const { window, sheet } = await open(phone, { pullMs: 0 });
+    window.handleDeepLinks();
+    await settled(sheet, /Couldn't check your other devices\. This dose may already be logged there\./);
+    expect(offered(sheet)).toEqual([expect.stringContaining('Candecor')]);
   });
 });

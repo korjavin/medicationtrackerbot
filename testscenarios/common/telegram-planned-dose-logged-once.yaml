@@ -1,0 +1,33 @@
+id: telegram-planned-dose-logged-once
+title: A planned dose taken by button and told to the Telegram assistant is there once
+platforms: [web, android, ios]
+preconditions:
+  - An account with the Telegram bot linked
+  - The trial AI is allowed for Telegram, or an own AI key is set
+  - A medicine with a daily time has a dose due, and its stock is tracked
+steps:
+  - Tap Take on the Telegram reminder, then send the bot "took my pill"; open the app
+  - On another day, send "took my pill" first and tap Take right after it; open the app
+  - Send "took another one" about the same medicine
+  - Send "BP 120/80 and took another one" after the planned dose was taken
+  - "With a dose of that medicine planned for this evening, send \"took another one\" at noon"
+  - "Send \"took tonight's pill early\" at noon; then set that dose to \"Not taken\" in the app"
+  - "Two hours before a planned dose send \"took my pill\"; if the answer asks which dose it was, send one of its two sentences back as written, also more than an hour later"
+  - Send "took an ibuprofen" about an as-needed medicine
+  - Send "took my pill" while the AI cannot be reached, and tap Take before opening the app
+invariants:
+  - In either order the planned dose is in the timeline once and the stock went down once
+  - "\"Took another one\" is stored as an extra dose next to the planned one, also while the planned one is still due"
+  - "After the reading and \"another one\", either the extra dose is stored or the answer says that one dose was recorded once and to log another in the app; never only \"Done\""
+  - "\"Another one\" does not use up a dose planned for more than an hour later: the evening dose stays open and its reminder comes. Known limit: should the assistant mistake it for \"tonight's dose, early\", the answer names that dose and says how to undo it"
+  - "\"Took my pill\" never ends in \"Not saved. Try again\" only because the planned dose is still ahead: the answer asks which dose it was, and each sentence sent back stores one dose at the time of the first message, the first as the planned dose, the second as an extra one. While an earlier dose is due and open, nobody is asked about the later one; the assistant is told about the due dose. The tests use a scripted model"
+  - "A planned dose taken before its time is named in the answer (\"today's 20:00 dose\"), with the medicine's name only when the reminders show names; after \"Not taken\" its reminder comes again"
+  - "When the app refused to store a dose, the answer never claims that it was saved. Known limit: an assistant that says \"logged\" without trying to store anything is still quoted when the reminders show details, with \"ℹ️ Your message didn't change anything in the app.\" below it"
+  - Every reported dose of an as-needed medicine is stored
+  - "The answer is never \"Not saved. Try again\" when the planned dose was taken since the message was sent; it says to check the app first"
+  - "When nothing was taken and the assistant could not store the dose, the answer is \"Not saved. …\""
+covered_by:
+  web: web/cloud/js/tests/inbox-apply.test.js
+  android: web/cloud/js/tests/inbox-apply.test.js  # shared web code, no native part
+  ios: web/cloud/js/tests/inbox-apply.test.js  # shared web code, no native part
+source: [med-r30u, med-8mv2]

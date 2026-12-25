@@ -136,6 +136,32 @@ describe('undoFoodAIItems (shared food-AI undo helper)', () => {
         expect(summary.showError).not.toHaveBeenCalled();
     });
 
+    it('a delete the storage failed says it may not have been deleted, beside Retry', async () => {
+        const { window } = env;
+        const text = "This may not have been deleted. If it's still there, delete it again.";
+        window.apiCall = vi.fn().mockResolvedValue(true)
+            .mockRejectedValueOnce(Object.assign(new Error(text), { saveUnsure: true }));
+        const summary = { showRemoved: vi.fn(), showError: vi.fn() };
+
+        await window.undoFoodAIItems(SAMPLE_ITEMS, summary);
+
+        expect(window.apiCall.mock.calls[0][3]).toMatchObject({ throwUnsure: true, deleting: true });
+        expect(summary.showError.mock.calls).toEqual([[text, expect.any(Function)]]);
+    });
+
+    it('only uncertain deletes: the list is read again, one may have gone through', async () => {
+        const { window } = env;
+        window.apiCall = vi.fn().mockRejectedValue(Object.assign(new Error('unsure'), { saveUnsure: true }));
+        const summary = { showRemoved: vi.fn(), showError: vi.fn() };
+
+        await window.undoFoodAIItems(SAMPLE_ITEMS, summary);
+
+        expect(window.DataStore.invalidateTags).toHaveBeenCalled();
+        expect(window.loadFoodLogs).toHaveBeenCalledTimes(1);
+        expect(window.loadToday).toHaveBeenCalledTimes(1);
+        expect(summary.showError).toHaveBeenCalledTimes(1);
+    });
+
     it('all-failure: showError fires with retry callback; cache not invalidated', async () => {
         const { window } = env;
 

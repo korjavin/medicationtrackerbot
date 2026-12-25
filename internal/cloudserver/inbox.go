@@ -24,6 +24,15 @@ const (
 	// the account (med-eas.51). Mirrors sync's ≤1 MiB FLUSH_MAX_BODY_BYTES batch:
 	// always emit at least one event so the drain still makes progress.
 	maxInboxDrainBytes = 1 << 20
+	maxInboxClaimBody  = 1 << 10
+	maxInboxHolderLen  = 64
+	// How long a page keeps a free-text message without renewing (bd
+	// med-w6gx.62). It renews before every AI step and every tool call, so this
+	// covers one AI request (FETCH_TIMEOUT_MS = 90 s, web/cloud/js/aiclient.js)
+	// and one mailbox request (INBOX_FETCH_TIMEOUT_MS = 15 s, web/cloud/js/
+	// inbox.js). The page counts on it too: INBOX_CLAIM_TTL_MS there is the same
+	// number, and pages already open keep the old one.
+	inboxClaimTTL = 150 * time.Second
 )
 
 // inboxStore is the narrow slice of cloudstore the inbox API needs. sessionStore
@@ -34,7 +43,7 @@ type inboxStore interface {
 	AccountInboxPublicKey(ctx context.Context, accountID string) ([]byte, error)
 	ListInboxEvents(ctx context.Context, accountID string, limit int) ([]cloudstore.InboxEvent, error)
 	DeleteInboxEvent(ctx context.Context, accountID string, id int64) error
-	ClearInboxEvents(ctx context.Context, accountID string) (int64, error)
+	ClaimInboxEvent(ctx context.Context, accountID string, id int64, holder string, closed bool, now time.Time, ttl time.Duration) (cloudstore.InboxClaim, error)
 }
 
 // InboxAPI serves the sealed inbound mailbox: clients publish the public key
@@ -62,6 +71,7 @@ func (a *InboxAPI) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("PUT /api/inbox/key", RequireSession(a.store, a.sessionSecret, http.HandlerFunc(a.PutInboxKey)))
 	mux.Handle("GET /api/inbox", RequireSession(a.store, a.sessionSecret, http.HandlerFunc(a.ListInbox)))
 	mux.Handle("DELETE /api/inbox/{id}", RequireSession(a.store, a.sessionSecret, http.HandlerFunc(a.AckInboxEvent)))
+	mux.Handle("POST /api/inbox/{id}/claim", RequireSession(a.store, a.sessionSecret, http.HandlerFunc(a.ClaimInboxEvent)))
 	mux.Handle("DELETE /api/inbox", RequireSession(a.store, a.sessionSecret, http.HandlerFunc(a.ClearInbox)))
 	mux.Handle("GET /api/inbox/events", RequireSession(a.store, a.sessionSecret, http.HandlerFunc(a.ServeInboxEvents)))
 }
@@ -179,31 +189,70 @@ func (a *InboxAPI) AckInboxEvent(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-type clearInboxResponse struct {
-	Cleared int64 `json:"cleared"`
+type claimInboxRequest struct {
+	Holder string `json:"holder"`
+	Closed bool   `json:"closed"`
 }
 
-// ClearInbox drops every pending event for the caller's account and returns the
-// count. This is the recovery escape hatch (med-eas.51): a permanently
-// un-appliable sealed event wedges sync forever, and the drain then never acks
-// anything, so the only way out is to discard the poison backlog. It DISCARDS
-// any un-applied sealed events — the same "throw away un-synced work to recover"
-// trade resetLocalSync already makes — so the client only calls it from the
-// reset path. Session-scoped: an account can only clear its own mailbox.
-func (a *InboxAPI) ClearInbox(w http.ResponseWriter, r *http.Request) {
+type claimInboxResponse struct {
+	State cloudstore.InboxClaim `json:"state"`
+}
+
+var inboxClaimStatus = map[cloudstore.InboxClaim]int{
+	cloudstore.InboxClaimMine:      http.StatusOK,
+	cloudstore.InboxClaimHeld:      http.StatusConflict,
+	cloudstore.InboxClaimAbandoned: http.StatusGone,
+	cloudstore.InboxClaimGone:      http.StatusNotFound,
+}
+
+// ClaimInboxEvent lets one open page at a time work on a free-text message (bd
+// med-w6gx.62); the same call renews. It never removes the event: only the ack
+// does. The body always names the state, so a page can tell an acked event from
+// a server without this route: both are 404.
+//
+// The holder is random per page load. It is never logged, and neither is a
+// claim: the lines would show how many steps a message took.
+func (a *InboxAPI) ClaimInboxEvent(w http.ResponseWriter, r *http.Request) {
 	session, ok := SessionFromContext(r.Context())
 	if !ok {
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
 		return
 	}
-	cleared, err := a.store.ClearInboxEvents(r.Context(), session.AccountID)
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil {
-		slog.Error("inbox: clear", "accountID", session.AccountID, "error", err)
+		http.Error(w, "invalid event id", http.StatusBadRequest)
+		return
+	}
+	var req claimInboxRequest
+	r.Body = http.MaxBytesReader(w, r.Body, maxInboxClaimBody)
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.Holder == "" || len(req.Holder) > maxInboxHolderLen {
+		http.Error(w, "invalid request", http.StatusBadRequest)
+		return
+	}
+	state, err := a.store.ClaimInboxEvent(r.Context(), session.AccountID, id, req.Holder, req.Closed, time.Now(), inboxClaimTTL)
+	if err != nil {
+		slog.Error("inbox: claim", "accountID", session.AccountID, "id", id, "error", err)
 		http.Error(w, "server error", http.StatusInternalServerError)
 		return
 	}
-	slog.Info("inbox: cleared", "accountID", session.AccountID, "cleared", cleared)
-	writeJSON(w, http.StatusOK, clearInboxResponse{Cleared: cleared})
+	writeJSON(w, inboxClaimStatus[state], claimInboxResponse{State: state})
+}
+
+type clearInboxResponse struct {
+	Cleared int64 `json:"cleared"`
+}
+
+// ClearInbox deletes nothing and says so (bd med-rxhu). It stays because older
+// clients, the pinned 1.0 apps among them, call it as the first step of "Reset
+// local sync" (med-eas.51), their only use of it: it threw away waiting messages
+// that their dialog never mentioned. They read `cleared` and go on; without the
+// route they would log a failed clear on every reset. The current client deletes
+// single events by id, and deleting the account removes the rows on its own
+// (cloudstore accountKeyedTables).
+// ponytail: no expiry; remove the route once no client from before that change
+// is left.
+func (a *InboxAPI) ClearInbox(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusOK, clearInboxResponse{})
 }
 
 // ErrNoInboxKey means the account has never unlocked a client, so no key exists

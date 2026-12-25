@@ -200,6 +200,7 @@ describe('Meds timeline v2 (TL1–TL4)', () => {
     beforeEach(() => {
         env = loadFrontendEnv();
         env.window.Date.now = () => NOW;
+        env.loadMeds = env.window.loadMeds;
         env.window.loadMeds = async () => {};
     });
 
@@ -614,7 +615,7 @@ describe('Meds timeline v2 (TL1–TL4)', () => {
             expect(meta('2026-10-24')).toBe('1 dose · 09:00');
         });
 
-        it('an unfolded day stays read-only whatever a dose\'s stored state: no sheet, no buttons', async () => {
+        it('in an unfolded day only a taken or skipped dose opens the sheet; one still to come stays read-only (bd med-8mv2)', async () => {
             const { document } = env;
             await load([
                 berlin(1, '2026-10-24', '08:20', 'taken', { takenAt: '2026-10-23T12:00:00.000Z' }),
@@ -622,16 +623,30 @@ describe('Meds timeline v2 (TL1–TL4)', () => {
                 berlin(3, '2026-10-24', '21:30', 'snoozed', { snoozedUntil: '2026-10-24T20:00:00.000Z' }),
                 berlin(4, '2026-10-24', '22:00', 'upcoming'),
             ]);
-            document.querySelector('.wg-tl-day[data-local-date="2026-10-24"]').click();
+            const day = document.querySelector('.wg-tl-day[data-local-date="2026-10-24"]');
+            // Number and word never break onto two lines.
+            expect(day.querySelector('.wg-row__meta').textContent).toBe('4 doses · first 08:20 · 1\u00a0taken · 1\u00a0skipped');
+            expect(text(day.querySelector('.wg-tag'))).toBe('Planned');
+            day.click();
+            const modal = document.getElementById('med-confirm-modal');
             const planned = Array.from(document.querySelectorAll('.wg-timeline__future .wg-timeline__row'));
             expect(planned.map((r) => r.dataset.state)).toEqual(['upcoming', 'snoozed', 'skipped', 'taken']);
-            planned.forEach((r) => {
+            planned.slice(0, 2).forEach((r) => {
                 expect(r.getAttribute('role')).toBeNull();
                 expect(r.getAttribute('tabindex')).toBeNull();
-                expect(r.querySelector('button')).toBeNull();
+                expect(r.querySelector('button, .wg-chip')).toBeNull();
                 r.click();
             });
-            expect(document.getElementById('med-confirm-modal').classList.contains('hidden')).toBe(true);
+            expect(modal.classList.contains('hidden')).toBe(true);
+            planned.slice(2).forEach((r, i) => {
+                expect(r.getAttribute('role')).toBe('button');
+                expect(r.querySelector('button')).toBeNull();
+                expect(text(r.querySelector('.wg-chip'))).toBe(['Skipped', 'Taken'][i]);
+                r.click();
+                expect(modal.classList.contains('hidden')).toBe(false);
+                expect(text(document.querySelector('#med-confirm-state [aria-pressed="true"]'))).toBe(['Skipped', 'Taken'][i]);
+                document.getElementById('med-confirm-modal').classList.add('hidden');
+            });
         });
 
         it('today\'s remaining doses never fold into the future block', async () => {
@@ -702,14 +717,16 @@ describe('Meds timeline v2 (TL1–TL4)', () => {
             expect(text(document.querySelector('section[data-local-date="2026-10-18"] .wg-section__head .wg-meta'))).toBe('No doses');
         });
 
-        it('the paging floor: dates are read as calendar days (start_date UTC midnight, created_at on the tracked zone), undated meds skipped', async () => {
+        it.each([
+            '2026-10-20T00:00:00.000Z', // an older record; not 10-19 on a west zone's clock
+            '2026-10-20T00:00+02:00', // bd med-69lj; not 10-19, its UTC date
+        ])('the paging floor: dates are read as calendar days (start_date %s, created_at on the tracked zone), undated meds skipped', async (startDate) => {
             const { document, window } = env;
             const reads = serveRange(window, []);
             const more = () => button(document.getElementById('med-timeline-list').lastElementChild, 'Show 3 earlier days');
-            // start_date 2026-10-20 (UTC midnight) is the day 10-20, not 10-19 on a west zone's clock.
             // created_at 2026-10-22T22:30Z is already 10-23 in Berlin: it must not pull the floor down.
             window.medications = [
-                { ...MEDS[0], start_date: '2026-10-20T00:00:00.000Z' },
+                { ...MEDS[0], start_date: startDate },
                 { ...MEDS[1], created_at: '2026-10-22T22:30:00.000Z' },
                 { ...MEDS[2] },
             ];
@@ -723,6 +740,16 @@ describe('Meds timeline v2 (TL1–TL4)', () => {
             expect(historyDays(document).pop()).toBe('2026-10-18');
             // One window read per load plus pending plus the intake-floor read once; paging adds window reads only.
             expect(reads.filter((p) => p.includes('status=taken,skipped'))).toHaveLength(1);
+        });
+
+        // Yesterday + the day before are shown; 10-20, the UTC date of the second value, is one day too many.
+        it.each(['2026-10-21T00:00:00.000Z', '2026-10-21T00:00+02:00'])('the paging floor is the start day itself, not the day before (%s)', async (startDate) => {
+            const { document, window } = env;
+            serveRange(window, []);
+            window.medications = [{ ...MEDS[0], start_date: startDate }];
+            await window.loadTimeline();
+            expect(historyDays(document)).toEqual(['2026-10-22', '2026-10-21']);
+            expect(button(document.getElementById('med-timeline-list').lastElementChild, 'Show 3 earlier days')).toBeUndefined();
         });
 
         it('a failed intake-floor read leaves paging open and keeps the last known floor', async () => {
@@ -1146,6 +1173,61 @@ describe('Meds timeline v2 (TL1–TL4)', () => {
                 expect(server.posts).toHaveLength(2);
             });
 
+            it('a finger that goes down in the pause and is held long after it does nothing', async () => {
+                const { server, clock, fire } = await justAfterPause();
+                await fire('MouseEvent', 'pointerdown', 9950);
+                clock.mockReturnValue(60000);
+                await fire('MouseEvent', 'pointerup', 59990);
+                await fire('MouseEvent', 'click', 59990, { detail: 1 });
+                expect(server.posts).toHaveLength(1);
+                await fire('MouseEvent', 'click', 59995, { detail: 1 });
+                expect(server.posts).toHaveLength(2);
+            });
+
+            // #1909's device runs had clicks of held presses without a touchend.
+            it('a held press whose lift the page missed does nothing when it clicks 3 s after it went down', async () => {
+                const { server, clock, fire } = await justAfterPause();
+                await fire('MouseEvent', 'pointerdown', 9950);
+                clock.mockReturnValue(12950);
+                await fire('MouseEvent', 'click', 12950, { detail: 1 });
+                expect(server.posts).toHaveLength(1);
+            });
+
+            it('a held press whose click a busy page gets almost 3 s after the lift does nothing', async () => {
+                const { server, clock, fire } = await justAfterPause();
+                await fire('MouseEvent', 'pointerdown', 9950);
+                clock.mockReturnValue(12000);
+                await fire('MouseEvent', 'pointerup', 12000);
+                clock.mockReturnValue(15000);
+                await fire('MouseEvent', 'click', 12005, { detail: 1 });
+                expect(server.posts).toHaveLength(1);
+            });
+
+            // Without a usable time of its own a click counts as made when it arrives.
+            it.each([['0', 0], ['missing', undefined], ['NaN', NaN], ['a Date', NOW], ['behind the finger-down', 5]])(
+                'a click whose timeStamp is %s belongs to a lift just before it, not to one long over', async (_name, at) => {
+                    const { server, clock, fire } = await justAfterPause();
+                    await fire('MouseEvent', 'pointerdown', 9950);
+                    await fire('MouseEvent', 'pointerup', 10190);
+                    await fire('MouseEvent', 'click', at, { detail: 1 });
+                    expect(server.posts).toHaveLength(1);
+                    await fire('MouseEvent', 'pointerdown', 9950);
+                    await fire('MouseEvent', 'pointerup', 10190);
+                    clock.mockReturnValue(60000);
+                    await fire('MouseEvent', 'click', at, { detail: 1 });
+                    expect(server.posts).toHaveLength(2);
+                },
+            );
+
+            it('a click long after a lift that made none is not that finger\'s, also when it does not name its pointer', async () => {
+                const { server, clock, fire } = await justAfterPause();
+                await fire('MouseEvent', 'pointerdown', 9950);
+                await fire('MouseEvent', 'pointerup', 9990);
+                clock.mockReturnValue(11300);
+                await fire('MouseEvent', 'click', 11290, { detail: 1 }, { pointerType: undefined });
+                expect(server.posts).toHaveLength(2);
+            });
+
             it.each([
                 ['no timeStamp', undefined, 0],
                 ['timeStamp 0', 0, 0],
@@ -1153,6 +1235,8 @@ describe('Meds timeline v2 (TL1–TL4)', () => {
                 ['a Date timeStamp', NOW, 1],
                 ['a click without its own pointerdown, after a tap in the pause', 10190, 1, 'clicked'],
                 ['a click no pointer made, a finger having gone down in the pause', 10190, 0, true],
+                ['a click without its own pointerdown, 15 s after a finger down in the pause whose lift never came', 24950, 1, true, 24950],
+                ['the same after the phone slept, the click\'s clock 10 s behind', 15000, 1, true, 25000],
                 ['a clock left behind by a sleeping phone', 5, 1, false, 11600],
             ])('a press after the pause always works: %s', async (_name, at, detail, downInPause = false, now = 10200) => {
                 const { server, clock, fire } = await justAfterPause();
@@ -1228,7 +1312,12 @@ describe('Meds timeline v2 (TL1–TL4)', () => {
             await settle();
             await settle();
             expect(env.document.querySelector(`.wg-timeline__row[data-occ-ids~="${occId}"]`).dataset.state).toBe('due');
-            expect(env.window.safeAlert).toHaveBeenCalledWith("Couldn't update: Allopurinol. Please try again.");
+            expect(env.window.safeAlert).toHaveBeenCalledWith(expect.stringMatching(/^Couldn't update: Allopurinol 08:20( AM)?\. Please try again\.$/));
+
+            // A caller's own row goes before the timeline's: the time in the zone that page shows (bd med-jza7).
+            const row = fixture.find((r) => r.occId === occId);
+            await env.window._tlAct('skip', [{ occIds: [occId] }], [{ occId, medId: row.medId, plannedAt: row.plannedAt, tz: 'UTC' }]);
+            expect(env.window.safeAlert).toHaveBeenLastCalledWith(expect.stringMatching(/^Couldn't update: Allopurinol 06:20( AM)?\. /));
         });
 
         // bd med-2l38: one refused id used to roll the whole batch back, so the
@@ -1245,7 +1334,7 @@ describe('Meds timeline v2 (TL1–TL4)', () => {
             env.window.apiCall = vi.fn(async (p, m, b) => (m === 'POST' ? answer(p, m, b) : null));
             button(yesterday(), 'Mark all taken').click();
             await vi.waitFor(() => expect(server.posts).toHaveLength(2));
-            await vi.waitFor(() => expect(env.window.safeAlert).toHaveBeenCalledWith("Couldn't update: Lercanidipin. Please try again."));
+            await vi.waitFor(() => expect(env.window.safeAlert).toHaveBeenCalledWith(expect.stringMatching(/^Couldn't update: Lercanidipin 08:20( AM)?\. Please try again\.$/)));
             await settle();
             const state = (id) => env.document.querySelector(`.wg-timeline__row[data-occ-ids~="${id}"]`).dataset.state;
             expect(state(refused)).toBe('due');
@@ -1329,6 +1418,35 @@ describe('Meds timeline v2 (TL1–TL4)', () => {
             await done$;
             await settle();
             expect(env.document.querySelector(`.wg-timeline__row[data-occ-ids~="${occId}"]`).dataset.state).toBe('due');
+        });
+
+        it('a dose of tomorrow taken today: the sheet keeps its time, Not taken makes it a planned row again at once (bd med-8mv2)', async () => {
+            const takenAt = '2026-10-23T08:00:00.000Z';
+            const server = await serve([berlin(1, '2026-10-24', '08:20', 'taken', { takenAt }), berlin(2, '2026-10-24', '21:30', 'upcoming')]);
+            const { document, window } = env;
+            document.querySelector('.wg-tl-day[data-local-date="2026-10-24"]').click();
+            const row = () => document.querySelectorAll('.wg-timeline__future .wg-timeline__row')[1];
+            const occId = row().dataset.occIds;
+            const input = document.getElementById('med-confirm-datetime');
+
+            row().click();
+            expect(input.value).toBe(window.formatDateTimeLocalForInput(takenAt));
+            expect(input.checkValidity()).toBe(true);
+            await window.updateIntakeHistory(); // saved as it was: nothing to write
+            expect(modalOpen()).toBe(false);
+            expect(server.posts).toEqual([]);
+
+            row().click();
+            document.querySelector('#med-confirm-state [data-dose-state="pending"]').click();
+            const release = server.hold();
+            const saving = window.updateIntakeHistory();
+            await vi.waitFor(() => expect(server.posts).toEqual([{ action: 'undo', occ_ids: [occId] }]));
+            expect(row().dataset.state).toBe('upcoming');
+            expect(row().getAttribute('role')).toBeNull();
+            expect(row().querySelector('.wg-chip')).toBeNull();
+            expect(text(document.querySelector('.wg-tl-day .wg-row__meta'))).toBe('2 doses · first 08:20');
+            release();
+            await saving;
         });
 
         it('a skipped row edited to Taken is undone, then taken at the picked time', async () => {
@@ -1564,6 +1682,58 @@ describe('Meds timeline v2 (TL1–TL4)', () => {
         expect(list.querySelector('.wg-section')).toBeNull();
         expect(list.querySelector('.wg-tl-focus')).toBeNull();
         expect(document.getElementById('add-btn').hidden).toBe(true);
+    });
+
+    it('the medicines could not be read: an error with Retry, never "No medications yet"; Retry reads them again', async () => {
+        const { document, window } = env;
+        document.documentElement.classList.add('wg-local-vault');
+        window.loadMeds = env.loadMeds;
+        window.medications = [];
+        let fails = true;
+        const reads = [];
+        window.apiCall = vi.fn(async (path) => {
+            if (String(path).startsWith('/api/doses')) return [];
+            if (!String(path).startsWith('/api/medications')) return null;
+            reads.push(path);
+            return fails ? null : MEDS;
+        });
+        await window.loadTimeline();
+        const list = document.getElementById('med-timeline-list');
+        expect(text(list)).toBe('Couldn’t load this.Retry');
+        fails = false;
+        const before = reads.length;
+        await window.loadTimeline();
+        expect(reads.length).toBe(before + 1);
+        expect(text(list)).not.toContain('Couldn’t load this.');
+        document.documentElement.classList.remove('wg-local-vault');
+    });
+
+    // A sync at the start, or a save, invalidates while the first read runs.
+    it.each([
+        ['without an account', true, 'medicines', MEDS], ['without an account', true, 'no medicines', []],
+        ['with an account', false, 'medicines', MEDS], ['with an account', false, 'no medicines', []],
+    ])('the first reads are thrown away by an invalidation, %s (%s), %s: no error', async (_, local, __, meds) => {
+        const { document, window } = env;
+        document.documentElement.classList.toggle('wg-local-vault', local);
+        installApiCache(window);
+        window.loadMeds = env.loadMeds;
+        window.medications = [];
+        const seen = new Set();
+        window.apiCall = vi.fn(async (path) => {
+            const route = String(path).split('?')[0] + (String(path).includes('status=') ? '?status' : '');
+            if (!/^\/api\/(doses|medications)/.test(route)) return null;
+            if (!seen.has(route)) {
+                seen.add(route);
+                await window.DataStore.invalidateTags(['medications', 'history']);
+            }
+            return route.startsWith('/api/doses') ? [] : meds;
+        });
+        await window.loadTimeline();
+        const said = text(document.getElementById('med-timeline-list')) + text(document.getElementById('med-list'));
+        expect(seen.size).toBe(3);
+        expect(said).not.toMatch(/Couldn|Nothing to show|No cached/);
+        expect(said.includes('No medications yet')).toBe(meds.length === 0);
+        document.documentElement.classList.remove('wg-local-vault');
     });
 
     it('a route that does not answer leaves no blank pane', async () => {

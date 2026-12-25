@@ -328,7 +328,7 @@ describe('workout.js session and stats flows', () => {
       window.safeAlert = vi.fn();
 
       await window.startAdHocWorkout();
-      expect(apiCallSpy).toHaveBeenCalledWith('/api/workout/sessions/adhoc', 'POST');
+      expect(apiCallSpy).toHaveBeenCalledWith('/api/workout/sessions/adhoc', 'POST', null, { throwUnsure: true });
       expect(window.showWorkoutSessionModal).toHaveBeenCalledWith(999);
       expect(window.loadNextWorkout).toHaveBeenCalled();
 
@@ -341,12 +341,12 @@ describe('workout.js session and stats flows', () => {
 
       let confirmSpy = stubConfirm(false);
       await window.startWorkoutSession(10);
-      expect(apiCallSpy).not.toHaveBeenCalledWith('/api/workout/sessions/10/start', 'POST');
+      expect(apiCallSpy).not.toHaveBeenCalledWith('/api/workout/sessions/10/start', 'POST', null, { throwUnsure: true });
       confirmSpy.mockRestore();
 
       confirmSpy = stubConfirm(true);
       await window.startWorkoutSession(10);
-      expect(apiCallSpy).toHaveBeenCalledWith('/api/workout/sessions/10/start', 'POST');
+      expect(apiCallSpy).toHaveBeenCalledWith('/api/workout/sessions/10/start', 'POST', null, { throwUnsure: true });
       // bd med-bp6t: success opens the session modal, no success alert.
       expect(window.showWorkoutSessionModal).toHaveBeenCalledWith(10);
       expect(window.safeAlert).not.toHaveBeenCalledWith('✅ Workout started! You can now log exercises.');
@@ -362,13 +362,13 @@ describe('workout.js session and stats flows', () => {
       // med-az97: Skip is the real skip, never the pre-skip.
       confirmSpy = stubConfirm(false);
       await window.skipWorkoutSession(15, 'Legs');
-      expect(apiCallSpy).not.toHaveBeenCalledWith('/api/workout/sessions/15/skip', 'POST', null, { suppressWriteAlert: true });
+      expect(apiCallSpy).not.toHaveBeenCalledWith('/api/workout/sessions/15/skip', 'POST', null, { suppressWriteAlert: true, throwUnsure: true });
       confirmSpy.mockRestore();
 
       confirmSpy = stubConfirm(true);
       await window.skipWorkoutSession(15, 'Legs');
       expect(confirmSpy).toHaveBeenCalledWith('Skip Legs?', expect.any(Function), { confirmLabel: 'Skip' });
-      expect(apiCallSpy).toHaveBeenCalledWith('/api/workout/sessions/15/skip', 'POST', null, { suppressWriteAlert: true });
+      expect(apiCallSpy).toHaveBeenCalledWith('/api/workout/sessions/15/skip', 'POST', null, { suppressWriteAlert: true, throwUnsure: true });
       expect(apiCallSpy.mock.calls.some(([u]) => u.includes('preskip'))).toBe(false);
       confirmSpy.mockRestore();
     } finally {
@@ -422,7 +422,7 @@ describe('workout.js session and stats flows', () => {
       await vi.waitFor(() => expect(apiCallSpy).toHaveBeenCalledWith('/api/workout/sessions/logs/create', 'POST',
         expect.objectContaining({ exercise_id: 222, exercise_name: 'Overhead', target_reps_min: 0, target_weight_kg: null })));
       expect(apiCallSpy).toHaveBeenCalledWith('/api/workout/exercise-library/create', 'POST',
-        expect.objectContaining({ name: 'Overhead', default_reps_min: 0 }));
+        expect.objectContaining({ name: 'Overhead', default_reps_min: 0 }), { throwUnsure: true });
       await vi.waitFor(() => expect(window.showWorkoutSessionModal).toHaveBeenCalledTimes(1));
       await new Promise((r) => setTimeout(r, 0));
 

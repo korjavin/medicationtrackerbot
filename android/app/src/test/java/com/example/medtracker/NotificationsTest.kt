@@ -3,6 +3,7 @@ package com.example.medtracker
 import android.Manifest
 import android.app.Activity
 import android.app.ActivityManager
+import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationManager
 import android.content.ComponentName
@@ -22,6 +23,9 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowAlarmManager
+import org.robolectric.shadows.ShadowSystemClock
+import java.io.File
+import java.time.Duration
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], manifest = Config.NONE)
@@ -196,6 +200,13 @@ class NotificationsTest {
         assertEquals("an old page cancels nothing", 5, active().size)
         Notifications.schedule(c, "qa.test", rows, JSONArray().put("s:3"))
         assertEquals(setOf("s:2" to 0, "s:3" to 0, "dry-queue" to 0, null to 5), active())
+        // Built before s:3 was due, arriving after its ring (bd med-yrpo): the past item keeps it in the shade, and stores nothing.
+        val past = JSONObject().put("fireAtUnix", future - 3605).put("body", "b").put("tag", "s:3")
+        Notifications.schedule(c, "qa.test", JSONArray().put(past), JSONArray())
+        assertEquals("s:2 is named nowhere", setOf("s:3" to 0, "dry-queue" to 0, null to 5), active())
+        assertEquals(0, JSONArray(c.createDeviceProtectedStorageContext().getSharedPreferences("reminders", Context.MODE_PRIVATE).getString("rows", "[]")).length())
+        Notifications.schedule(c, "qa.test", JSONArray(), JSONArray())
+        assertEquals("the next list doesn't name it any more", setOf("dry-queue" to 0, null to 5), active())
     }
 
     @Test
@@ -350,6 +361,12 @@ class NotificationsTest {
         assertEquals(1, q.count { it.getString("tag") == "s:20" && it.getString("action") == "take" })
         assertEquals(101L, q.last().getLong("atUnix"))
         assertEquals("a snooze of the tag stays", 1, q.count { it.getString("tag") == "s:20" && it.getString("action") == "snooze" })
+        // A Take of other meds of the slot (the widget, bd med-3p2h.3) must not push this one out.
+        fun meds(vararg presses: List<String>) = presses.fold(listOf<JSONObject>()) { all, m -> Notifications.enqueue(all, press("take", 1, meds = m)) }
+            .map { a -> a.getJSONArray("medIds").let { m -> (0 until m.length()).map(m::getString) } }
+        assertEquals(listOf(listOf("a"), listOf("b")), meds(listOf("a"), listOf("b")))
+        assertEquals(listOf(listOf("a", "b"), listOf("a")), meds(listOf("a", "b"), listOf("a")))
+        assertEquals(listOf(listOf("a", "b")), meds(listOf("a"), listOf("a", "b")))
     }
 
     @Test
@@ -384,6 +401,147 @@ class NotificationsTest {
         assertEquals("the queue does not survive clear()", 0, Notifications.actions(c, "a.test").length())
     }
 
+    /** bd med-5zu8: a press a full phone cannot store changes nothing; pressed again with room it counts once. */
+    @Test
+    fun aPressThatDoesNotReachTheDiskKeepsTheReminderAndCountsOnceWhenPressedAgain() {
+        val c = RuntimeEnvironment.getApplication()
+        val de = c.createDeviceProtectedStorageContext()
+        val prefs = de.getSharedPreferences("reminders", Context.MODE_PRIVATE)
+        val dir = File(de.dataDir, "shared_prefs")
+        val file = File(dir, "reminders.xml")
+        val nm = c.getSystemService(NotificationManager::class.java)
+        val alarms = shadowOf(c.getSystemService(AlarmManager::class.java))
+        shadowOf(nm).setNotificationsEnabled(true)
+        ShadowAlarmManager.setCanScheduleExactAlarms(true)
+        val now = System.currentTimeMillis() / 1000
+        val back = now + Notifications.SNOOZE
+        /** after: the tag's rows once the press is stored. */
+        data class Case(val action: String, val row: JSONObject, val repeats: List<Long>, val after: List<Long>)
+        val cases = listOf(
+            Case("take", med(now), listOf(now + 600), emptyList()),
+            Case("skip", measure(now), listOf(now + 600), emptyList()),
+            Case("snooze", med(now), listOf(now + 600, now + 3600), listOf(now + 3600, back)),
+            Case("snooze", measure(now), emptyList(), listOf(back)), // the last repeat: only the shade has it
+        )
+        for ((action, row, repeats, after) in cases) {
+            val tag = row.getString("tag")
+            val name = "$action $tag"
+            Notifications.clear(c)
+            val other = med(now + 7200, tag = "s:900")
+            Notifications.schedule(c, "a.test", JSONArray(repeats.map { JSONObject(row.toString()).put("fireAtUnix", it) } + other))
+            assertTrue(Notifications.press(c, "a.test", "take", med(now, tag = "s:800"), now)) // an earlier press, stored
+            nm.notify(tag, 0, Notification.Builder(c, Notifications.CHANNEL).setSmallIcon(android.R.drawable.ic_popup_reminder).build())
+            val all = prefs.all.toMap()
+            val alarm = alarms.peekNextScheduledAlarm()!!.triggerAtTime
+            // A file where the prefs directory should be: every write fails, root or not (LocalStateTest).
+            assertTrue("the prefs are where the test breaks them", file.exists())
+            dir.deleteRecursively()
+            assertTrue(dir.createNewFile())
+            try {
+                assertFalse(name, Notifications.press(c, "a.test", action, row, now))
+                assertEquals("$name: the reminder stays", listOf(tag), nm.activeNotifications.map { it.tag })
+                assertEquals("$name: queue and rows as before", all, prefs.all.toMap())
+                assertEquals("$name: the alarm as before", alarm, alarms.peekNextScheduledAlarm()!!.triggerAtTime)
+            } finally {
+                assertTrue(dir.delete())
+            }
+            // Room again: a later write of the file must not carry the failed press to the disk.
+            assertTrue(prefs.edit().putBoolean("qa", true).commit())
+            assertEquals("$name: on disk", 1, Regex("&quot;atUnix&quot;").findAll(file.readText()).count())
+            assertTrue(name, Notifications.press(c, "a.test", action, row, now))
+            assertEquals("$name: the reminder is gone", 0, nm.activeNotifications.size)
+            val q = Notifications.actions(c, "a.test")
+            assertEquals("$name: queued once", listOf("s:800", tag), (0 until q.length()).map { q.getJSONObject(it).getString("tag") })
+            val stored = JSONArray(prefs.getString("rows", "[]"))
+            assertEquals("$name: its rows", after, times(stored, tag))
+            assertEquals("$name: another tag's row stays", listOf(now + 7200), times(stored, "s:900"))
+            assertEquals("$name: the next alarm", (after + listOf(now + 7200)).min() * 1000, alarms.peekNextScheduledAlarm()!!.triggerAtTime)
+        }
+        prefs.edit().remove("qa").commit()
+        Notifications.clear(c)
+    }
+
+    /** bd med-9chj: a dose that came due and has not rung stays in the list a page sends before the alarm goes off. */
+    @Test
+    fun scheduleCarriesADueDoseThatHasNotRungWhileThePageHasItOpen() {
+        val c = RuntimeEnvironment.getApplication()
+        val nm = c.getSystemService(NotificationManager::class.java)
+        shadowOf(nm).setNotificationsEnabled(true)
+        ShadowAlarmManager.setCanScheduleExactAlarms(true)
+        val prefs = c.createDeviceProtectedStorageContext().getSharedPreferences("reminders", Context.MODE_PRIVATE)
+        val alarms = shadowOf(c.getSystemService(AlarmManager::class.java))
+        val now = System.currentTimeMillis() / 1000
+        val due = now - 3
+        val open = JSONArray(listOf("s:100"))
+        val next = med(now + 7200, tag = "s:900")
+        /** The rows due by now, after the stored [row] and a list of the page. */
+        fun after(row: JSONObject, posted: Long = 0, openTags: JSONArray? = open, host: String = "a.test", items: List<JSONObject> = listOf(next)): List<Long> {
+            Notifications.clear(c)
+            prefs.edit().putString("host", "a.test").putString("rows", JSONArray(listOf(row)).toString()).putLong("postedThrough", posted).commit()
+            Notifications.schedule(c, host, JSONArray(items), openTags)
+            val rows = JSONArray(prefs.getString("rows", "[]"))
+            return (0 until rows.length()).map { rows.getJSONObject(it).getLong("fireAtUnix") }.filter { it <= now }
+        }
+        val none = emptyList<Long>()
+        assertEquals("taken, skipped or deleted: not open", none, after(med(due), openTags = JSONArray()))
+        assertEquals("moved: open under its new time only", none, after(med(due), openTags = JSONArray(listOf("s:200")), items = listOf(med(now + 600, tag = "s:200"), next)))
+        assertEquals("rang already", none, after(med(due), posted = due))
+        // 4 and 6 minutes: also what a new process sees on a full phone that refused the "has rung" mark.
+        assertEquals("inside the 5 minutes", listOf(now - 240), after(med(now - 240)))
+        assertEquals("too long ago", none, after(med(now - 360)))
+        assertEquals("a page without openTags: as before", none, after(med(due), openTags = null))
+        assertEquals("another vault's row", none, after(med(due), host = "b.test"))
+        assertEquals("a row without a tag", none, after(med(due).apply { remove("tag") }))
+        assertEquals("the page built its list before the time", listOf(due), after(med(due), openTags = JSONArray(), items = listOf(med(due), next)))
+        assertEquals("open", listOf(due), after(med(due)))
+        /** The rows of the pressed tag once a list came while the press waits in the queue. */
+        fun pressed(row: JSONObject, a: JSONObject, items: List<JSONObject> = listOf(next)): List<Long> {
+            val tag = row.getString("tag")
+            assertEquals("open before the press", listOf(due), after(row, openTags = JSONArray(listOf(tag))))
+            prefs.edit().putString("actions@a.test", JSONArray(listOf(a)).toString()).commit()
+            Notifications.schedule(c, "a.test", JSONArray(items), JSONArray(listOf(tag)))
+            assertEquals("a list posts nothing", 0, nm.activeNotifications.size)
+            return times(JSONArray(prefs.getString("rows", "[]")), tag)
+        }
+        assertEquals("a Take not yet replayed removes it", none, pressed(med(due), press("take", now)))
+        assertEquals("so does a Skip", none, pressed(measure(due), measurePress("skip", now)))
+        assertEquals("a Snooze brings it back in 30 minutes, not now", listOf(now + Notifications.SNOOZE), pressed(med(due), press("snooze", now)))
+        // The same when the list was built before the dose was due and has it as a past item (bd med-yrpo).
+        assertEquals("a Take", none, pressed(med(due), press("take", now), listOf(med(due), next)))
+        assertEquals("a Snooze", listOf(now + Notifications.SNOOZE), pressed(med(due), press("snooze", now), listOf(med(due), next)))
+
+        // Snoozed in the app while the late ring waits: the dose stays open, so it rings; the snooze end comes too.
+        val snoozeEnd = med(now + 600)
+        assertEquals("open", listOf(due), after(med(due), items = listOf(snoozeEnd, next)))
+        Notifications.Fire().onReceive(c, android.content.Intent())
+        Notifications.schedule(c, "a.test", JSONArray(listOf(snoozeEnd, next)), open)
+        assertEquals("the snooze end stays, once", listOf(now + 600), times(JSONArray(prefs.getString("rows", "[]"))))
+        assertEquals("and has the alarm", (now + 600) * 1000, alarms.peekNextScheduledAlarm()!!.triggerAtTime)
+        nm.cancelAll()
+
+        Notifications.clear(c)
+        prefs.edit().putString("host", "a.test").putString("rows", JSONArray(listOf(med(due), med(due, tag = "s:200"), med(due, tag = "s:300"))).toString()).commit()
+        Notifications.schedule(c, "a.test", JSONArray(listOf(next)), JSONArray(listOf("s:100", "s:200")))
+        Notifications.Fire().onReceive(c, android.content.Intent())
+        assertEquals("doses due together: each open one rings", setOf("s:100", "s:200"), nm.activeNotifications.map { it.tag }.toSet())
+
+        val repeat = med(due + 3600)
+        assertEquals("open again", listOf(due), after(med(due)))
+        Notifications.schedule(c, "a.test", JSONArray(listOf(repeat, next)), open)
+        Notifications.schedule(c, "a.test", JSONArray(listOf(repeat, next)), open)
+        assertEquals("more lists before the alarm: one row, the repeat as planned", listOf(due + 3600, due), times(JSONArray(prefs.getString("rows", "[]"))))
+        assertEquals("the alarm is set for it", due * 1000, alarms.peekNextScheduledAlarm()!!.triggerAtTime)
+        Notifications.Fire().onReceive(c, android.content.Intent())
+        assertEquals("rings", listOf("s:100"), nm.activeNotifications.map { it.tag })
+        assertEquals("then the repeat", (due + 3600) * 1000, alarms.peekNextScheduledAlarm()!!.triggerAtTime)
+        nm.cancelAll()
+        Notifications.schedule(c, "a.test", JSONArray(listOf(repeat, next)), open)
+        assertEquals("still one repeat", listOf(due + 3600), times(JSONArray(prefs.getString("rows", "[]"))))
+        Notifications.Fire().onReceive(c, android.content.Intent())
+        assertEquals("not twice", 0, nm.activeNotifications.size)
+        Notifications.clear(c)
+    }
+
     // A Snooze still queued adds its row back only for a tag the page still has (bd med-inf4.24).
     @Test
     fun scheduleAddsAQueuedSnoozeOnlyForATagThePageStillHas() {
@@ -407,6 +565,225 @@ class NotificationsTest {
         val bp = measurePress("snooze", now)
         assertEquals("a logged reading, another tag open", none, schedule(bp, listOf(med(now + 600)), listOf("s:100")))
         assertEquals(listOf(back), schedule(bp, emptyList(), listOf("bp:1700000000")))
+        Notifications.clear(c)
+    }
+
+    /** bd med-7o4h: an app update empties the shade; the reminders that were in it come back, silently and once. */
+    @Test
+    fun anUpdatePutsBackWhatWasInTheShadeOnce() {
+        val c = RuntimeEnvironment.getApplication()
+        val nm = c.getSystemService(NotificationManager::class.java)
+        shadowOf(nm).setNotificationsEnabled(true)
+        ShadowAlarmManager.setCanScheduleExactAlarms(true)
+        ShadowSystemClock.advanceBy(Duration.ofDays(3)) // the phone has been on for so long
+        val prefs = c.createDeviceProtectedStorageContext().getSharedPreferences("reminders", Context.MODE_PRIVATE)
+        val pkg = shadowOf(c.packageManager).getInternalMutablePackageInfo(c.packageName)
+        val now = System.currentTimeMillis() / 1000
+        val later = med(now + 7200, tag = "s:900")
+        fun shade() = nm.activeNotifications.mapNotNull { it.tag }.toSet()
+        fun fire() = Notifications.Fire().onReceive(c, Intent())
+        /** What Android does with an update; then the new version's process starts. */
+        fun update(): Set<String> {
+            nm.cancelAll()
+            pkg.lastUpdateTime += 1000
+            Notifications.restore(c)
+            return shade()
+        }
+        /** Each tag has just rung, with nothing else known. */
+        fun rang(vararg rows: JSONObject) {
+            Notifications.clear(c)
+            nm.cancelAll()
+            prefs.edit().putString("host", "a.test").putString("rows", JSONArray(rows.toList() + later).toString()).commit()
+            fire()
+            assertEquals(rows.map { it.getString("tag") }.toSet(), shade())
+        }
+        val two = setOf("s:1", "bp:1700000000")
+        pkg.lastUpdateTime = 1000
+        Notifications.restore(c)
+        assertEquals("a fresh install", emptySet<String>(), shade())
+
+        rang(med(now - 5, tag = "s:1", body = "one"), measure(now - 5))
+        val loud = nm.activeNotifications.first { it.tag == "s:1" }.notification
+        assertEquals(two, update())
+        val back = nm.activeNotifications.first { it.tag == "s:1" }.notification
+        assertEquals("the same text", "one", back.extras.getString(Notification.EXTRA_TEXT))
+        assertEquals("and buttons", listOf("Take", "Snooze 30 min"), back.actions.map { it.title.toString() })
+        assertEquals("the time it rang", (now - 5) * 1000, back.`when`)
+        assertEquals("silent", Notification.GROUP_ALERT_SUMMARY, back.groupAlertBehavior)
+        assertEquals("a ring is not", Notification.GROUP_ALERT_ALL, loud.groupAlertBehavior)
+        nm.cancelAll()
+        Notifications.restore(c)
+        assertEquals("a later start of the same version", emptySet<String>(), shade())
+        assertEquals("nor with the next update: it was gone before", emptySet<String>(), update())
+
+        // The app was opened after the ring: the page's list has no row for the open dose any more.
+        rang(med(now - 5, tag = "s:1"), measure(now - 5))
+        Notifications.schedule(c, "a.test", JSONArray(listOf(later)), JSONArray(two.toList()))
+        assertEquals(two, update())
+        assertEquals("and again with the next update", two, update())
+        Notifications.schedule(c, "a.test", JSONArray(listOf(later)), JSONArray(listOf("s:1")))
+        assertEquals("done in the app", setOf("s:1"), update())
+
+        for (action in listOf("take", "snooze")) {
+            rang(med(now - 5, tag = "s:1"), measure(now - 5))
+            assertTrue(Notifications.press(c, "a.test", action, med(now - 5, tag = "s:1"), now))
+            assertEquals(action, setOf("bp:1700000000"), update())
+        }
+        rang(med(now - 5, tag = "s:1"), measure(now - 5))
+        assertTrue(Notifications.press(c, "a.test", "skip", measure(now - 5), now))
+        assertEquals("skip", setOf("s:1"), update())
+
+        rang(med(now - 5, tag = "s:1"), measure(now - 5))
+        val swipe = shadowOf(nm.activeNotifications.first { it.tag == "s:1" }.notification.deleteIntent).savedIntent
+        assertEquals(Notifications.Act::class.java.name, swipe.component!!.className)
+        Notifications.Act().onReceive(c, swipe)
+        assertEquals("swiped away", setOf("bp:1700000000"), update())
+
+        rang(med(now - 5, tag = "s:1"), measure(now - 5))
+        nm.cancel("s:1", 0)
+        Notifications.restore(c)
+        assertEquals("tapped, then the app started", setOf("bp:1700000000"), update())
+
+        rang(med(now - 5, tag = "s:1"), measure(now - 5))
+        val tap = shadowOf(nm.activeNotifications.first { it.tag == "s:1" }.notification.contentIntent).savedIntent
+        Notifications.tapped(c, Intent(tap).addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY))
+        assertEquals("an old tap from Recents, the reminder still there", two, update())
+        Notifications.tapped(c, tap) // Android may take it out of the shade a moment later
+        assertEquals("tapped, before the page sent a list", setOf("bp:1700000000"), update())
+
+        rang(med(now - 5, tag = "s:1"))
+        Notifications.clear(c)
+        assertEquals("another account, or erased", emptySet<String>(), update())
+
+        rang(med(now - 5, tag = "s:1"))
+        shadowOf(nm).setNotificationsEnabled(false)
+        assertEquals("notifications off", emptySet<String>(), update())
+        shadowOf(nm).setNotificationsEnabled(true)
+        Notifications.restore(c)
+        assertEquals("on again", emptySet<String>(), shade())
+        Notifications.clear(c)
+    }
+
+    /** The first update from a version that kept no list of the shade (1.0): from the stored rows. */
+    @Test
+    fun theFirstUpdateGoesByTheRowsThatHaveRung() {
+        val c = RuntimeEnvironment.getApplication()
+        val nm = c.getSystemService(NotificationManager::class.java)
+        shadowOf(nm).setNotificationsEnabled(true)
+        ShadowAlarmManager.setCanScheduleExactAlarms(true)
+        val prefs = c.createDeviceProtectedStorageContext().getSharedPreferences("reminders", Context.MODE_PRIVATE)
+        val pkg = shadowOf(c.packageManager).getInternalMutablePackageInfo(c.packageName)
+        fun first(up: Duration): Map<String?, String?> {
+            Notifications.clear(c)
+            ShadowSystemClock.advanceBy(up)
+            val now = System.currentTimeMillis() / 1000
+            val rows = listOf(med(now - 7200, tag = "s:1", body = "first"), med(now - 3600, tag = "s:1", body = "repeat"), med(now + 60, tag = "s:1"),
+                med(now - 8 * 86_400, tag = "s:2"), med(now - 30 * 3600, tag = "s:5", body = "yesterday"), med(now - 60, tag = "s:3"), med(now - 3600, tag = "s:4").apply { remove("tag") })
+            prefs.edit().remove("restoredFor").putString("host", "a.test").putString("rows", JSONArray(rows).toString()).putLong("postedThrough", now - 600).commit()
+            pkg.lastUpdateTime += 1000
+            Notifications.restore(c)
+            return nm.activeNotifications.associate { it.tag to it.notification.extras.getString(Notification.EXTRA_TEXT) }
+        }
+        assertEquals("the phone started after they rang: the shade was empty", emptyMap<String?, String?>(), first(Duration.ofMinutes(30)))
+        assertEquals("not one over a week old, nor one that has not rung", mapOf<String?, String?>("s:1" to "repeat", "s:5" to "yesterday"), first(Duration.ofDays(9)))
+        nm.cancelAll()
+        Notifications.restore(c)
+        assertEquals("once", 0, nm.activeNotifications.size)
+        Notifications.clear(c)
+    }
+
+    private val file get() = File(RuntimeEnvironment.getApplication().createDeviceProtectedStorageContext().dataDir, "shared_prefs/reminders.xml")
+    private fun prefs() = RuntimeEnvironment.getApplication().createDeviceProtectedStorageContext().getSharedPreferences("reminders", Context.MODE_PRIVATE)
+
+    /** A full phone as the settings meet it: the old list is the .bak and every write of the file beside it fails. */
+    private fun full(spare: Boolean = true, block: () -> Unit) {
+        assertTrue(prefs().edit().putBoolean("qa", true).commit())
+        val phone = FullPhone(file, spare)
+        try {
+            assertFalse("the disk takes nothing", prefs().edit().putBoolean("qa", false).commit())
+            block()
+        } finally {
+            phone.end()
+        }
+    }
+
+    /** bd med-sph6: sign-out, erase or an account switch on a full phone, then the process ends. */
+    @Test
+    fun aVaultLeftOnAFullPhoneStaysGoneInTheNextProcess() {
+        val c = RuntimeEnvironment.getApplication()
+        val nm = c.getSystemService(NotificationManager::class.java)
+        shadowOf(nm).setNotificationsEnabled(true)
+        ShadowAlarmManager.setCanScheduleExactAlarms(true)
+        val pkg = shadowOf(c.packageManager).getInternalMutablePackageInfo(c.packageName)
+        for (spare in listOf(true, false)) {
+            val name = if (spare) "the spare's room" else "no spare: deleted"
+            val now = System.currentTimeMillis() / 1000
+            Notifications.clear(c)
+            pkg.lastUpdateTime += 1000
+            Notifications.restore(c)
+            prefs().edit().putBoolean("askedPermission", true).commit()
+            Notifications.schedule(c, "a.test", JSONArray(listOf(med(now + 2, tag = "s:1", body = "Candecor"), med(now + 3, tag = "s:2", body = "Candecor"), med(now + 600, tag = "s:3", body = "Candecor"))))
+            Notifications.Fire().onReceive(c, Intent())
+            assertTrue(Notifications.press(c, "a.test", "take", med(now, tag = "s:1"), now))
+            assertEquals(setOf("s:2"), nm.activeNotifications.map { it.tag }.toSet())
+            full(spare) { Notifications.clear(c) }
+            val left = listOf(file, File(file.path + ".bak")).filter { it.exists() }.joinToString { it.readText() }
+            assertFalse("$name: a text on the disk", "Candecor" in left)
+            assertFalse("$name: the account on the disk", "a.test" in left)
+            assertNull(name, Notifications.host(c))
+            assertEquals("$name: queued presses", 0, Notifications.actions(c, "a.test").length())
+            if (spare) assertTrue("the marks that are not the vault's stay", prefs().getBoolean("askedPermission", false) && prefs().contains("restoredFor"))
+            pkg.lastUpdateTime += 1000
+            Notifications.restore(c)
+            Notifications.Rearm().onReceive(c, Intent(Intent.ACTION_LOCKED_BOOT_COMPLETED))
+            Notifications.Fire().onReceive(c, Intent())
+            assertEquals("$name: nothing comes back", 0, nm.activeNotifications.size)
+            assertEquals("$name: nothing is to come", 0, Notifications.arm(c))
+        }
+        Notifications.clear(c)
+    }
+
+    /** bd med-ehnp: the page's list after a dose was taken, and the mark that one rang, on a full phone; then the process ends. */
+    @Test
+    fun aTakenDoseStaysQuietInTheNextProcessOfAFullPhone() {
+        val c = RuntimeEnvironment.getApplication()
+        val nm = c.getSystemService(NotificationManager::class.java)
+        shadowOf(nm).setNotificationsEnabled(true)
+        ShadowAlarmManager.setCanScheduleExactAlarms(true)
+        val pkg = shadowOf(c.packageManager).getInternalMutablePackageInfo(c.packageName)
+        fun shade() = nm.activeNotifications.map { it.tag }.toSet()
+        fun fire() = Notifications.Fire().onReceive(c, Intent())
+        fun rows() = JSONArray(prefs().getString("rows", "[]"))
+        val now = System.currentTimeMillis() / 1000
+        Notifications.clear(c)
+        pkg.lastUpdateTime += 1000 // not 0, which is no mark: later updates go by what is in the shade
+        Notifications.restore(c)
+        nm.cancelAll()
+        val other = med(now + 3, tag = "s:200")
+        val far = med(now + 7200, tag = "s:300")
+        Notifications.schedule(c, "a.test", JSONArray(listOf(med(now + 2), med(now + 600), other, far)), JSONArray(listOf("s:100", "s:200", "s:300")))
+        // s:100 is taken in the app: the page's new list has no row of it.
+        full { Notifications.schedule(c, "a.test", JSONArray(listOf(other, far)), JSONArray(listOf("s:200", "s:300"))) }
+        assertEquals("the taken dose", emptyList<Long>(), times(rows()))
+        assertEquals("a dose to come is kept", listOf(now + 7200), times(rows(), "s:300"))
+        full { fire() }
+        assertEquals("only the open one rings", setOf("s:200"), shade())
+        nm.cancelAll()
+        Notifications.Rearm().onReceive(c, Intent(Intent.ACTION_LOCKED_BOOT_COMPLETED))
+        fire()
+        assertEquals("nor does it ring twice", emptySet<String>(), shade())
+        assertEquals("the next alarm", (now + 7200) * 1000, shadowOf(c.getSystemService(AlarmManager::class.java)).peekNextScheduledAlarm()!!.triggerAtTime)
+
+        // In the shade, then taken in the app; an update puts back only what is still open (bd med-7o4h).
+        Notifications.clear(c)
+        Notifications.schedule(c, "a.test", JSONArray(listOf(med(now + 2), other)))
+        fire()
+        assertEquals(setOf("s:100", "s:200"), shade())
+        full { Notifications.schedule(c, "a.test", JSONArray(listOf(far)), JSONArray(listOf("s:200", "s:300"))) }
+        nm.cancelAll()
+        pkg.lastUpdateTime += 1000
+        Notifications.restore(c)
+        assertEquals("the taken one does not come back", setOf("s:200"), shade())
         Notifications.clear(c)
     }
 

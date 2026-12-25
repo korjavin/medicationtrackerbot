@@ -134,7 +134,7 @@ export const applyIncomingReplica = (existing, incoming) => (
 
 export function loadCloudShimFrontendEnv(opts = {}) {
     const {
-        seedRecords, records: reuseRecords, wrapApiCallDirect, now, timeZone, ...frontendOpts
+        seedRecords, records: reuseRecords, wrapApiCallDirect, now, timeZone, realRecompute = false, ...frontendOpts
     } = opts;
     const env = loadFrontendEnv(frontendOpts);
     // Exposed on env so a suite can assert HOW the domain layer read (e.g. that
@@ -142,18 +142,19 @@ export function loadCloudShimFrontendEnv(opts = {}) {
     // opts.records hands a previous env's store to a fresh page: a reload.
     const records = reuseRecords || createInMemoryRecordsPort(seedRecords);
     env.records = records;
-    // Every mutating med/intake/tzplan route schedules a 2s debounced reminder
-    // recompute keyed by this ctx. Nothing cancelled it on teardown, so a suite
-    // whose tests run on real timers left live timers behind; once the process
-    // was slow enough for 2s to elapse, they fired inside a *later* test and
-    // called its pushSchedule mock — an extra, empty-entry call the later test
-    // read as its own. Hold the ctx so cleanup can cancel. See bd med-tc1.3.
+    // Every mutating route schedules a reminder recompute + push on a real 2s
+    // timer. A slow test outlives it, and the recompute then fires mid-test with
+    // no IndexedDB behind it (bd med-dj1w). So it is off here; a suite that
+    // asserts the push passes realRecompute: true and runs on fake timers. Its
+    // timers are keyed by this ctx: cleanup cancels them, or they would fire
+    // inside a later test (bd med-tc1.3).
     const ctx = {};
     // opts.now/opts.timeZone pin the router's wall clock (see createApiRouter),
     // which is what lets a suite assert a schedule instant — a reminder slot, a
     // date boundary — without depending on when CI happens to run.
     const shimCall = installApiShim(ctx, {
         records, win: env.window, now, timeZone,
+        effects: realRecompute ? undefined : { scheduleReminderRecompute() {} },
     });
     const innerCleanup = env.cleanup;
     env.cleanup = () => {

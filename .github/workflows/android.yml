@@ -1,8 +1,9 @@
 name: Android
 
-# No local Android builds (epic med-nt9p): every build, signing and Play upload
-# runs here. Runs ONLY on android/, this file, or the web app the APK bundles for
-# local mode (bd med-nt9p.32.2), or by hand. See docs/android.md. Releases are
+# No local Android builds (epic med-nt9p): every build and signing runs here.
+# Nothing here sends a build to Google; only android-play-upload.yml does.
+# Runs ONLY on android/, this file, or the web app the APK bundles for local mode
+# (bd med-nt9p.32.2), or by hand. See docs/android.md. Releases are
 # dispatch-only, so a web push builds and tests the APK and nothing more.
 # deploy.yml ignores android/** and this file, so Android-only merges never redeploy.
 on:
@@ -26,14 +27,8 @@ on:
       - 'web/cloud/**'
       - 'web/domain/**'
       - '.github/workflows/android.yml'
-  # Any branch: spike branches ship to Play internal testing from here.
   workflow_dispatch:
     inputs:
-      release_status:
-        description: "Play release status (draft until the app's first review clears)"
-        type: choice
-        options: [completed, draft]
-        default: completed
       publish_apk_release:
         description: "Also publish the upload-key-signed APK as a GitHub pre-release (friends' sideload link)"
         type: boolean
@@ -158,6 +153,10 @@ jobs:
         working-directory: android
         run: gradle --no-daemon assembleDebug testDebugUnitTest lintDebug
 
+      # Gradle prints no counts: a suite that never ran looks the same as one that passed.
+      - name: Unit test counts
+        run: grep -oh '<testsuite name="[^"]*" tests="[0-9]*" skipped="[0-9]*" failures="[0-9]*"' android/app/build/test-results/testDebugUnitTest/*.xml
+
       # The bundle reached the APK (it is never committed: only the step above makes it), its
       # document loads the local entry, and no QA driver or test suite came along.
       - name: Check local-mode bundle in the debug APK
@@ -200,9 +199,6 @@ jobs:
 
       # Release only on a manual dispatch, and only once its inputs exist —
       # until the owner adds them, the run stays green on the build above.
-      # Signing needs the keystore; the Play upload also needs the service
-      # account, so the first AAB (uploaded by hand in Play Console) can be
-      # built before the API access exists.
       - name: Check release inputs
         id: release
         if: github.event_name == 'workflow_dispatch'
@@ -211,25 +207,17 @@ jobs:
           ANDROID_UPLOAD_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_UPLOAD_KEYSTORE_PASSWORD }}
           ANDROID_UPLOAD_KEY_ALIAS: ${{ secrets.ANDROID_UPLOAD_KEY_ALIAS }}
           ANDROID_UPLOAD_KEY_PASSWORD: ${{ secrets.ANDROID_UPLOAD_KEY_PASSWORD }}
-          ANDROID_PLAY_SERVICE_ACCOUNT_JSON: ${{ secrets.ANDROID_PLAY_SERVICE_ACCOUNT_JSON }}
         run: |
           missing=""
           for v in ANDROID_PACKAGE ANDROID_UPLOAD_KEYSTORE_BASE64 ANDROID_UPLOAD_KEYSTORE_PASSWORD ANDROID_UPLOAD_KEY_ALIAS ANDROID_UPLOAD_KEY_PASSWORD; do
             [ -n "${!v}" ] || missing="$missing $v"
           done
           if [ -n "$missing" ]; then
-            echo "::notice::Release AAB and Play upload skipped — missing:$missing (see docs/android.md)"
+            echo "::notice::Release AAB and APK skipped — missing:$missing (see docs/android.md)"
             echo "sign=false" >> "$GITHUB_OUTPUT"
-            echo "upload=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           echo "sign=true" >> "$GITHUB_OUTPUT"
-          if [ -z "$ANDROID_PLAY_SERVICE_ACCOUNT_JSON" ]; then
-            echo "::notice::Play upload skipped — missing: ANDROID_PLAY_SERVICE_ACCOUNT_JSON (the signed AAB is still a run artifact; see docs/android.md)"
-            echo "upload=false" >> "$GITHUB_OUTPUT"
-          else
-            echo "upload=true" >> "$GITHUB_OUTPUT"
-          fi
 
       - name: Build signed release AAB
         if: github.event_name == 'workflow_dispatch' && steps.release.outputs.sign == 'true'
@@ -255,7 +243,14 @@ jobs:
             if grep -qE ' (base/)?assets/web/cloud/qa/' <<<"$list"; then echo "::error::QA driver in $f"; exit 1; fi
           done
 
-      # Kept for the first, manual Play Console upload of a new app.
+      # What android-play-upload.yml asks for, so that it uploads exactly this file.
+      - name: SHA-256 of the release files
+        if: github.event_name == 'workflow_dispatch' && steps.release.outputs.sign == 'true'
+        run: |
+          sha256sum android/app/build/outputs/bundle/release/app-release.aab android/app/build/outputs/apk/release/app-release.apk \
+            | sed 's|android/app/.*/||; s/^/    /' | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # For android-play-upload.yml, and for the first, manual Play Console upload of a new app.
       - name: Upload release AAB
         if: github.event_name == 'workflow_dispatch' && steps.release.outputs.sign == 'true'
         uses: actions/upload-artifact@v4
@@ -276,22 +271,11 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-      - name: Upload to Play internal testing
-        if: github.event_name == 'workflow_dispatch' && steps.release.outputs.upload == 'true'
-        uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1.1.5
-        with:
-          serviceAccountJsonPlainText: ${{ secrets.ANDROID_PLAY_SERVICE_ACCOUNT_JSON }}
-          packageName: ${{ vars.ANDROID_PACKAGE }}
-          releaseFiles: android/app/build/outputs/bundle/release/app-release.aab
-          track: internal
-          status: ${{ inputs.release_status }}
-
   # Friends' sideload link. Separate job so only this one gets contents: write,
   # and only on a dispatch that asked for it; PR/push runs never reach it.
   release-apk:
     needs: build
-    # !cancelled(): a Play upload failure later in build must not block the sideload link.
-    if: ${{ !cancelled() && github.event_name == 'workflow_dispatch' && inputs.publish_apk_release && needs.build.outputs.sign == 'true' }}
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.publish_apk_release && needs.build.outputs.sign == 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:

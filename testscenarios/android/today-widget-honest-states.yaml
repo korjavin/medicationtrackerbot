@@ -1,0 +1,23 @@
+id: today-widget-honest-states
+title: The Today widget shows only what the phone knows, and nothing after sign-out
+platforms: [android]
+preconditions:
+  - The Today widget is on the home screen
+  - The app has handed over a list with a dose at 20:00 today
+steps:
+  - Look at the widget more than two hours before 20:00, at 20:00, and at 20:05 without opening the app
+  - Change the phone's time zone, then change it back; once with a list that follows the phone's zone, once with a vault that has its own zone
+  - Erase the data on this phone, sign out or switch account
+  - Put the widget back and hand over a list, then remove the last widget from the home screen
+invariants:
+  - More than two hours ahead it names the next time but no medicine
+  - The dose reads Due at 20:00 and Missed from 20:05 (Android may redraw a little late), with the app closed
+  - A vault with its own time zone reads the same whatever zone the phone is in, "Updated" included
+  - When the list does not cover today, or follows the phone and is for another time zone, it says so, with no medicine name and no count, never "All done"
+  - After erase, sign-out or an account switch every widget reads "Open Med Tracker" and the phone keeps no list
+  - After signing in it reads "Open Med Tracker" until the app has set up this phone's reminders, then "Open the app to see today's doses" until the first list comes, never "Nothing planned today"
+  - Without a widget on the home screen the phone keeps no list
+  - A full phone that cannot store a new list, but can delete, shows "Open the app to see today's doses", also after a restart, never the old list and never "No doses on this phone"
+covered_by:
+  android: manual  # partial: android/qa/scenarios/today-widget.mjs (emulator) does the redraws, both kinds of list in another time zone, erase and removing the last widget; TodayWidgetTest and WidgetListTest cover the exact minutes, every way out of a vault, a list a full phone cannot store and what an out-of-date list shows; by hand: sign-out and account switch on a device, Due at exactly 20:00, no name and no count on screen in another time zone
+source: [med-3p2h.2, med-3p2h.3]

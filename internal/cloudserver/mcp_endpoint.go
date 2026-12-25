@@ -42,7 +42,7 @@ const (
 	// hosted-relay context: unlike Tier 1's direct shim-to-tab connection,
 	// this endpoint sits between the client and the relay by explicit user
 	// consent (Task 1's leakage table), so it says so plainly.
-	hostedToolDescriptionSuffix = " This connector reaches your unlocked Med Tracker browser tab end-to-end encrypted via the relay; by enabling it you consented to this server seeing MCP requests and responses in transit (never stored). If no device is unlocked and online, it returns a clear error instead of hanging."
+	hostedToolDescriptionSuffix = " This connector reaches your unlocked Med Tracker browser tab through this server; by enabling it you consented to this server seeing MCP requests and responses in transit (never stored). If no device is unlocked and online, it returns a clear error instead of hanging."
 )
 
 // normalizeMCPToken lowercases and strips hyphens, so "XXX-XXX", "xxxxxx",
@@ -83,7 +83,7 @@ func buildHostedMCPServer(client *mcpshim.Client) *sdkmcp.Server {
 
 	sdkmcp.AddTool(server, &sdkmcp.Tool{
 		Name:        "mcp_help",
-		Description: "Discover the Med Tracker operations this connector can run. No arguments returns the terse catalog (id, topic, method, risk, one-line description, required write fields) plus a usage protocol; topic= or query= return a filtered terse list; operation_id / operation_ids return full params/body schemas. Every response includes current_time (UTC) for resolving relative dates." + hostedToolDescriptionSuffix,
+		Description: "Discover the Med Tracker operations this connector can run. No arguments returns the terse catalog (id, topic, method, risk, one-line description, required write fields) plus a usage protocol; topic= or query= return a filtered terse list; operation_id / operation_ids return full params/body schemas. Every response includes current_time (the user's local time with its offset) for resolving relative dates." + hostedToolDescriptionSuffix,
 	}, func(ctx context.Context, _ *sdkmcp.CallToolRequest, input mcpshim.HelpInput) (*sdkmcp.CallToolResult, any, error) {
 		return call(ctx, "mcp_help", input)
 	})

@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { describe, expect, it, vi } from 'vitest';
 import { createMockResponse, loadFrontendEnv } from './helpers/frontend-harness.js';
 
@@ -66,6 +67,23 @@ describe('app.js unit tests', () => {
       const value = window.formatDateTimeLocalForInput('2026-02-28T10:15:00Z');
       expect(value).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/);
       expect(() => window.formatDateTimeLocalForInput('not-a-date')).toThrow('Invalid time value');
+    } finally {
+      cleanup();
+    }
+  });
+
+  // Moving the clock by the offset crossed the change itself: an hour off for
+  // the hours next to it (bd med-26wb).
+  it.each([
+    ['2026-04-04T05:00:00Z', '2026-04-04T16:00'],
+    ['2026-10-03T15:45:00Z', '2026-10-04T01:45'],
+    ['2026-12-24T01:30:00Z', '2026-12-24T12:30'],
+  ])('formats a datetime-local value next to a clock change (Sydney, %s)', (at, local) => {
+    const { window, cleanup } = loadFrontendEnv();
+    try {
+      // A process of its own: a worker thread cannot change its time zone.
+      const code = `process.stdout.write((${window.formatDateTimeLocalForInput})('${at}'))`;
+      expect(execFileSync(process.execPath, ['-e', code], { env: { ...process.env, TZ: 'Australia/Sydney' } }).toString()).toBe(local);
     } finally {
       cleanup();
     }

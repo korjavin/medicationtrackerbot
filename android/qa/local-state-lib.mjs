@@ -32,6 +32,11 @@ export function makePhone(ctx) {
   const phone = {
     leveldb: `${idb}/https_appassets.androidplatform.net_0.indexeddb.leveldb`,
     start: () => shell(`am start -W -n ${pkg}/com.example.medtracker.MainActivity --ez wgLocalMode true`),
+    /**
+     * As after the third automatic restart in a row (AppRestart.kt): the app's page stops at "can't be opened"
+     * before it opens the store, so it neither reads nor changes the app's log.
+     */
+    startHeld: () => shell(`read up rest < /proc/uptime; am start -W -n ${pkg}/com.example.medtracker.MainActivity --ez wgLocalMode true --ei wgRestarts 3 --el wgRestartAt $(echo $up | tr -d .)0`),
     stop: () => shell(`am force-stop ${pkg}`),
     /** The app started on the local home; with `plain`, moved on to the document without app code. */
     async open(plain = true) {
@@ -77,12 +82,18 @@ export function makePhone(ctx) {
       expect((await phone.rows()) === stored, 'am force-stop changed the stored rows');
     },
     /** With the app stopped and has-data stored: the origin's database directory goes. */
-    async lose() {
+    async lose({ keepLog = false } = {}) {
       expect((await phone.onDisk()) === 'has-data', `before the loss: ${await phone.onDisk()}`);
       const dirs = `${idb}/https_appassets.androidplatform.net_0.indexeddb.*`;
       expect((await shell(`ls -d ${dirs}`)).includes('.leveldb'), 'no database directory to delete');
       await shell(`rm -rf ${dirs}`);
+      if (!keepLog) await phone.noLog();
     },
+    /**
+     * With the app stopped: the app's own log goes (bd med-4kmt.14.1), from which the page would bring the lost records
+     * back by itself. `block`: and no new one can be begun.
+     */
+    noLog: ({ block = false } = {}) => shell(`run-as ${pkg} sh -c 'rm -rf no_backup/log${block ? ' && mkdir -p no_backup/log && chmod 500 no_backup/log' : ''}'`),
     /** What the start ended in: 'app' (its boot is done), else the title of the screen shown instead. Survives its reloads. */
     async outcome(page, timeout = 60_000) {
       const h = await page.waitForFunction(() => {

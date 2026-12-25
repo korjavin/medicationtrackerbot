@@ -15,7 +15,7 @@
 //   dispatcher.handle(method, params) -> the cloud MCP responder
 // No browser globals here.
 
-const DEFAULT_MAX_ROUNDS = 5;
+const DEFAULT_MAX_ROUNDS = 8;
 
 const SYSTEM_PROMPT = `You are a health-tracking assistant reachable over Telegram chat. The user texts you in natural language to log health data (food, blood pressure, weight, medications, workouts, notes) or to ask about their own data.
 
@@ -25,7 +25,8 @@ How to work:
 - Only act on what the user actually said. If they just chat or greet, reply briefly without calling tools. Never fabricate data you did not read.
 - When the user reveals a durable shorthand or term mapping worth applying next time (e.g. "by 'my usual' I mean 2 eggs and toast"), call remember_preference once with a single concise line. Only durable phrasing — not per-message content, not health-data values.
 - When the user reports a scheduled dose as taken or skipped, call medications.doses.act for exactly that dose even if the list already shows it that way, and never log the same dose again with another operation. The app answers whether it was already recorded.
-- Every reported intake of an as-needed medicine (schedule type as_needed), and a dose of a scheduled medicine the user clearly says was an extra one, is a new dose: call medications.log_past once with the time it was taken, never doses.act on an earlier entry. A scheduled dose that is already recorded is not an extra one.
+- Every reported intake of an as-needed medicine (schedule type as_needed), and a dose of a scheduled medicine the user clearly says was an extra one, is a new dose: call medications.log_past once with the time it was taken (for a scheduled medicine add "extra": true), never doses.act on an earlier entry. A scheduled dose that is already recorded is not an extra one.
+- Clock times the user writes are in their own time zone, not UTC. Pass them as said, without Z or offset ("today 12:00", "yesterday 23:30", "2026-12-24T12:00"): the app applies their time zone. Only a time you work out from current_time ("an hour ago") keeps the offset or Z that current_time has.
 - Never state that something was saved, logged or recorded: the app confirms a save itself. If you must say what you did, describe it only as an attempt.
 - Your final reply is sent as a plain-text Telegram message: keep it short, no markdown.`;
 
@@ -101,8 +102,20 @@ const NOOP_HISTORY = { get: async () => [], append: async () => {} };
 // or { round, request, error } after every mcp_call, { preference: true } after
 // a stored remember_preference, and { exhausted: true } when the round budget
 // ran out before the model stopped by itself.
-export function createTGAgent({ chat, dispatcher, prefs = NOOP_PREFS, history = NOOP_HISTORY, maxRounds = DEFAULT_MAX_ROUNDS, onEvent = () => {} }) {
+//
+// checkIn is awaited before every model step, before every mcp_call (reading a
+// meal is an AI request of its own) and before the agent itself stores a
+// preference or ends; it throws when this run must stop because
+// another page has the message (bd med-w6gx.62). After a tool swallowed such an
+// error, the next step's checkIn throws again.
+export function createTGAgent({ chat: askModel, dispatcher, prefs = NOOP_PREFS, history = NOOP_HISTORY, maxRounds = DEFAULT_MAX_ROUNDS, onEvent = () => {}, checkIn = async () => {} }) {
+  const chat = async (request) => {
+    await checkIn();
+    return askModel(request);
+  };
+
   async function mcpCall(request, round) {
+    await checkIn();
     let response;
     try {
       response = await dispatcher.handle('mcp_call', request);
@@ -134,6 +147,7 @@ export function createTGAgent({ chat, dispatcher, prefs = NOOP_PREFS, history = 
       if (name === 'remember_preference') {
         const line = args.note ? String(args.note).trim() : '';
         if (!line) return { error: 'note is required' };
+        await checkIn();
         await prefs.append(line);
         onEvent({ preference: true });
         return { ok: true };
@@ -175,9 +189,9 @@ export function createTGAgent({ chat, dispatcher, prefs = NOOP_PREFS, history = 
       { role: 'user', content: userText },
     ];
 
-    // A blank answer carries nothing forward, so it is not worth a turn.
+    // Checked in once more: the caller is about to send the reply.
     const finish = async (answer) => {
-      if (answer) await history.append(userText, answer, atMs);
+      await checkIn();
       return answer;
     };
 
@@ -201,5 +215,9 @@ export function createTGAgent({ chat, dispatcher, prefs = NOOP_PREFS, history = 
     return finish((final && final.content ? String(final.content) : '').trim());
   }
 
-  return { run };
+  // The caller stores the exchange, once it knows what was really saved: the
+  // model's own answer may claim something else (bd med-wedn).
+  const remember = (userText, answer, atMs) => history.append(userText, answer, atMs);
+
+  return { run, remember };
 }

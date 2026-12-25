@@ -49,6 +49,7 @@ const ERROR_LINE_MESSAGES = new Set([
     '[cloud-boot] join erase failed',
     '[cloud-boot] auth-expired surface failed',
     '[cloud-boot] update-required surface failed',
+    '[cloud-boot] overtaken import notice failed',
     '[cloud-boot] tag eviction failed',
     '[cloud-boot] reminder recompute failed',
     '[cloud-boot] push subscription check failed',
@@ -68,6 +69,7 @@ const ERROR_LINE_MESSAGES = new Set([
     '[cloud-boot] degraded banner failed',
     '[cloud shim] timezone resolve failed',
     '[cloud shim] measure refire cancel failed',
+    '[cloud shim] chain reconcile after a failed save',
     '[cloud shim] ledger cut write failed',
 ]);
 // "/api" and one ":id" per further segment: a segment can be anything the
@@ -81,7 +83,7 @@ const errorLinePath = (path) => path.split('/')
 const ERROR_LINE_MODULES = new Set(('account-delete aiclient apishim app claim cloud-boot connectors crypto devices '
     + 'egress-hosts elevenlabs-agent elevenlabs-signed-url ema exitbar feedback-config feedback-reader feedback-submit '
     + 'feedback-ui fooddb gamification-narrator handoff-landing health-import inbox-apply inbox invite-landing kit-state '
-    + 'local-boot localdb local-log local-lost local-policy local-state local-trial materialize-gate mcp-catalog.cloud-extra mcp-catalog.generated '
+    + 'local-boot localdb local-log local-lost local-policy local-rebuild local-state local-trial materialize-gate mcp-catalog.cloud-extra mcp-catalog.generated '
     + 'mcp-pairing mcp-remote mcp-responder notification-actions operator-name passkey-diag passkey-get platform print-doc privacy privacy-manifest push '
     + 'recover reminder-deeplink reminders rxnorm share-landing signup sync telegram tg-agent transfer unlock '
     + 'update-check voice-llm-responder').split(' ').map((n) => `/js/${n}.js`));
@@ -327,11 +329,11 @@ async function pickUpMovedVault(win) {
     // pickupLeaveStash justPicked): a stash still here is the one just
     // imported, its move.clear lost to the time box on a slow bridge. Taking it
     // again would ask Merge / Replace over its own records. Only a fresh
-    // stamp counts: beforeReload writes both keys after a successful import,
+    // stamp counts: beforeReload writes it after every finished import,
     // and a flag a reload never consumed (bounced to /unlock) must not drop a
     // later move's stash. No stamp or a stale one → take it, as before.
     const age = Date.now() - pickedAt;
-    if (moved !== null && age >= 0 && age < MOVE_JUST_PICKED_MS) {
+    if (age >= 0 && age < MOVE_JUST_PICKED_MS) {
         await withinMs(native.call('move.clear').catch(() => null), MOVE_PROBE_MS);
         return;
     }
@@ -362,9 +364,11 @@ async function pickUpMovedVault(win) {
     // true = imported and the page is reloading (the boot's W1 ask stands down).
     const result = await restore(vault, {
         source: 'move',
-        beforeReload: async () => {
+        beforeReload: async (upload) => {
+            // Overtaken (bd med-y5xo): the account loaded without these records,
+            // and the next page load says so. No "Sync is on · n records" then.
             try {
-                win.sessionStorage.setItem(MOVE_NOTICE_KEY, String(count ?? ''));
+                if (upload !== 'overtaken') win.sessionStorage.setItem(MOVE_NOTICE_KEY, String(count ?? ''));
                 win.sessionStorage.setItem(MOVE_PICKED_AT_KEY, String(Date.now()));
             } catch { /* storage blocked */ }
             await withinMs(native.call('move.clear'), MOVE_PROBE_MS);
@@ -483,6 +487,7 @@ window.MedTrackerCloudReady = (async function boot() {
     // apishim modules) so an apishim/sync load error can't masquerade as a
     // locked device.
     let ctx;
+    let drainInboxNow = () => {}; // set once the inbox block below has run
     try {
         const { warmUnlock } = await import('/js/unlock.js');
         ctx = await warmUnlock();
@@ -516,6 +521,16 @@ window.MedTrackerCloudReady = (async function boot() {
     // vault never carries — nk, voice provisioning) and forces one snapshot upload
     // so other devices re-bootstrap. Lazy dynamic imports keep this off the
     // boot critical path.
+    const stoppedBy = (st, { behindStrip = false } = {}) => {
+        if (!st.wedged || (!behindStrip && (st.authExpired || st.updateRequired))) return null;
+        return st.writeError?.status === 413 ? 'full' : 'refused';
+    };
+    // A restore the server refused whose records are still here (bd med-pzc6).
+    // paused: syncing has stopped because of it, both ways.
+    const restoreRefusedBy = (st, { behindStrip = false } = {}) => {
+        if ((!st.importRejected && !st.restoreBlocked) || (!behindStrip && (st.authExpired || st.updateRequired))) return null;
+        return { paused: !!st.restoreBlocked, full: st.snapshotError?.status === 413, merged: !!st.importMerged };
+    };
     window.CloudVault = {
         async exportAll({ includeSecrets = true } = {}) {
             const [{ readAllRawRecords }, { recordsToVault }] = await Promise.all([
@@ -551,26 +566,53 @@ window.MedTrackerCloudReady = (async function boot() {
         // setBodySettings may not write before the pickup settles (canFloor) and
         // the import ends in a reload. A merge writes nothing: the account keeps
         // its own choice, absent included. A file restore keeps what the file says.
-        async importAll(json, { mode, source } = {}) {
-            const [{ replaceAllRecords, forceSnapshot, markForceSnapshotPending, readAllLiveRecords, bootstrapIfNeeded, isBootstrapped, dropPendingForTypes, evictTags, allRecordTags }, { vaultToRecords, managedTypesForImport, mergeRecords }, { withMaterializationStopped }] = await Promise.all([
+        async importAll(json, { mode, source, begun } = {}) {
+            const [{ replaceAllRecords, forceSnapshot, readAllRawRecords, requestFreshDrain, isBootstrapped, evictTags, allRecordTags, getSyncStatus, healMarkedStore }, { vaultToRecords, managedTypesForImport, mergeRecords }, { withMaterializationStopped }] = await Promise.all([
                 import('/js/sync.js'),
                 import('/domain/vault.js'),
                 import('/js/apishim.js'),
             ]);
             const vault = typeof json === 'string' ? JSON.parse(json) : json;
             const guessed = new Set();
-            const records = vaultToRecords(vault, { now: Date.now(), guessed });
             const merge = mode === 'merge';
+            const startedAt = Date.now();
+            // The import's own stamp comes BEFORE the pull below, on the
+            // server's clock (bd med-y5xo): what another device saves from here
+            // on is newer and stands.
+            // `begun`: this import starting over (`again` below), with its first stamp.
+            const stamp = begun?.stamp ?? Date.now() - ((await getSyncStatus(ctx)).clockSkewMs || 0);
+            const records = vaultToRecords(vault, { now: stamp, guessed });
+            const stampedAhead = begun?.stampedAhead ?? new Set((await readAllRawRecords(ctx)).filter((r) => r.clientTs > stamp).map((r) => `${r.recordId} ${r.clientTs}`));
+            const pulled = await requestFreshDrain(ctx).catch(() => false);
             // Managed set is narrowed per-file: a secrets-free vault must not
             // wipe the destination's integrations keys / api tokens.
             const VAULT_MANAGED_TYPES = managedTypesForImport(vault);
+            // A store marked incomplete (sync.js bootstrap, bd med-w614) loads the
+            // account again first: what survives is read from it. Still unreadable: a
+            // merge would upload it as the whole account, so it is refused; a
+            // replace is the way out, without what sat only in that saved state.
+            // After the pull above: its first bootstrap can set the mark itself.
+            // `incompleteAt`, read first, is what this heal has tried for sure.
+            const { incompleteAt = null } = await getSyncStatus(ctx);
+            const healed = await healMarkedStore(ctx, { replace: !merge });
+            if (!healed && !merge) {
+                if ((await getSyncStatus(ctx)).storeFailed) throw new Error('Couldn\'t save changes from other devices · this device may be full');
+                throw Object.assign(
+                    new Error('Nothing was replaced. This device must first load all of your account\'s records, but it couldn\'t reach the server. Check your internet connection.'),
+                    { alertTitle: 'Backup not restored' }, // importexport.js: a dialog, not a toast
+                );
+            }
+            if (merge && (!healed || (await getSyncStatus(ctx)).integrityErrors > 0)) {
+                throw new Error('This device couldn\'t load all of your account\'s records yet, so nothing was merged. Your account is not changed.');
+            }
             // Replace: preserve records the vault never manages (nk push key,
             // voice provisioning, un-carried secrets) across the wholesale
-            // replace. Both paths bootstrap first, so isBootstrapped below
-            // reflects whether that bootstrap actually reached the server.
-            if (merge) await bootstrapIfNeeded(ctx);
-            const survive = merge ? null
-                : (await readAllLiveRecords(ctx)).filter((r) => !VAULT_MANAGED_TYPES.has(r.recordType));
+            // replace, and what another device saved since the stamp.
+            const survives = (r) => (VAULT_MANAGED_TYPES.has(r.recordType)
+                ? r.clientTs > stamp && !stampedAhead.has(`${r.recordId} ${r.clientTs}`)
+                : !r.deleted);
+            // The account's rows a store left alone lacks (healMarkedStore).
+            const missing = Array.isArray(healed) ? healed.filter((r) => !r.deleted && !VAULT_MANAGED_TYPES.has(r.recordType)) : [];
             // Refuse to wipe until the account cursor exists. Without it,
             // forceSnapshot can't propagate the import (null cursor → nothing to
             // snapshot at) and the next open re-bootstraps the stale server
@@ -580,16 +622,34 @@ window.MedTrackerCloudReady = (async function boot() {
             if (!(await isBootstrapped())) {
                 throw new Error('Sync not ready — connect to the internet and reopen the app before importing.');
             }
-            // Mark before the wipe: a crash between replaceAllRecords and the
-            // marker would let the next open re-bootstrap the stale server
-            // snapshot over the import (and the old data is already gone).
-            // The replace re-arms it (armImport): another tab's flight may
-            // clear it in between (bd med-yrq1).
-            await markForceSnapshotPending();
+            // A merge promises that the account's own rows stand, and reads them
+            // from this device: without a pull that reached the end, the file's
+            // rows (newly stamped) would beat what other devices saved since
+            // (bd med-y5xo). A replace takes the account's place, so it may run
+            // offline.
+            if (merge && !pulled) {
+                const s = await getSyncStatus(ctx);
+                const connection = s.offline ? ' Check your internet connection.' : '';
+                let why = `The latest records from your account couldn't be loaded.${connection}`;
+                if (s.storeFailed === 'QuotaExceededError' && !s.offline) {
+                    why = 'This device doesn\'t have enough free space for the latest records from your account.';
+                } else if (s.importPending || s.restoreBlocked) { // it keeps a pull from counting as one
+                    // "may": an upload can have arrived with the answer lost. A 413 from
+                    // before this merge says nothing about now.
+                    why = s.importRejected && s.snapshotError?.status === 413 && s.snapshotError.at >= startedAt && !s.offline
+                        ? 'An earlier restore may not be in your account yet because your account is full.'
+                        : `An earlier restore may not be in your account yet.${connection}`;
+                }
+                throw new Error(`Nothing was merged. ${why}`);
+            }
+            // The replace below is where the import starts, in one transaction
+            // (armImport). It replaces nothing and returns false when another
+            // tab moved this store on since the reads above: start over.
+            const again = () => window.CloudVault.importAll(json, { mode, source, begun: { stamp, stampedAhead } });
             // No due-dose sweep in flight or started from here on: one that read
             // the old medications would write their doses over the import
             // (bd med-o7zq.41). Writers resume, on the new store, once it ends.
-            await withMaterializationStopped(async () => { if (merge) {
+            const landed = await withMaterializationStopped(async () => { if (merge) {
                 // Merge: every row here stays, tombstones included. The rows
                 // are read inside replaceAllRecords' records lock, so a write
                 // (a background Health import, a flush) cannot land between
@@ -602,29 +662,33 @@ window.MedTrackerCloudReady = (async function boot() {
                 // its pending op goes (under the same lock); the snapshot
                 // carries the row.
                 // runs inside withRecordsLock (non-reentrant): no record reads/writes through the locked ports here.
-                await replaceAllRecords((here) => {
+                return replaceAllRecords((here) => {
                     const mine = new Set(here);
                     const merged = mergeRecords(here, records, {
-                        keepRegister: true, now: Date.now(), deviceTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC', guessed,
+                        keepRegister: true, now: stamp, deviceTimeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC', guessed,
                     });
                     const rewritten = new Set(here.map((r) => r.recordId));
                     for (const r of merged) if (mine.has(r)) rewritten.delete(r.recordId);
                     return { records: merged, dropPendingIds: rewritten };
-                }, { armImport: true });
+                }, { armImport: true, keepNotice: true });
             } else {
-                // Replace: discard any not-yet-flushed managed writes first, or
-                // replaceAllRecords' pending overlay resurrects them over the backup
-                // (and they later flush over it). Non-managed pending (nk, and
-                // the delivery pref when the file carries none) stays queued —
-                // those records are in `survive`.
-                await dropPendingForTypes(VAULT_MANAGED_TYPES);
                 if (source === 'move') {
                     // vaultToRecords always yields this row and drops an invalid register.
                     const general = records.find((r) => r.recordType === 'settings');
                     if (general.med_register === undefined) general.med_register = 'eu';
                 }
-                await replaceAllRecords([...records, ...survive], { armImport: true });
+                // Read under the replace's records lock; a surviving row comes
+                // after the file's row of the same id, so it stands. Managed
+                // writes not flushed yet leave the queue in the same transaction,
+                // or the pending overlay would lay them over the backup (and they
+                // would later flush over it). Non-managed ones (nk, and the
+                // delivery pref when the file carries none) stay queued.
+                return replaceAllRecords((here) => ({
+                    records: [...records, ...missing, ...here.filter(survives)],
+                    dropPendingIds: new Set(here.filter((r) => VAULT_MANAGED_TYPES.has(r.recordType)).map((r) => r.recordId)),
+                }), { armImport: true, incompleteAt });
             } });
+            if (landed === false) return again();
             // Every cached read predates the replace, and the caller reloads
             // next: evict them all before returning, or a row cached before the
             // import (Today's Sleep, say) outlives it (bd med-sjsa). Awaited, so
@@ -654,11 +718,14 @@ window.MedTrackerCloudReady = (async function boot() {
             // managed) stress rows. Converted here as ordinary ops on top of
             // the snapshot; a failure is left to the next boot's pass.
             // A merge reads this mirror too: only past a pull in this page load.
+            // Not while the upload waits (bd med-y5xo): these ops would reach
+            // the account even if the import never does.
             try {
                 const [{ recordsPort, pulledThisSession, ORIGIN_UI }, { createVitalsDomain }] = await Promise.all([
                     import('/js/sync.js'),
                     import('/domain/vitals.js'),
                 ]);
+                if (upload === 'retrying' || upload === 'auth') throw new Error('the import is not uploaded yet');
                 if (merge && !pulledThisSession()) throw new Error('mirror not pulled this session');
                 // ORIGIN_UI: its writes ask the tab for no refetch, which could
                 // re-cache after the eviction below (bd med-1qds).
@@ -671,33 +738,60 @@ window.MedTrackerCloudReady = (async function boot() {
             await evictTags(allRecordTags(), window);
             return { upload };
         },
-        async resetLocalSync() {
-            // Clear the server inbox backlog FIRST — while sync is still wedged.
-            // A permanently un-appliable sealed event is what wedged sync
-            // (med-eas.51), and un-wedging alone would just let the drain
-            // re-fetch and re-wedge. Order is load-bearing: while syncWedged is
-            // set the inbox poller's drain is PAUSED (drainInbox's wedge guard),
-            // so clearing the server backlog now — before resetLocalSync clears
-            // syncWedged below — closes the window where a live poll tick could
-            // otherwise re-fetch the poison event between un-wedge and clear and
-            // recreate doomed pending ops locally (re-wedging the account). Best-
-            // effort: a failed network clear must not block local recovery, so it
-            // proceeds to the reset regardless (same recovery the un-wedge gives).
-            try {
-                const { clearInbox } = await import('/js/inbox.js');
-                await clearInbox({});
-            } catch (err) {
-                console.warn('[cloud] server inbox backlog not cleared; proceeding with local reset', err);
+        // Why this device has stopped sending (bd med-ggsf), or null: 'full' =
+        // the account is full, 'refused' = the server refused the entries. Only
+        // the durable pause counts, not offline or one refusal; an expired
+        // sign-in and a needed update have their own strip. { behindStrip: true }
+        // tells of the stop then too: a reset deletes the entries all the same.
+        async syncStopped(opts) {
+            const { getSyncStatus } = await import('/js/sync.js');
+            return stoppedBy(await getSyncStatus(ctx), opts);
+        },
+        // The restored records that are only on this device because the server
+        // refused them (bd med-pzc6): { paused, full, merged }, or null. Same
+        // options as syncStopped, which also answers while paused.
+        async restoreRefused(opts) {
+            const { getSyncStatus } = await import('/js/sync.js');
+            return restoreRefusedBy(await getSyncStatus(ctx), opts);
+        },
+        // Try again: what stopped it this time ('offline', also on a server error, 'device-full', 'full' or
+        // 'refused', for the restore 'restore-full' or 'restore-refused'), else null;
+        // whether syncing works again is syncStopped(), restoreRefused().
+        async retrySync() {
+            const { retryStoppedSync, requestDrain } = await import('/js/sync.js');
+            const st = await retryStoppedSync(ctx);
+            const restore = restoreRefusedBy(st);
+            const cause = stoppedBy(st) || restore;
+            // The doses just sent: the reminders another device uploaded without them.
+            if (!st.wedged) {
+                import('/js/reminders.js').then((m) => m.scheduleReminderRecompute(ctx)).catch((e) => console.error('[cloud-boot] reminder recompute failed', e));
+                // Doses confirmed in Telegram meanwhile: the poll waits up to a minute after a stop.
+                requestDrain(ctx);
+                drainInboxNow();
             }
+            // Only on proof: the refusal can also be gone because an older tab loaded the account.
+            const done = !restore && st.importLanded ? 'restored' : null;
+            if (!cause) return done;
+            if (st.offline) return 'offline';
+            if (st.storeFailed) return 'device-full';
+            if (restore?.paused) return null; // its own words now, and no Try again
+            if (restore && st.importRefusedAgain) return restore.full ? 'restore-full' : 'restore-refused';
+            return st.refused ? stoppedBy(st) : done; // not refused: others kept writing in between, the rest still waits
+        },
+        async resetLocalSync() {
+            // Local only: the messages waiting on the server stay (bd med-rxhu).
             const { resetLocalSync } = await import('/js/sync.js');
             await resetLocalSync(ctx);
         },
-        async getInboxUnopenableCount() {
-            // med-0tp: Settings reads the last drain's un-openable seal count so
-            // a "Queued" command stuck on a superseded device key is visible, with
-            // the reset escape hatch right next to it. Lazy import like resetLocalSync.
-            const { getUnopenableCount } = await import('/js/inbox.js');
-            return getUnopenableCount();
+        // The waiting messages this device can't open (med-0tp), by id, and
+        // their deletion when the user asks for it (Settings, bd med-rxhu).
+        async getInboxUnopenableIds() {
+            const { getUnopenableIds } = await import('/js/inbox.js');
+            return getUnopenableIds();
+        },
+        async deleteInboxUnopenable(ids) {
+            const { deleteUnopenable } = await import('/js/inbox.js');
+            return deleteUnopenable(ctx, ids);
         },
         // Leaving the account on this device (here and invite.js Switch account,
         // bd med-erq1.3): the relay stops waking this phone for it. Best-effort,
@@ -756,7 +850,7 @@ window.MedTrackerCloudReady = (async function boot() {
             err.specifier = specifier;
             throw err;
         };
-        const [{ installApiShim }, { pullOnOpen, startReconnectAutoDrain, requestDrain, getSyncStatus, reauthenticate, hasCaughtUp, getRecordsChangeCount, requestFreshDrain, pulledThisSession, invalidateAndRefresh, allRecordTags }] = await Promise.all([
+        const [{ installApiShim }, { pullOnOpen, startReconnectAutoDrain, requestDrain, getSyncStatus, reauthenticate, hasCaughtUp, getRecordsChangeCount, requestFreshDrain, pulledThisSession, invalidateAndRefresh, allRecordTags, importWasOvertaken, clearImportOvertaken }] = await Promise.all([
             import('/js/apishim.js').catch(tagSpecifier('/js/apishim.js')),
             import('/js/sync.js').catch(tagSpecifier('/js/sync.js')),
         ]);
@@ -803,13 +897,18 @@ window.MedTrackerCloudReady = (async function boot() {
         // resolve now and sync catch up in the background. Failures here degrade
         // in place and are logged — they must NOT redirect to /unlock (the vault
         // is already unlocked). The IIFE closes just before the outer catch.
+        //
+        // A tapped dose reminder asks the account what the other devices logged
+        // before it offers Take (bd med-mjlb; app.js pullForReminder): true =
+        // the mirror is current. Set before the boot resolves, so before the tap
+        // is routed.
+        window.MedTrackerCloud.pullFresh = () => requestFreshDrain(ctx);
         void (async () => {
-        // A reminder deeplink that finds no dose at its slot re-reads once
-        // after this pull before it calls the reminder out of date (bd
-        // med-wi09.4): an edit synced from another device may not be local yet.
-        const pulled = Promise.resolve(pullOnOpen(ctx));
-        if (window.MedTrackerCloud) window.MedTrackerCloud.pulled = pulled.then(() => {}, () => {});
-        await pulled;
+        await pullOnOpen(ctx);
+        // The two passes below rewrite existing rows as ordinary ops. Not while
+        // an import waits here, in this tab or another (bd med-y5xo): the row
+        // would stay in the account after the import itself was dropped for it.
+        const mirrorIsAccount = async () => pulledThisSession() && !(await getSyncStatus(ctx)).importPending;
         // One sleep model, no stress (bd med-0xad.4): convert whatever legacy
         // rows the mirror has (none: no writes), but only once a pull in this
         // page load reached the tail; an offline boot retries after each
@@ -817,8 +916,8 @@ window.MedTrackerCloudReady = (async function boot() {
         let unified = false;
         const unifyLegacy = () => {
             if (unified) return;
-            Promise.resolve().then(() => {
-                if (unified || !pulledThisSession()) return null;
+            Promise.resolve().then(async () => {
+                if (unified || !(await mirrorIsAccount()) || unified) return null;
                 unified = true;
                 return shimCall.unifyLegacy();
             }).catch((e) => {
@@ -846,7 +945,7 @@ window.MedTrackerCloudReady = (async function boot() {
         const linkExerciseLibrary = () => {
             if (linked) return;
             Promise.resolve().then(async () => {
-                if (linked || !pulledThisSession()) return;
+                if (linked || !(await mirrorIsAccount()) || linked) return;
                 linked = true;
                 const n = await shimCall.domains.workout.linkExerciseLibrary();
                 if (n) console.info(`[cloud-boot] linked ${n} plan exercise(s) to the library`);
@@ -1021,6 +1120,26 @@ window.MedTrackerCloudReady = (async function boot() {
             const host = document.getElementById('app-banners');
             if (host) host.appendChild(banner); else document.body.prepend(banner);
         })().catch((e) => console.error('[cloud-boot] update-required surface failed', e));
+        // bd med-y5xo: a restore or a move that never reached the account,
+        // because the account changed first. The note is written together with
+        // the account's records, so it is only there once they have loaded. It
+        // goes when OK is tapped: a page closed before that shows it again.
+        let tellingOvertaken = false;
+        const tellOvertaken = () => (async () => {
+            if (tellingOvertaken || !(await importWasOvertaken())) return;
+            tellingOvertaken = true;
+            try {
+                if (document.readyState === 'loading') await new Promise((r) => document.addEventListener('DOMContentLoaded', r, { once: true }));
+                await window.safeAlert(
+                    'Your account was changed on another device. This device now shows it as it is there, and the records you restored or moved here may not be in it.\n\n'
+                    + 'Check your records first. If something is missing, the backup file or copy they came from was not changed.',
+                    { title: 'Records may be missing', tone: 'info' }
+                );
+                await clearImportOvertaken();
+            } finally {
+                tellingOvertaken = false;
+            }
+        })().catch((e) => console.error('[cloud-boot] overtaken import notice failed', e));
         // The resume pull's outcome for the app shells' diagnostic log (bd
         // med-vjxz.1): each drain sync.js ran for a return to the front reports
         // itself (onSettled's { resumed, arrived, failed }; a drain already in
@@ -1058,7 +1177,7 @@ window.MedTrackerCloudReady = (async function boot() {
         // The return-to-front recompute below starts with the resume pull and
         // usually builds from the mirror before that pull lands.
         const recomputeOnArrival = (info) => {
-            if (!info?.arrived) return;
+            if (!info?.arrived && !info?.tail) return; // tail: the widget list may wait for it (bd med-3p2h.1)
             import('/js/reminders.js')
                 .then((m) => m.recomputeOnArrival(ctx, info))
                 .catch((e) => console.error('[cloud-boot] reminder recompute failed', e));
@@ -1070,7 +1189,12 @@ window.MedTrackerCloudReady = (async function boot() {
                 .then((m) => m.scheduleReminderRecompute(ctx))
                 .catch((e) => console.error('[cloud-boot] reminder recompute failed', e));
         };
-        startReconnectAutoDrain(ctx, { onAuthExpired: surfaceAuthExpired, onUpdateRequired: surfaceUpdateRequired, onSkewChange, onSettled: (info) => { logResumePull(info); retryHeldPresses(info); recomputeOnArrival(info); unifyLegacy(); linkExerciseLibrary(); floorTimeZone(); evictShimTags().catch((e) => console.error('[cloud-boot] tag eviction failed', e)); return askFirstRun(); } });
+        // Today and Backup & import ask CloudVault.syncStopped again (bd med-ggsf).
+        const syncStatusMoved = () => globalThis.document?.dispatchEvent?.(new CustomEvent('sync:status'));
+        // Set once the mailbox below is up: a key that could not be published yet
+        // (bd med-rm4d) is tried again after every drain.
+        let publishMailboxKey = () => {};
+        startReconnectAutoDrain(ctx, { onAuthExpired: surfaceAuthExpired, onUpdateRequired: surfaceUpdateRequired, onSkewChange, onSyncStopped: syncStatusMoved, onSettled: (info) => { syncStatusMoved(); logResumePull(info); retryHeldPresses(info); recomputeOnArrival(info); unifyLegacy(); linkExerciseLibrary(); floorTimeZone(); tellOvertaken(); publishMailboxKey(); evictShimTags().catch((e) => console.error('[cloud-boot] tag eviction failed', e)); return askFirstRun(); } });
         // Pull to refresh (bd med-y7b4.6): one more drain through the same
         // single-slot guard. Registered after the boot pull so the two never
         // overlap. What lands repaints through notifyRecordsChanged.
@@ -1088,6 +1212,7 @@ window.MedTrackerCloudReady = (async function boot() {
                 if (st.authExpired) throw new Error('Session expired · tap Re-authenticate to sync');
                 if (st.updateRequired) throw new Error('Update required · reload to keep syncing');
                 if (st.offline) throw new Error('Offline · showing what\'s on this device');
+                if (st.storeFailed) throw new Error('Couldn\'t save changes from other devices · this device may be full');
                 return { arrived: getRecordsChangeCount() !== before };
             });
         };
@@ -1098,6 +1223,8 @@ window.MedTrackerCloudReady = (async function boot() {
         }
         surfaceAuthExpired();
         surfaceUpdateRequired();
+        syncStatusMoved();
+        tellOvertaken();
         // Runs in the background block (med-gvk.2): the UI already mounted from
         // local, so this simply repaints those tags once the pull lands.
         await evictShimTags();
@@ -1191,8 +1318,8 @@ window.MedTrackerCloudReady = (async function boot() {
             .catch((e) => console.error('[cloud-boot] mcp responder failed', e));
 
         // Publish this account's inbox public key so the relay can seal inbound
-        // Telegram events to it (bd med-76c.2). Generates the keypair on the
-        // first unlock that finds none. Best-effort: a failure here means
+        // Telegram events to it (bd med-76c.2). Generates the keypair once the
+        // whole account is here and holds none. Best-effort: a failure here means
         // inbound events are refused server-side, not that the app degrades.
         //
         // Then drain whatever the relay sealed while we were away: a Confirm
@@ -1248,6 +1375,7 @@ window.MedTrackerCloudReady = (async function boot() {
                 const wakeDrain = () => drainInbox(ctx, { apply })
                     .then((r) => (r.applied > 0 ? afterApply() : undefined))
                     .catch((e) => console.error('[cloud-boot] inbox wake drain failed', e));
+                drainInboxNow = wakeDrain;
                 if (typeof navigator !== 'undefined' && navigator.serviceWorker) {
                     navigator.serviceWorker.addEventListener('message', (event) => {
                         if (!event.data || event.data.type !== 'inbox-wake') return;
@@ -1285,8 +1413,9 @@ window.MedTrackerCloudReady = (async function boot() {
                 // above. A failed key publish means the relay refuses inbound
                 // events, not that the app degrades; a failed initial drain is
                 // just the next poll tick's work.
-                await ensureInboxKey(ctx)
+                publishMailboxKey = () => ensureInboxKey(ctx)
                     .catch((e) => console.error('[cloud-boot] inbox key publish failed', e));
+                await publishMailboxKey();
                 const result = await drainInbox(ctx, { apply })
                     .catch((e) => { console.error('[cloud-boot] initial inbox drain failed', e); return { applied: 0 }; });
                 if (result.applied > 0) await afterApply();

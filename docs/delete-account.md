@@ -17,7 +17,7 @@ You can do this in the app or in a browser. If the browser can't find your passk
 3. Tap **Delete account**, type DELETE and confirm.
 4. Confirm with your passkey.
 
-Can't sign in? Write to <{{CONTACT}}> and include your account's web address. We delete the account after {{DELETE_DAYS}} days. Signing in to the account with a passkey in that time cancels the request; opening the app where it is already signed in doesn't.
+Can't sign in? Write to <{{CONTACT}}> and include your account's web address. We delete the account after {{DELETE_DAYS}} days; after a technical fault it can take longer. Signing in to the account with a passkey in that time cancels the request; opening the app where it is already signed in doesn't.
 
 ### What is deleted
 
@@ -26,14 +26,23 @@ once, in one transaction, and wipes this device's copy.
 
 ### What can remain, and for how long
 
-- **Backups.** Encrypted backups, where they run, expire within 30 days; in the
+- **Backups.** Backups, where they run, expire within 30 days; in the
   rare case we restore an older backup, a deleted account could reappear until
-  we delete it again. The keys were only ever yours, so we cannot read what a
-  backup still holds.
-- **Database pages.** Freed database pages are reused, not scrubbed.
+  we delete it again. The keys were only ever yours, so we cannot read your
+  records in a backup. The few items we can read (section 2 of the privacy
+  policy) stay in it until it expires.
+- **Our live database.** Deleted data is normally overwritten in our live
+  database. For a while an earlier copy can remain in the database's own change
+  file. In rare cases, and for data deleted before January 2027, a copy can stay
+  in the database itself; we cannot say for how long.
 - **Logs.** The server keeps about 30 MB of recent log lines and drops older
   ones; a redeploy wipes them. They hold account address, timestamps, request
-  outcomes, fingerprints.
+  outcomes, fingerprints. For voice calls, our server log also keeps the size
+  and duration of each turn. If you use the app without an account, it also
+  keeps how long the call was, its conversation id at ElevenLabs, and whether a
+  photo came with it. It never keeps what was said or shown. If you use
+  Telegram, it also keeps your Telegram user id, the chat's id, your bot's name
+  and id, and the size of messages you send the bot. It never keeps their text.
 - **An invite request** (the email address and note you sent us, or your
   Telegram name and id, and our decision). Deleted within an hour after 90 days;
   the copy shown to the developer in their Telegram chat stays there.
@@ -41,6 +50,9 @@ once, in one transaction, and wipes this device's copy.
   Telegram, and that copy stays there too.
 - **Your other devices.** Another device you still have unlocked keeps its own
   copy until you erase it there.
+- **Damaged files on Android.** If you used the app on this phone without an
+  account before, damaged files from that time can still be there. How to
+  delete them is below, under "Without an account".
 - **Other companies.** Data already sent to a third party through a feature you
   used stays under that party's policy.
 - **Android installation id.** Google keeps the Android installation id until you
@@ -49,7 +61,7 @@ once, in one transaction, and wipes this device's copy.
 
 ## Without an account
 
-Your records are stored in the app's storage on the phone. We never receive them.
+Your records are stored in the app's storage on the phone. We don't receive them, except what you send with the free trial or feedback.
 
 1. Go to **Settings → Sync & backup**.
 2. Tap **Erase data on this iPhone** (on Android: **Erase data on this phone**).
@@ -68,6 +80,11 @@ install record on the operator's server, it first asks the server to delete that
 record and its trial budget. If the server can't be reached (you're offline, or
 the app needs an update), you are told and can cancel. If you erase anyway, the
 install record stays on the server.
+
+On Android, damaged files with your records can stay on the phone after "Start
+new" or after you join an account without erasing. Erase in Settings deletes
+them, and so does uninstalling the app. If you've joined an account, leave it
+on this phone first; then Settings shows Erase again.
 
 ### What can remain, and for how long
 

@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.IntentSender
+import android.content.SharedPreferences
 import android.content.pm.ShortcutInfo
 import android.content.pm.ShortcutManager
 import android.graphics.Color
@@ -20,6 +21,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.CancellationSignal
 import android.os.PowerManager
+import android.os.SystemClock
 import android.provider.Settings
 import android.view.Gravity
 import android.view.View
@@ -58,6 +60,7 @@ import java.io.IOException
 import java.time.Instant
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
+import java.util.concurrent.Executor
 
 /**
  * The shell (bd med-nt9p.5), twin of ios/App/Shell.swift: one Android System
@@ -137,7 +140,7 @@ class MainActivity : Activity() {
     private lateinit var unlockButton: Button
 
     private val files by lazy { Files(this) { if (concealed) null else vaultHost } }
-    private val notifications by lazy { Notifications(this, ::diag) { vaultHost } }
+    private val notifications by lazy { Notifications(this, ::diag, { resumed }) { vaultHost } }
 
     /** Local mode's asset origin (bd med-nt9p.32.2). */
     private val localApp by lazy { LocalApp(this) }
@@ -157,8 +160,6 @@ class MainActivity : Activity() {
     private var deferredPath: String? = null
     /** This app's own screen is up (a picker, print, Settings): its onStop is not a background. */
     private var outbound = false
-    /** The phone's check is up; its screen-lock screen stops this activity too. */
-    private var prompting = false
     /**
      * The screen went off: locks even while one of this app's own screens is up, when this
      * activity is already stopped and gets no second onStop. Registered only while the lock is on.
@@ -243,6 +244,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        AppRestart.atCreate(this, intent, savedInstanceState != null)
         requestWindowFeature(Window.FEATURE_NO_TITLE)
         // Edge to edge on Android 14 too (targetSdk 35+ only enforces it from 15):
         // layoutBars owns the bar and keyboard insets on every version.
@@ -253,12 +255,15 @@ class MainActivity : Activity() {
         @Suppress("DEPRECATION")
         window.navigationBarColor = Color.TRANSPARENT
         window.isNavigationBarContrastEnforced = false // the band shows the page colour, not a scrim
+        LogCut.beforeWebView(this) // this next call already starts the engine
         WebView.setWebContentsDebuggingEnabled(BuildConfig.DEBUG)
         setContentView(buildUi())
         Push.live = java.lang.ref.WeakReference(this)
         pushAllowed = Push.allowed(this)
         holdSplash()
         publishShortcut()
+        TodayWidget.refresh(this) // a missed removal broadcast: no widget, no list on the phone
+        if (savedInstanceState == null) Notifications.tapped(this, intent)
 
         if (savedInstanceState == null) qaFailLoads = DebugHooks.qaFailLoads(this)
         if (intent?.action == ACTION_DIAG && savedInstanceState == null) copyDiagnostics()
@@ -312,6 +317,7 @@ class MainActivity : Activity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        Notifications.tapped(this, intent)
         if (intent.action == ACTION_SWITCH) forget()
         if (intent.action == ACTION_DIAG) copyDiagnostics()
         tappedPath(intent)?.let { openPath(it) }
@@ -330,11 +336,17 @@ class MainActivity : Activity() {
         return JSONObject().put("url", url).put("receivedAt", prefs.getLong(Invite.AT_KEY, 0))
     }
 
-    /** The slot, written with commit() (A6: a cold start can die right after). null clears it. */
+    /**
+     * The last write of an account or mode change (bd med-ehnp): it takes the ones still in apply() along, also to a
+     * full phone's disk. Else the next start opens the vault that was left, and its page sends its reminders again.
+     */
+    private fun save(e: SharedPreferences.Editor) = FullDisk.save(this, prefs, e)
+
+    /** The slot, written at once (A6: a cold start can die right after). null clears it. */
     private fun setInvite(url: String?, at: Long = System.currentTimeMillis()) {
-        prefs.edit().apply {
+        save(prefs.edit().apply {
             if (url == null) remove(Invite.URL_KEY).remove(Invite.AT_KEY) else putString(Invite.URL_KEY, url).putLong(Invite.AT_KEY, at)
-        }.commit()
+        })
         slotWrites++
     }
 
@@ -445,7 +457,7 @@ class MainActivity : Activity() {
     /**
      * The lock closes on every stop (bd med-nt9p.32.9) — Home, Recents, a call, another app, the
      * screen going off — except for this app's own file picker, share, print and Settings screens
-     * and the phone's screen-lock check, while the screen is on.
+     * while the screen is on. With one of the lock's own prompts open: LocalLock.stopped.
      * The screen going off on one of them locks through [screenOff].
      * ponytail: leaving the app from one of those screens locks only at the next stop; telling
      * that apart needs tracking other apps' activities. Permission screens (requestPermissions is
@@ -453,10 +465,16 @@ class MainActivity : Activity() {
      */
     override fun onStop() {
         super.onStop()
-        if (!getSystemService(PowerManager::class.java).isInteractive || !(outbound || prompting)) {
-            lock.background()
-            applyLock()
-        }
+        AppRestart.keepNote(this)
+        if (!getSystemService(PowerManager::class.java).isInteractive) lock.background()
+        if (!outbound) lock.stopped()
+        applyLock()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        lock.started(SystemClock.elapsedRealtime(), prefs.getBoolean(LocalLock.KEY, false))
+        applyLock()
     }
 
     /**
@@ -525,14 +543,19 @@ class MainActivity : Activity() {
     /**
      * Opens a validated account URL from any mode (A1): local.leave / account.leave {url}. It
      * leaves local mode with setLocal(false), which keeps the move stash (forget()/setLocal(true)
-     * would drop it): dropping it is account.leave's call.
+     * would drop it): dropping it is account.leave's call. [erase]: "Join and erase", remembered for [h].
      */
-    private fun enterAccount(url: String, h: String) {
+    private fun enterAccount(url: String, h: String, erase: Boolean) {
         if (h != host) Notifications.clear(this)
         setLocal(false) // leaving local mode keeps the move stash for the new account
         leave.clear() // opening an account abandons a pending leave stash; the next leave stashes afresh
-        prefs.edit().putString(HOST_KEY, h).remove(LEAVE_HOST_KEY).apply()
-        clearErase() // opening an account drops a pending join erase; local.leave {erase} re-arms it after
+        leaveStashed = false
+        clearErase() // opening an account drops a pending join erase
+        // Host and join erase in one write (bd med-4kmt.25): a full phone keeps both or neither. The account alone
+        // on the disk would answer local.erase "nothing was asked for", as done.
+        prefs.edit().putString(HOST_KEY, h).remove(LEAVE_HOST_KEY).apply {
+            if (erase) putString(Invite.ERASE_HOST_KEY, h).putLong(Invite.ERASE_AT_KEY, System.currentTimeMillis())
+        }.apply()
         setInvite(null) // whatever invite was waiting, this open consumed or superseded it
         host = h
         reopen(url) // the claim link keeps its #fragment for the page; only the host is stored
@@ -557,7 +580,7 @@ class MainActivity : Activity() {
         Notifications.clear(this)
         // The known-account flag (bd med-wcpg) goes only with the account itself (drop); a plain switch
         // keeps it, as WebView keeps the origin's data.
-        prefs.edit().remove(HOST_KEY).apply { if (drop && left != null) remove(shownKey(left)) }.apply()
+        save(prefs.edit().remove(HOST_KEY).apply { if (drop && left != null) remove(shownKey(left)) })
         host = null
         reopen(if (thenLocal) home else Invite.withInvite(home))
     }
@@ -596,7 +619,7 @@ class MainActivity : Activity() {
             deferredUrl = url // loaded after the unlock
             return
         }
-        // bd med-r1j2.12: the local origin waits for an in-flight local.erase wipe (max 10 s), so a
+        // bd med-r1j2.12: the local origin waits for an in-flight local.erase wipe (the page's part max 10 s), so a
         // switch to local mode, or its import/restore, can't write data the wipe then deletes.
         if (LocalWipe.gate.busy && Uri.parse(url).host == LocalOrigin.HOST) {
             LocalWipe.gate.after { if (!isDestroyed && lastUrl == url) load(url) }
@@ -749,6 +772,7 @@ class MainActivity : Activity() {
     // MARK: web view
 
     private fun makeWebView(): WebView {
+        LogCut.beforeWebView(this)
         val w = WebView(this)
         w.settings.javaScriptEnabled = true
         w.settings.domStorageEnabled = true
@@ -955,11 +979,15 @@ class MainActivity : Activity() {
     }
 
     private fun onBridge(data: String?, origin: Uri, isMainFrame: Boolean, reply: (String) -> Unit) {
-        val msg = runCatching { JSONObject(data ?: "") }.getOrNull() ?: return
-        val id = msg.opt("id")
+        // log.append can carry megabytes: only its id is read here, the rest is parsed on LocalLog's worker.
+        val appendId = LocalLog.appendId(data)
+        val msg = if (appendId != null) JSONObject().put("op", LocalLog.APPEND) else runCatching { JSONObject(data ?: "") }.getOrNull() ?: return
+        val id = appendId ?: msg.opt("id")
+        fun text(result: Any?, error: String?) =
+            JSONObject().put("id", id).apply { if (error != null) put("error", error) else put("result", result) }.toString()
         fun answer(result: Any?, error: String? = null) {
             if (id == null) return
-            reply(JSONObject().put("id", id).apply { if (error != null) put("error", error) else put("result", result) }.toString())
+            reply(text(result, error))
         }
         if (!LocalOrigin.bridgeCaller(isMainFrame, origin.scheme, origin.host, vaultHost)) {
             answer(null, "forbidden")
@@ -973,9 +1001,23 @@ class MainActivity : Activity() {
             updateBack()
             return answer(true)
         }
-        // A page still running behind the lock gets no native capability.
-        if (concealed) return answer(null, "locked")
+        // Behind the lock too: it gives nothing out, and the app starts locked again. Refused here or never
+        // answered: without an answer the page opens nothing (bd med-4kmt.19).
+        if (msg.optString("op") == "app.restart") {
+            if (!LocalOrigin.opAllowed("app.restart", local)) return answer(null, "unsupported: app.restart")
+            val args = msg.optJSONObject("args")
+            val on = { key: String -> args?.opt(key) == true }
+            // outbound: a picker or print screen is on its way up, before onPause.
+            return AppRestart.run(this, on("fresh"), on("quiet"), on("full"), resumed && !outbound, prefs, diagPrefs, ::diag) {
+                // destroy() only posts the work to this thread, which ends first; terminate() ends the page's process.
+                web.webViewRenderProcess?.terminate()
+                web.destroy()
+            }
+        }
         val op = msg.optString("op")
+        // A page still running behind the lock gets no native capability. One exception (bd med-4kmt.14.1):
+        // what it saves there must reach the log too; that answer is {done} or an error, nothing stored.
+        if (concealed && !(op == LocalLog.APPEND && LocalOrigin.opAllowed(op, local))) return answer(null, "locked")
         if (!LocalOrigin.opAllowed(op, local)) return answer(null, "unsupported: $op")
         // {url} (bd med-ta2n.12.1, contract med-ta2n.7 §7): open that account's claim link from either
         // mode — validated by today's parse (fragment verbatim, &kit=1 kept), else "invalid url" and
@@ -986,15 +1028,12 @@ class MainActivity : Activity() {
             val url = (leaveArgs.opt("url") as? String)?.let { AccountUrl.parse(it, base) } ?: return answer(null, "invalid url")
             val h = Uri.parse(url).host ?: return answer(null, "invalid url")
             answer(true)
-            if (op == "account.leave") move.clear()
-            enterAccount(url, h)
             // "Join and erase" (bd med-r1j2.8): nothing is erased now — only remembered for this host
             // until its unlocked boot calls local.erase. No merge either: drop any move stash.
             // Only for an add-device claim link (/claim#…); erase on an invite is a plain leave (bd med-r1j2.14).
-            if (op == "local.leave" && leaveArgs.optBoolean("erase") && Invite.armsErase(url)) {
-                move.clear()
-                prefs.edit().putString(Invite.ERASE_HOST_KEY, h).putLong(Invite.ERASE_AT_KEY, System.currentTimeMillis()).apply()
-            }
+            val erase = op == "local.leave" && leaveArgs.optBoolean("erase") && Invite.armsErase(url)
+            if (op == "account.leave" || erase) move.clear()
+            enterAccount(url, h, erase)
             return
         }
         when (op) {
@@ -1034,16 +1073,38 @@ class MainActivity : Activity() {
             }
             // The page erased its own storage (local-policy.js); the shell's share is the host mirror and reminders.
             "local.reset" -> {
-                // First (bd med-4kmt.5). A failed write still clears the rest, but never answers success.
-                val reset = LocalState.set(this, LocalState.NONE)
-                prefs.edit().remove(LocalOrigin.HOSTS_KEY).remove(LEAVE_HOST_KEY).apply()
-                move.clear()
-                leave.clear()
-                setInvite(null) // A4: no claim token left behind after Erase
-                Notifications.clear(this)
-                // Only after our server deleted the install record (bd med-egb3): key material goes (pass stays) before the answer.
-                if (LocalOrigin.dropsAttest(msg.optJSONObject("args")?.opt("dropAttest"))) attest.drop()
-                if (reset) answer(true) else answer(null, "write failed")
+                // Start new on the loss screen keeps the log (bd med-4kmt.14.2). Never a page that wrongly believes so.
+                val keep = LocalLog.keepLog(msg.optJSONObject("args")) ?: return answer(null, "unsupported: keepLog")
+                // There "none" goes first: when it can't be stored nothing has changed, and a stop before the log is set
+                // aside leaves an active log over a store without one, which the page finds and reports as a loss again.
+                val was = LocalState.get(this)
+                if (keep && !LocalState.set(this, LocalState.NONE)) return answer(null, "write failed")
+                // An erase: the log before anything else (bd med-4kmt.14.1, S9): left over an emptied store it would
+                // count as a loss and bring the erased records back. Not deleted: nothing is reset.
+                LocalLog.erase(this, LocalOrigin.HOST, keep) { gone ->
+                    if (!gone) {
+                        diag("shell local reset log erase failed")
+                        if (keep) LocalState.set(this, was) // when that fails "none" stays, as after the stop above
+                        runCatching { answer(null, "erase failed") }
+                        return@erase
+                    }
+                    // Before the rest (bd med-4kmt.5). A failed write still clears it, but never answers success.
+                    val reset = LocalState.set(this, LocalState.NONE)
+                    if (!LocalState.shown(this)) diag("shell restart message not cleared")
+                    // Damaged databases set aside (bd med-4kmt.22) and a restored one this WebView can't open (bd med-78aw): deleted, unless Start new after a loss says to keep them.
+                    val aside = msg.optJSONObject("args")?.opt("keep") == true || LogCut.eraseAside(this)
+                    if (!aside) diag("shell set aside not deleted")
+                    // An account opened meanwhile (enterAccount) has cleared its share; what is there now is the account's.
+                    if (!local) return@erase
+                    prefs.edit().remove(LocalOrigin.HOSTS_KEY).remove(LEAVE_HOST_KEY).apply()
+                    move.clear()
+                    leave.clear()
+                    setInvite(null) // A4: no claim token left behind after Erase
+                    Notifications.clear(this)
+                    // Only after our server deleted the install record (bd med-egb3): key material goes (pass stays) before the answer.
+                    if (LocalOrigin.dropsAttest(msg.optJSONObject("args")?.opt("dropAttest"))) attest.drop()
+                    runCatching { if (reset && aside) answer(true) else answer(null, "write failed") }
+                }
             }
             // none | has-data | lost for the local origin (bd med-4kmt.5): the page decides, the shell stores.
             "local.state" -> LocalState.handle(this, msg.optJSONObject("args"), ::diag) { r, e -> answer(r, e) }
@@ -1051,33 +1112,44 @@ class MainActivity : Activity() {
             // account booted unlocked. Only for the host local.leave {erase} remembered, within the code's
             // 10 minutes: wipe the local origin's website data plus local.reset's native share. Reminders
             // and the slot were already cleared by enterAccount; clearing them here would hit this
-            // account's own. Not due: a no-op that spends the flag. A failed wipe answers "erase failed"
-            // and keeps the flag for the next boot.
+            // account's own. A failed wipe answers "erase failed" and keeps the flag for Try again. Asked for here
+            // but out of time (or the clock set back before it): nothing is wiped, the flag stays, "erase expired",
+            // never done (bd med-4kmt.25; iPhone's twin: JoinErase.settle, med-4kmt.26).
             // Listed in both modes (the local page's Join-and-erase probe); in local mode a no-op.
             // Only {enrolled: true} wipes (bd med-r1j2.12, iOS #1347's contract): an old cached cloud-boot.js
             // sends a bare {} on every unlocked boot, failed joins included — a no-op that keeps the flag.
             "local.erase" -> {
                 if (local) return answer(true) // the flag cannot exist here (setLocal(true) clears it)
                 if (msg.optJSONObject("args")?.optBoolean("enrolled") != true) return answer(true)
-                val due = Invite.eraseDue(prefs.getString(Invite.ERASE_HOST_KEY, null), prefs.getLong(Invite.ERASE_AT_KEY, 0), host, System.currentTimeMillis())
-                if (!due) {
+                val from = host
+                val at = prefs.getLong(Invite.ERASE_AT_KEY, 0)
+                if (from == null || prefs.getString(Invite.ERASE_HOST_KEY, null) != from) { // nothing was asked for here
                     clearErase()
                     return answer(true)
                 }
-                // The reply waits for the wipe; the page's caller times out on its own. A failed wipe
-                // keeps the (host- and TTL-bound) flag, so the next unlocked boot retries.
-                val from = host
-                val at = prefs.getLong(Invite.ERASE_AT_KEY, 0)
-                LocalWipe.run(this) { ok ->
+                // A wipe still running decides alone: a refused second one is no failed try, and a new time would
+                // make the running one's end look like another intent's.
+                if (LocalWipe.gate.busy) return answer(null, "erase failed")
+                fun due() = Invite.eraseDue(from, at, from, System.currentTimeMillis())
+                if (!due()) {
+                    diag("shell local erase expired")
+                    return answer(null, "erase expired")
+                }
+                // The reply waits for the wipe; the page's caller times out on its own.
+                LocalWipe.run(this, ::diag) { ok ->
                     diag("shell local erase ${if (ok) "done" else "failed"}")
                     // Native state only if nothing changed during the wipe (mode, account, erase intent).
                     val same = !local && host == from && prefs.getString(Invite.ERASE_HOST_KEY, null) == from &&
                         prefs.getLong(Invite.ERASE_AT_KEY, 0) == at
-                    if (ok && same) {
+                    if (ok && same) { // also when the time ran out meanwhile: nothing later would finish this
                         clearErase()
-                        prefs.edit().remove(LocalOrigin.HOSTS_KEY).remove(LEAVE_HOST_KEY).apply()
+                        save(prefs.edit().remove(LocalOrigin.HOSTS_KEY).remove(LEAVE_HOST_KEY))
                         move.clear()
-                        leave.clear()
+                        if (!leaveStashed) leave.clear() // one enterAccount could not delete
+                    } else if (!ok && same && due()) {
+                        // The 10 minutes count from this failure. Not once they ran out: a phone that slept through
+                        // the wipe revives no old intent. A refused write leaves the older time: less, never more.
+                        if (!save(prefs.edit().putLong(Invite.ERASE_AT_KEY, System.currentTimeMillis()))) diag("shell local erase time not stored")
                     }
                     if (!isDestroyed) runCatching { if (ok) answer(true) else answer(null, "erase failed") }
                 }
@@ -1116,7 +1188,10 @@ class MainActivity : Activity() {
             }
             // Account → local leave (bd med-o7zq.36.3): the mirror image, same contract, the "leave" dir.
             // Entering local mode (setLocal/forget) deliberately keeps it; enterAccount (leave {url}) and local.reset delete it.
-            "leave.stash" -> stash(leave, msg) { r, e -> answer(r, e) }
+            "leave.stash" -> stash(leave, msg) { r, e ->
+                if (e == null) leaveStashed = true
+                answer(r, e)
+            }
             "leave.take" -> take(leave) { r, e -> answer(r, e) }
             // {back: true}: the user cancelled the pickup (bd med-o7zq.42), so nothing happened:
             // reopen the account the leave came from (never changed; its origin's data is kept).
@@ -1127,7 +1202,7 @@ class MainActivity : Activity() {
                 if (back != null && msg.optJSONObject("args")?.optBoolean("back") == true) {
                     answer(JSONObject().put("back", true))
                     setLocal(false)
-                    prefs.edit().putString(HOST_KEY, back).apply()
+                    save(prefs.edit().putString(HOST_KEY, back))
                     host = back
                     reopen()
                 } else answer(true)
@@ -1147,7 +1222,9 @@ class MainActivity : Activity() {
             }.fold({ answer(true) }, { answer(null, "no settings screen") })
             // Settings → App lock (local-policy.js mountLocalLockRow); available: the phone has a screen lock.
             "lock.status" -> answer(JSONObject().put("on", lock.on).put("available", deviceSecure()))
-            "lock.set" -> setLock(msg.optJSONObject("args")?.optBoolean("on") == true) { answer(it == null) }
+            "lock.set" -> setLock(msg.optJSONObject("args")?.optBoolean("on") == true) {
+                if (it == LocalLock.NOT_STORED) answer(null, it) else answer(it == null)
+            }
             "diag.append" -> diag("page " + (msg.optJSONObject("args")?.optString("entry") ?: ""))
             // The same text Copy diagnostics puts on the clipboard (redacted header + log): the Send feedback attachment.
             "diag.read" -> answer(diagnosticsText())
@@ -1155,6 +1232,25 @@ class MainActivity : Activity() {
                 health.handle(op, msg.optJSONObject("args")) { r, e -> answer(r, e) }
             "attest.status", "attest.enroll", "attest.setPass", "attest.assert" ->
                 attest.handle(op, msg.optJSONObject("args")) { r, e -> answer(r, e) }
+            // The app's own log of the records (bd med-4kmt.14.1): the address is the calling page's host.
+            "log.info", "log.begin", LocalLog.APPEND, "log.complete", "log.read", "log.erase" ->
+                LocalLog.handle(
+                    this, origin.host!!.lowercase(), op,
+                    { (if (appendId != null) JSONObject(data!!) else msg).optJSONObject("args") },
+                    { runOnUiThread { diag(it) } },
+                ) { r, e ->
+                    // Here, not on the main thread: a whole log is megabytes, and may not fit the heap.
+                    val out = runCatching { text(r, e) }.getOrElse { text(null, "read failed") }
+                    runOnUiThread {
+                        if (id == null || !LocalOrigin.opAllowed(op, local)) return@runOnUiThread
+                        runCatching { if (concealed && op in LocalLog.SHOWS) answer(null, "locked") else reply(out) }
+                    }
+                }
+            // The Today widget's list (bd med-3p2h.2, TodayWidget.kt). A refusal carries nothing of the list.
+            "widget.set" -> when (val stored = vaultHost?.let { TodayWidget.set(this, it, msg.optJSONObject("args")) }) {
+                null -> answer(null, "refused")
+                else -> answer(JSONObject().put("stored", stored))
+            }
             // Local mode's invite request + feedback POST (BasePost.kt): off the main thread, answered on it.
             "base.post" -> {
                 val args = msg.optJSONObject("args") ?: JSONObject()
@@ -1415,31 +1511,40 @@ class MainActivity : Activity() {
 
     private fun authenticate(attempt: Int) {
         applyLock() // the Unlock button waits for this prompt
-        deviceCheck("Unlock Med Tracker") { ok, cancelled ->
-            lock.finish(attempt, ok, cancelled)
+        deviceCheck("Unlock Med Tracker") { ok, cancelled, at ->
+            lock.finish(attempt, ok, cancelled, at)
             applyLock()
+            promptIfDue() // an answer too old to count, handled after the return
         }
     }
 
     /**
      * Settings → App lock (lock.set): turning the lock on, or off while it
-     * is on, applies only after the phone confirmed its owner. null, or why not.
+     * is on, applies only after the phone confirmed its owner and it is stored. null, or why not.
      */
     private fun setLock(on: Boolean, done: (String?) -> Unit) {
         if (!on && !lock.on) return done(null)
         if (on && !deviceSecure()) return done("Set a screen lock in Android Settings first, or switch the lock off.")
-        deviceCheck(if (on) "Turn on the lock for Med Tracker" else "Turn off the lock for Med Tracker") { ok, _ ->
-            if (!ok) {
+        val asked = lock.attempt
+        deviceCheck(if (on) "Turn on the lock for Med Tracker" else "Turn off the lock for Med Tracker") { ok, _, at ->
+            if (!ok || asked != lock.attempt) {
                 done(
                     if (lock.on) "The lock is on from before, and changing it or opening Med Tracker needs your fingerprint, face or screen lock. Try again."
                     else "The lock was not turned on. Try again, or switch it off to continue without it."
                 )
                 return@deviceCheck
             }
-            prefs.edit().putBoolean(LocalLock.KEY, on).apply()
-            lock.confirmed(on)
+            // Stored first (bd med-frxn): a lock that shows on must be on after the next start. A failed
+            // commit has changed the value in memory already, and a later write would store it: put it back.
+            if (!prefs.edit().putBoolean(LocalLock.KEY, on).commit()) {
+                prefs.edit().putBoolean(LocalLock.KEY, lock.on).apply()
+                diag("shell lock not stored")
+                return@deviceCheck done(LocalLock.NOT_STORED)
+            }
+            lock.confirmed(on, asked, at)
             applyLock()
             done(null)
+            promptIfDue() // a yes from before the return, handled after it
         }
     }
 
@@ -1449,31 +1554,39 @@ class MainActivity : Activity() {
     /**
      * BiometricPrompt with the screen lock as fallback. No screen lock (removed after the lock went
      * on) passes: the lock must never strand the only copy of the records.
-     * done(ok, cancelled): a cancel (the user, or the app leaving the screen) is not a failure (N3).
+     * done(ok, cancelled, at): a cancel (the user, or the app leaving the screen) is not a failure (N3);
+     * at: when the answer arrived (elapsedRealtime), not when a busy main thread got to it (bd med-ntfw).
+     * The answer to a destroyed activity counts for nothing: the one that replaced it has its own lock.
      */
-    private fun deviceCheck(title: String, done: (Boolean, Boolean) -> Unit) {
-        if (!deviceSecure()) return done(true, false)
-        val callback = object : BiometricPrompt.AuthenticationCallback() {
-            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-                prompting = false
-                done(true, false)
-            }
-            override fun onAuthenticationError(code: Int, message: CharSequence) {
-                prompting = false
-                done(code == BiometricPrompt.BIOMETRIC_ERROR_NO_DEVICE_CREDENTIAL, code in CANCELS)
+    private fun deviceCheck(title: String, done: (Boolean, Boolean, Long) -> Unit) {
+        if (!deviceSecure()) return done(true, false, SystemClock.elapsedRealtime())
+        var at = 0L
+        val answer = { ok: Boolean, cancelled: Boolean -> if (!isDestroyed) done(ok, cancelled, at) }
+        val arrived = Executor { handle ->
+            DebugHooks.qaLateAnswer(this, false) {
+                val now = SystemClock.elapsedRealtime()
+                mainExecutor.execute { DebugHooks.qaLateAnswer(this, true) { at = now; handle.run() } }
             }
         }
-        prompting = true
+        if (DebugHooks.qaPinScreen(this) { ok, cancelled -> at = SystemClock.elapsedRealtime(); answer(ok, cancelled) }) return
+        val callback = object : BiometricPrompt.AuthenticationCallback() {
+            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                answer(true, false)
+            }
+            override fun onAuthenticationError(code: Int, message: CharSequence) {
+                answer(code == BiometricPrompt.BIOMETRIC_ERROR_NO_DEVICE_CREDENTIAL, code in CANCELS)
+            }
+        }
         runCatching {
             BiometricPrompt.Builder(this)
                 .setTitle(title)
                 .setAllowedAuthenticators(Authenticators.BIOMETRIC_WEAK or Authenticators.DEVICE_CREDENTIAL)
                 .build()
-                .authenticate(CancellationSignal(), mainExecutor, callback)
+                .authenticate(CancellationSignal(), arrived, callback)
         }.onFailure {
             diag("shell lock prompt failed ${it.javaClass.simpleName}")
-            prompting = false
-            done(false, false)
+            at = SystemClock.elapsedRealtime()
+            answer(false, false)
         }
     }
 
@@ -1553,6 +1666,11 @@ class MainActivity : Activity() {
          */
         fun shownKey(host: String) = "accountShown:$host"
         const val LEAVE_HOST_KEY = "leaveHost"
+        /**
+         * The open account's page wrote the leave stash (replacing any older one): it belongs to the next local
+         * records, so local.erase keeps it. Process-wide, as the wipe is: it can end in an activity already replaced.
+         */
+        private var leaveStashed = false
         const val ACTION_SWITCH = "com.example.medtracker.SWITCH_ACCOUNT"
         const val ACTION_DIAG = "com.example.medtracker.COPY_DIAGNOSTICS"
         const val DIAG_KEY = "log"

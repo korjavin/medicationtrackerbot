@@ -12,11 +12,11 @@
 // Record type: medreminderpref — a singleton {enabled} toggle (default true,
 // matching the server always reminding while the medication feature is on)
 // gating whether the med portion of the horizon is computed at all.
-import { projectOccurrences } from './medintake.js';
+import { DUE_SLOT_WINDOW_MS, projectOccurrences } from './medintake.js';
 import { lineageTable, regenerateWindow, regenerationStartMs } from './lineage.js';
 import {
   localWallToUtcMs, localDateParts,
-  listLowOnStock, getDaysOfStockRemaining,
+  listLowOnStock, getDaysOfStockRemaining, scheduleYieldsDoses,
 } from './medschedule.js';
 import { trackerDayTotals } from './trackers.js';
 
@@ -430,8 +430,10 @@ export function workoutScheduleOccurrences({
   }
 
   const rotationByGroup = new Map();
+  const movedPlan = new Set(); // sessions whose skip or completion moved their plan
   for (const r of workoutRotations.filter((r) => !r.deleted)) {
     rotationByGroup.set(r.group_id, r.current_variant_id);
+    for (const id of r.moved_by_session_ids || []) movedPlan.add(id);
   }
 
   // resolveVariantId ports next.go's resolveVariantID: rotation cursor for a
@@ -447,9 +449,14 @@ export function workoutScheduleOccurrences({
   // session (workout.go step 9), and getNext skips completed/skipped ones. Key
   // by `group_id|YYYY-MM-DD` — the scheduled_date prefix IS the local day.
   const sessionStatusByKey = new Map();
+  // Its skip was cut short after the plan moved: the slot is open and keeps its
+  // own day, as on the card (workout.js slotVariantId, bd med-ulqa).
+  const ownDayByKey = new Map();
   for (const s of workoutSessions.filter((x) => !x.deleted && x.group_id !== WORKOUT_ADHOC_GROUP_ID)) {
     const p = /^(\d{4}-\d{2}-\d{2})/.exec(String(s.scheduled_date));
-    if (p) sessionStatusByKey.set(`${s.group_id}|${p[1]}`, s.status);
+    if (!p) continue;
+    sessionStatusByKey.set(`${s.group_id}|${p[1]}`, s.status);
+    if (movedPlan.has(s.id)) ownDayByKey.set(`${s.group_id}|${p[1]}`, variantById.get(s.variant_id));
   }
   // A day deleted via deleteSession leaves a TOMBSTONE at the deterministic
   // slot, and getNext treats that as occupied — the card skips the day. This
@@ -492,8 +499,9 @@ export function workoutScheduleOccurrences({
       if (!daysOfWeek.includes(occ.getUTCDay())) continue;
       const dateStr = `${occ.getUTCFullYear()}-${String(occ.getUTCMonth() + 1).padStart(2, '0')}-${String(occ.getUTCDate()).padStart(2, '0')}`;
       const scheduledMs = localWallToUtcMs(Date.UTC(year, month - 1, day + d, hhmm.hour, hhmm.minute), timeZone);
+      const planDay = (group.is_rotating && ownDayByKey.get(`${group.id}|${dateStr}`)) || variant;
       groupOccurrences.push({
-        group, variant, variantId, dateStr, scheduledMs, hhmm,
+        group, variant: planDay, variantId: planDay.id, dateStr, scheduledMs, hhmm,
         status: sessionStatusByKey.get(`${group.id}|${dateStr}`),
       });
     }
@@ -536,9 +544,9 @@ function medsById(meds) {
 // [fromMs, toMs] (bd med-wi09.1) — the same rows Home's next-intake, the
 // Schedule tab and GET /api/doses read, so a reminder can never name a dose the
 // app does not show. The projection already hides a tombstoned slot (a dose
-// deleted on purpose: deleteFutureIntakes, or medications.js's
-// cancelPendingIntakesForMedication on archive — bd med-x7x2), which is why
-// `intakes` must arrive RAW. History (`scheds` / `transitions`, bd
+// deleted on purpose before bd med-kjl9 — bd med-x7x2), which is why
+// `intakes` must arrive RAW, and a stored open row an archive cancelled (bd
+// med-2ss1). History (`scheds` / `transitions`, bd
 // med-wi09.12) adds the old-generation doses a boundary kept past a switch —
 // no stored row carries them any more — and hides the slots it cancelled.
 // medById holds live, unarchived meds only: a stored future row of a deleted
@@ -546,7 +554,12 @@ function medsById(meds) {
 // skipped) has its evidence at its own id, so the projection lists it as
 // taken/skipped, not open: the projection is the only rule here — no ±band
 // (bd med-wi09.12).
-function openDoseRows({ meds, medById, intakes, scheds, transitions, tzPlan, timeZone, cutMs, now, fromMs, toMs }) {
+function openDoseRows(args) {
+  return doseRows(args).filter((r) => ['upcoming', 'snoozed', 'due'].includes(r.state));
+}
+
+// The projection's rows of [fromMs, toMs] for the meds of medById, any state.
+function doseRows({ meds, medById, intakes, scheds, transitions, tzPlan, timeZone, cutMs, now, fromMs, toMs }) {
   const { occurrences: regenerated } = regenerateWindow({
     medications: meds, scheds, transitions, intakes, tzPlan, timeZone, cutMs, fromMs, toMs, nowMs: now,
   });
@@ -555,13 +568,10 @@ function openDoseRows({ meds, medById, intakes, scheds, transitions, tzPlan, tim
     lineage: lineageTable([...transitions, ...scheds]),
     regenerated,
     cutMs,
+    scheds,
     regenFromMs: regenerationStartMs({ transitions, intakes, timeZone, cutMs, nowMs: now }),
-  }).filter((r) => ['upcoming', 'snoozed', 'due'].includes(r.state) && medById.has(String(r.medId)));
+  }).filter((r) => medById.has(String(r.medId)));
 }
-
-// How far back a due slot is listed for the relay's chains (med-acmu): its
-// re-fire window (internal/cloudserver/push.go maxMedRefireWindow).
-export const DUE_SLOT_WINDOW_MS = 6 * 60 * 60 * 1000;
 
 // computeMedSlots: the open doses (openDoseRows, the horizon's own reading of
 // "which doses still want a reminder") of [fromMs, toMs] whose state is in
@@ -1030,6 +1040,100 @@ function findSingleton(all, recordId) {
   return all.find((r) => r.recordId === recordId && !r.deleted);
 }
 
+// The home-screen widget's list (epic med-3p2h; bridge op widget.set, contract
+// v1 in docs/cloud-mode.md). The shell draws the widget from it with the app
+// closed, by these limits (seconds from an item's time).
+export const WIDGET_DAYS = 7;
+export const WIDGET_RULES = {
+  showBeforeSec: 2 * 3600, // an item appears this long before its time
+  missedAfterSec: 5 * 60, // "Missed": Today's limit (features/today.js OVERDUE_GRACE_MS, pinned by a test)
+  logAfterSec: REPEAT_SCHEDULE.medWindow * 60, // from here Log instead of Take
+  keepAfterSec: 2 * 3600, // a workout or measurement leaves this long after its time
+};
+// What the shell takes (WidgetList.kt parse); one breach refuses the whole list.
+const WIDGET_NAME_MAX = 120; // UTF-16 units
+const WIDGET_MAX_DOSES = 20; // per item
+const WIDGET_MAX_ITEMS = 64; // per day
+
+// The first `max` of a list in its own order, settled ones left out first: with
+// a dose still open the widget never says "All done", and a dose left out here
+// comes back in the next list once others are logged.
+function capOpenFirst(list, max, isOpen) {
+  if (list.length <= max) return list;
+  const kept = new Set([...list.filter(isOpen), ...list.filter((x) => !isOpen(x))].slice(0, max));
+  return list.filter((x) => kept.has(x));
+}
+
+const isOpenDose = (d) => d.state === 'open';
+
+function widgetName(med) {
+  const name = medDisplayName(med);
+  if (name.length <= WIDGET_NAME_MAX) return name.trim() ? name : 'Medication';
+  // Never half a surrogate pair at the cut.
+  return `${name.slice(0, WIDGET_NAME_MAX - 1).replace(/[\uD800-\uDBFF]$/, '')}…`;
+}
+
+// computeWidgetDays: the planned doses of today and the next 6 local days as
+// [{ date, items: [{ kind: 'dose', slotUnix, url, doses: [{ medId, name, state }] }] }],
+// one item per planned instant. Every day is listed, an empty one too: a day
+// that is missing reads "open the app" on the widget, an empty one "nothing
+// planned". A dose is open (snoozed and due too), taken or skipped, also one
+// logged ahead of its day. Yesterday is there only for its open doses planned in
+// the last logAfterSec (WD16: a 23:30 dose is still to take at 00:30). Extra
+// doses, as-needed, archived and deleted meds are never listed.
+// `medications` and `intakes` are the raw records whatever the reminder
+// switches say; doseUrl({ slotUnix, medicationIds }) is the caller's take-sheet
+// link. Pure.
+// ponytail: over 20 doses at one time or 64 times a day the rest is DROPPED
+// (capOpenFirst), silently on the widget; the app shows them all. A "+N more"
+// needs a field in the contract.
+export function computeWidgetDays({
+  medications = [], intakes = [], scheds = [], transitions = [], tzPlan, timeZone, cutMs = null, now, doseUrl,
+} = {}) {
+  const meds = liveMeds(medications);
+  const medById = medsById(meds.filter((m) => scheduleYieldsDoses(m.schedule)));
+  const { year, month, day } = localDateParts(now, timeZone);
+  const midnight = (i) => localWallToUtcMs(Date.UTC(year, month - 1, day + i), timeZone);
+  const dateKey = (i) => new Date(Date.UTC(year, month - 1, day + i)).toISOString().slice(0, 10);
+  const tailFrom = now - WIDGET_RULES.logAfterSec * 1000;
+  const today = dateKey(0);
+  const days = new Map();
+  for (let i = -1; i < WIDGET_DAYS; i += 1) days.set(dateKey(i), new Map());
+
+  for (const r of doseRows({
+    meds, medById, intakes, scheds, transitions, tzPlan, timeZone, cutMs, now,
+    fromMs: Math.min(midnight(0), tailFrom), toMs: midnight(WIDGET_DAYS) - 1,
+  })) {
+    const slots = days.get(r.localDate);
+    if (!slots || r.source === 'manual') continue;
+    const state = ['taken', 'skipped'].includes(r.state) ? r.state : 'open';
+    const ms = Date.parse(r.plannedAt);
+    if (r.localDate < today && (state !== 'open' || ms < tailFrom)) continue;
+    const slotUnix = Math.floor(ms / 1000);
+    if (!slots.has(slotUnix)) slots.set(slotUnix, new Map());
+    const doses = slots.get(slotUnix);
+    const twin = doses.get(String(r.medId));
+    // Two rows of one med at one time: open wins, as in the reminders.
+    if (twin && (twin.state === 'open' || state !== 'open')) continue;
+    doses.set(String(r.medId), { id: r.medId, name: widgetName(medById.get(String(r.medId))), state });
+  }
+
+  return [...days].filter(([date, slots]) => date >= today || slots.size).map(([date, slots]) => ({
+    date,
+    items: capOpenFirst(
+      [...slots].sort((a, b) => a[0] - b[0])
+        .map(([slotUnix, byMed]) => ({ slotUnix, doses: capOpenFirst([...byMed.values()], WIDGET_MAX_DOSES, isOpenDose) })),
+      WIDGET_MAX_ITEMS,
+      (i) => i.doses.some(isOpenDose),
+    ).map(({ slotUnix, doses }) => ({
+      kind: 'dose',
+      slotUnix,
+      url: doseUrl({ slotUnix, medicationIds: doses.filter(isOpenDose).map((d) => d.id) }),
+      doses: doses.map(({ id, name, state }) => ({ medId: String(id), name, state })),
+    })),
+  }));
+}
+
 // createRemindersDomain builds the enable/disable preference + horizon-build
 // API over the injected ports:
 //   records — { list(type), put(type, record), putIfAbsent(type, record), del(type, id) }
@@ -1314,14 +1418,38 @@ export function createRemindersDomain({ records, now }) {
     };
   }
 
+  // One read of the inputs for all three: horizon(), repeats(repeatPref) and
+  // widget() read nothing. The first two compute for the moment they are
+  // called. The widget list is of the moment `readAt` its records were read
+  // (the shell refuses a list older than its own by it), and of the input's own
+  // medications and intakes: horizonInputs empties them when med reminders are off.
+  async function prepareReminders(input) {
+    const inputs = await horizonInputs(input);
+    return {
+      horizon: () => computeReminderHorizon({ ...inputs, now: now() }),
+      repeats: (repeatPref = {}) => computeReminderRepeats({ ...inputs, now: now(), repeatPref }),
+      widget: ({ readAt, fixedZone, doseUrl }) => ({
+        v: 1,
+        generatedAtUnix: Math.floor(readAt / 1000),
+        timeZone: inputs.timeZone,
+        // The vault's own zone: the widget goes by it even where the phone's differs.
+        ...(fixedZone ? { fixedZone: true } : {}),
+        rules: { ...WIDGET_RULES },
+        days: computeWidgetDays({
+          ...inputs, medications: input.medications, intakes: input.intakes, now: readAt, doseUrl,
+        }),
+      }),
+    };
+  }
+
   async function buildHorizon(input) {
-    return computeReminderHorizon({ ...(await horizonInputs(input)), now: now() });
+    return (await prepareReminders(input)).horizon();
   }
 
   // The device-only repeat rows + openTags (computeReminderRepeats) for the
   // same input; repeatPref { med, workout, bp, weight }, absent = 'default'.
   async function buildRepeats(input, repeatPref = {}) {
-    return computeReminderRepeats({ ...(await horizonInputs(input)), now: now(), repeatPref });
+    return (await prepareReminders(input)).repeats(repeatPref);
   }
 
   // The med slots still due, [now - DUE_SLOT_WINDOW_MS, now], newest first:
@@ -1347,7 +1475,7 @@ export function createRemindersDomain({ records, now }) {
   return {
     getStatus, setEnabled, getBPStatus, setBPEnabled, getWeightStatus, setWeightEnabled, setWeightCadence,
     snoozeBPReminder, dontBugBPReminder, snoozeWeightReminder, dontBugWeightReminder, declineMeasureReminder, skipMeasureSlot,
-    getDeliveryPref, setDeliveryPref, floorDeliveryPref, getRepeatPref, setRepeatPref, buildHorizon, buildRepeats,
+    getDeliveryPref, setDeliveryPref, floorDeliveryPref, getRepeatPref, setRepeatPref, buildHorizon, buildRepeats, prepareReminders,
     buildDueSlots, buildOpenSlots,
   };
 }

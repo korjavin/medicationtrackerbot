@@ -875,7 +875,8 @@ const DELETE_LOSS_MSG = {
 // 'unsynced' — writes or an import still waiting to upload. A drain that
 // throws, hangs (offline) or a status that can't be read counts too: the
 // delete flow must never guess that the server has it all.
-// 'local-only' — only an import the server refused for good (it never syncs).
+// 'local-only' — an import the server refused for good (it never syncs), alone or
+// with syncing paused because of it.
 // null — nothing to lose. Either loss is a warning, never a refusal: a stuck
 // state must not trap the user in the account (Miles, Zulip 22767).
 async function unsyncedEntries() {
@@ -886,6 +887,7 @@ async function unsyncedEntries() {
         const ctx = cloudCtx();
         await sync.requestDrain(ctx);
         const st = await sync.getSyncStatus(ctx);
+        if (st.restoreBlocked) return 'local-only'; // nothing goes up, connected or not (bd med-pzc6)
         // Waiting before rejected: an older tab never clears importRejected,
         // so a stale flag must not relabel an import that is still uploading.
         if (st.pendingCount !== 0 || st.importPending !== false) return 'unsynced';
@@ -1321,7 +1323,7 @@ function bindLocalErase() {
             const res = await window.CloudVault.eraseDevice();
             if (res && res.erased === false) btn.disabled = false;
         } catch (e) {
-            errorEl.textContent = `The erase did not finish: ${e.message || 'the data could not be deleted.'} Try again.`;
+            errorEl.textContent = e.whole ? e.message : `The erase did not finish: ${e.message || 'the data could not be deleted.'} Try again.`;
             errorEl.hidden = false;
             btn.disabled = false;
         }

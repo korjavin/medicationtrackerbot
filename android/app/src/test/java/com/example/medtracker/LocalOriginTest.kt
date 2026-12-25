@@ -87,7 +87,7 @@ class LocalOriginTest {
         assertFalse(LocalOrigin.bridgeCaller(true, "http", acct, acct))
         assertFalse(LocalOrigin.bridgeCaller(true, "https", null, null))
         assertFalse(LocalOrigin.bridgeCaller(true, "https", "other.example.org", acct))
-        for (op in listOf("setEgressHosts", "local.reset", "local.leave", "local.state", "attest.status", "attest.enroll", "attest.setPass", "attest.assert", "lock.status", "lock.set", "move.stash", "leave.take", "leave.clear", "base.post")) {
+        for (op in listOf("setEgressHosts", "local.reset", "local.leave", "local.state", "app.restart", "attest.status", "attest.enroll", "attest.setPass", "attest.assert", "lock.status", "lock.set", "move.stash", "leave.take", "leave.clear", "base.post")) {
             assertFalse(op, LocalOrigin.opAllowed(op, local = false))
             assertTrue(op, LocalOrigin.opAllowed(op, local = true))
         }
@@ -114,6 +114,8 @@ class LocalOriginTest {
         assertTrue(account.containsAll(restriction) && local.containsAll(restriction))
         assertTrue(account.contains("app.openSettings") && local.contains("app.openSettings"))
         assertTrue(account.contains("back.state") && local.contains("back.state"))
+        // The page's gate for the Today widget's list (bd med-3p2h.2): both modes.
+        assertTrue(account.contains("widget.set") && local.contains("widget.set"))
         // The page's gate for reminder repeats (bd med-inf4.4): both modes.
         val queue = listOf("notifications.actions", "notifications.ackActions")
         assertTrue(account.containsAll(queue) && local.containsAll(queue))
@@ -127,6 +129,7 @@ class LocalOriginTest {
         assertFalse(account.contains("move.stash"))
         // bd med-4kmt.5: the page's probe finds it in local mode; an account page neither sees nor reaches it.
         assertTrue(local.contains("local.state") && !account.contains("local.state"))
+        assertTrue(local.contains("app.restart") && !account.contains("app.restart")) // bd med-4kmt.19
         assertTrue(account.contains("leave.stash"))
         assertFalse(account.contains("leave.take") || account.contains("leave.clear"))
         assertTrue(local.containsAll(listOf("ping", "shell.ops", "local.leave", "lock.set", "attest.assert", "move.stash")))

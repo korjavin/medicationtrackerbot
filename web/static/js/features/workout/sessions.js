@@ -88,11 +88,20 @@ function runAutosave() {
     return runSerializedSave({ fromAutosave: true });
 }
 
+// The Notes field reports a change only once it is left; Back, the lock button
+// and a redraw don't wait for that (med-3i4z). Takes over what is typed so far;
+// the field keeps the focus. Weight and reps count only once Set is tapped.
+function _takeTypedNote() {
+    const el = document.activeElement;
+    if (el && el._takeNote) el._takeNote();
+}
+
 // Returns true when it's safe to dismiss the modal (nothing pending, or the
 // pending/in-flight save succeeded) and false when a pending save FAILED — the
 // close path uses this so an offline/5xx flush keeps the modal open with the
 // inline error instead of tearing it down and dropping the unsaved edit.
 async function flushPendingAutosave() {
+    _takeTypedNote();
     // A log still dirty (or a status not stored) with no timer is an edit whose save
     // failed: try it again. Not while a save is in flight: that one covers it, or fails and says so.
     const st = window.WorkoutSessionsState;
@@ -396,7 +405,7 @@ function renderWorkoutSessionLogs(logsContainer) {
 // empty and inert. A drag fills the boxes it can bring into view (still inert),
 // and once the strip stands on a box the settle goes there like Prev / Next.
 // The gesture itself is the engine's: nothing here detects a swipe.
-const SESSION_STRIP_QUIET_MS = 100; // no scroll event for this long = at rest (WebView 113 has no scrollend)
+const SESSION_STRIP_QUIET_MS = 100; // a tap this soon after a movement was meant for the moving page
 // Spare room below a card, added by _rerenderAfterTick. It belongs to that card:
 // gone when the box is left, gets another exercise or is opened again.
 const SESSION_ROOM_CLASS = 'wg-session-strip__box--room';
@@ -434,6 +443,7 @@ function _emptyOtherSessionBoxes(strip, keep) {
 function _placeSessionStrip(strip) {
     const at = _sessionBox();
     _emptyOtherSessionBoxes(strip, at);
+    strip._snap.keep(null);
     if (!_stripStandsOn(strip, at)) strip.scrollLeft = strip.children[at].offsetLeft;
 }
 
@@ -473,43 +483,12 @@ function _renderSessionStrip(container) {
 }
 
 function _bindSessionStrip(strip) {
-    let quiet = null;
-    let nudges = 0; // corrections left since the last finger lifted; 0 while one is down
-    // Chromium 113 drops its snap animation when a vertical scroll starts during
-    // it and leaves the strip between two boxes: go to the nearest. Only once two
-    // fresh frames show it standing: on a busy page the quiet timer can fire
-    // before the engine's own movement is known here, and both would add up.
-    const nudge = (at) => {
-        if (!nudges) return;
-        if (strip.scrollLeft !== at) { wait(); return; }
-        if (_settleSessionStrip(strip)) { nudges = 0; return; }
-        nudges -= 1;
-        strip.scrollLeft = strip.children[Math.round(at / strip.clientWidth)].offsetLeft;
-        wait();
-    };
-    const settle = () => {
-        clearTimeout(quiet);
-        if (_settleSessionStrip(strip)) nudges = 0;
-        else if (nudges) {
-            const at = strip.scrollLeft;
-            requestAnimationFrame(() => requestAnimationFrame(() => nudge(at)));
-        }
-    };
-    const wait = () => { clearTimeout(quiet); quiet = setTimeout(settle, SESSION_STRIP_QUIET_MS); };
-    strip.addEventListener('scroll', () => { _fillSessionBoxesInReach(strip); wait(); }, { passive: true });
-    strip.addEventListener('scrollend', settle);
-    // Pointer events end when the browser takes the scroll; touchend is the finger's own.
-    // touchcancel: the system took the touch, e.g. for a scroll begun during the slide.
-    const lifted = (e) => {
-        if (e.touches.length || 'onscrollend' in window) return; // later engines finish their own snap
-        nudges = 3;
-        wait();
-    };
-    strip.addEventListener('touchstart', (e) => {
-        nudges = 0;
-        // On the touched element itself: a card rebuilt under the finger no longer bubbles to here.
-        ['touchend', 'touchcancel'].forEach((t) => e.target.addEventListener(t, lifted, { passive: true }));
-    }, { passive: true });
+    strip.addEventListener('scroll', () => { _fillSessionBoxesInReach(strip); _enableSessionSteps(_sessionBoxInView()); }, { passive: true });
+    strip._snap = window.WGSnapStrip.bind(strip, {
+        now: () => _settleSessionStrip(strip),
+        paused: () => !window.WorkoutSessionsState.data || !!window.WorkoutSessionsState.closing,
+        rest: (near) => (_settleSessionStrip(strip) ? null : near),
+    });
     _bindSessionTaps(strip);
 }
 
@@ -588,6 +567,37 @@ function _canGoToSessionBox(k) {
     return !_sessionUi().overview && k >= 0 && k <= window.WorkoutSessionsState.logs.length;
 }
 
+// Before the strip leaves the screen (med-5ot3): the end of a slide, see WGSnapStrip's
+// ended(). Nothing to wait for (null) when it stands on the current exercise.
+function _sessionSlideEnded() {
+    const strip = _sessionStrip();
+    return strip && strip.clientWidth && !_stripStandsOn(strip, _sessionBox()) ? strip._snap.ended() : null;
+}
+
+// Prev / Next count from the exercise in view: while the page still moves, or
+// stands between two, that isn't always the current one.
+function _sessionBoxInView() {
+    const strip = _sessionStrip();
+    return strip && strip.clientWidth
+        ? Array.from(strip.children).indexOf(window.WGSnapStrip.nearest(strip)) : _sessionBox();
+}
+
+function _enableSessionSteps(at) {
+    [['prev', at - 1], ['next', at + 1]].forEach(([dir, k]) => {
+        const btn = document.querySelector(`.wg-workouts-session-actions__${dir}`);
+        if (btn) btn.disabled = !_canGoToSessionBox(k);
+    });
+}
+
+function _stepSessionBox(by) {
+    const at = _sessionBoxInView();
+    if (!_canGoToSessionBox(at + by)) return;
+    _goToSessionBox(at + by);
+    const now = _sessionStrip();
+    _placeSessionStrip(now); // it may be the current one: then nothing was drawn anew
+    now._snap.keep(now.children[_sessionBox()]);
+}
+
 function _goToSessionBox(k) {
     if (!_canGoToSessionBox(k)) return;
     // Notes save on change: leave the field while its card is still there.
@@ -630,9 +640,15 @@ function _renderSessionProgress() {
 
 function toggleWorkoutSessionOverview(open) {
     const ui = _sessionUi();
-    ui.overview = typeof open === 'boolean' ? open : !ui.overview;
-    ui.addStep = false;
-    _rerenderSessionLogs();
+    const overview = typeof open === 'boolean' ? open : !ui.overview;
+    const show = () => {
+        ui.overview = overview;
+        ui.addStep = false;
+        _rerenderSessionLogs();
+    };
+    const ended = _sessionSlideEnded();
+    if (ended) ended.then(show);
+    else show();
 }
 
 function _showSessionExercise(index) {
@@ -1369,9 +1385,19 @@ function _buildSessionExerciseCard(log, index) {
     notesInput.value = log.notes || '';
     notesInput.placeholder = 'Add notes...';
     notesInput.maxLength = 200;
-    notesInput.addEventListener('change', () => {
-        updateLocalLog(index, 'notes', notesInput.value);
-    });
+    const drawn = notesInput.value;
+    let typed = false;
+    notesInput._takeNote = () => {
+        if (log._addFailed) return; // its key may find the same exercise, added before
+        // Not by index: an exercise deleted above moves it. A re-read of the session
+        // (exercise added) brings new log objects while this field is still up.
+        const logs = window.WorkoutSessionsState.logs;
+        const at = logs.includes(log) ? logs.indexOf(log)
+            : logs.findIndex((l) => _suggestKey(l) === _suggestKey(log));
+        typed = typed || notesInput.value !== drawn;
+        if (typed && at >= 0 && notesInput.value !== (logs[at].notes || '')) updateLocalLog(at, 'notes', notesInput.value);
+    };
+    notesInput.addEventListener('change', notesInput._takeNote);
 
     notesGroup.appendChild(notesLabel);
     notesGroup.appendChild(notesInput);
@@ -2055,7 +2081,19 @@ async function _refreshSessionEquipSheets() {
 // current choice is pressed and one tap picks + closes. `refreshOnly`: a
 // repaint of the open sheet, never a (re)open.
 async function _openSessionEquipPicker(log, refreshOnly) {
-    const gear = _sessionPlateGearSync();
+    const st = window.WorkoutSessionsState;
+    const sessionId = st.data ? st.data.id : null;
+    // Only the last tap counts, and closing the session takes it back.
+    const tap = refreshOnly ? st.equipPickerTap : (st.equipPickerTap = {});
+    const wanted = () => !!st.data && st.data.id === sessionId && st.equipPickerTap === tap;
+    // The cards, with this button, stay on screen while the session is read
+    // again (an exercise was added), and the gear is dropped meanwhile: the tap
+    // waits for it (bd med-xvi3).
+    let gear = _sessionPlateGearSync();
+    while (!gear && wanted()) {
+        await _sessionPlateGear();
+        gear = _sessionPlateGearSync();
+    }
     const target = _sessionEquipTarget(log, gear);
     if (!target) return;
     const loc = gear.location || null;
@@ -2082,7 +2120,7 @@ async function _openSessionEquipPicker(log, refreshOnly) {
     const el = _sessionEl;
     // Re-checked after the gym read: the session (or the sheet, for a
     // refresh) may have closed meanwhile.
-    if (!window.WorkoutSessionsState.data) return;
+    if (!wanted()) return;
     let sheet = doc.getElementById(SESSION_EQUIP_PICKER_ID);
     // Already open: a gear refresh repaints it in place (med-i7kw), never
     // re-stacking it above the Manage sheet or the editor.
@@ -2273,6 +2311,7 @@ async function _setSessionExerciseEquipment(kind, rowId, equipmentId, label, fal
         safeToast(`Equipment: ${label}`, 'success', {
             detail: isPlan ? `Saved to ${_sessionEquipPlanLabel()}` : 'Saved to library',
             action: { label: 'Undo', onClick: () => { _setSessionExerciseEquipment(kind, rowId, prevId, null, patched); } },
+            tapPause: true,
         });
     }
     return true;
@@ -2351,6 +2390,7 @@ function _formatLogMono(log) {
 }
 
 function _rerenderSessionLogs() {
+    _takeTypedNote();
     const c = document.getElementById('workout-session-logs');
     if (c) renderWorkoutSessionLogs(c);
 }
@@ -2741,12 +2781,16 @@ async function showWorkoutSessionModal(sessionId) {
     window.WorkoutSessionsState.plateGearPromise = null;
     const logsContainer = document.getElementById('workout-session-logs');
     const overlay = document.getElementById('modal-overlay');
+    // Only the last open draws, and closing the session takes it back: a read
+    // that answers later must not open it again (bd med-clw6).
+    const st = window.WorkoutSessionsState;
+    const opening = st.opening = { sessionId };
+    const dropped = () => st.opening !== opening;
 
     try {
         const data = await apiCall(`/api/workout/sessions/details?id=${sessionId}`);
-        if (!data) return;
+        if (!data || dropped()) return;
 
-        const st = window.WorkoutSessionsState;
         // A re-open of the same session (add exercise, minimise → reopen) keeps
         // the view (current exercise, row counts); another session starts fresh.
         const sameSession = !!(st.ui && st.ui.sessionId === data.session.id);
@@ -2764,6 +2808,7 @@ async function showWorkoutSessionModal(sessionId) {
         }
 
         const oldLogs = sameSession ? st.logs : [];
+        const onScreen = sameSession && !!st.data; // closing sets data to null
         window.WorkoutSessionsState.logs = data.logs || [];
         window.WorkoutSessionsState.data = data.session;
         // The plan names ride on the details envelope, not the session row:
@@ -2822,6 +2867,7 @@ async function showWorkoutSessionModal(sessionId) {
                         .map(ex => plannedRow(ex.exercise_id, ex));
                 } else {
                     const plannedExercises = await apiCall(`/api/workout/exercises?variant_id=${sessionData.variant_id}`);
+                    if (dropped()) return;
                     if (Array.isArray(plannedExercises)) {
                         plannedRows = plannedExercises.map((ex) => ({ ...ex, _eid: ex.id }));
                     }
@@ -2872,6 +2918,7 @@ async function showWorkoutSessionModal(sessionId) {
                     window.WorkoutSessionsState.logs = merged;
                 }
             } catch (prefillError) {
+                if (dropped()) return;
                 console.error('Error pre-filling planned exercises:', prefillError);
             }
         }
@@ -2894,6 +2941,7 @@ async function showWorkoutSessionModal(sessionId) {
         }
 
         renderWorkoutSessionHeader({ ...data.session, group_name: data.group_name });
+        if (onScreen) _takeTypedNote(); // typed while the session was read again
         renderWorkoutSessionLogs(logsContainer);
         _renderRest();
 
@@ -2916,6 +2964,7 @@ async function showWorkoutSessionModal(sessionId) {
             }
         };
     } catch (error) {
+        if (dropped()) return;
         console.error('Error loading session details:', error);
         safeToast('Error loading session details', 'error');
     }
@@ -2992,7 +3041,7 @@ async function deleteExerciseLog(index) {
 
         const restore = async () => {
             logs.splice(index, 0, removed);
-            if (logsContainer) renderWorkoutSessionLogs(logsContainer);
+            _rerenderSessionLogs();
             if (historyHandle) await historyHandle.rollback();
         };
 
@@ -3008,12 +3057,12 @@ async function deleteExerciseLog(index) {
                     session_id: sessionData.id,
                     exercise_id: log.exercise_id || 0,
                     exercise_name: log.exercise_name,
-                });
+                }, { deleting: true });
                 // Network/5xx: restore the local row + cached count.
                 if (result === null) return await restore();
             }
             if (hadLog) {
-                const result = await apiCall(`/api/workout/sessions/logs/delete?id=${log.id}`, 'DELETE');
+                const result = await apiCall(`/api/workout/sessions/logs/delete?id=${log.id}`, 'DELETE', null, { deleting: true });
                 if (result === null) return await restore();
             }
             if (historyHandle) await historyHandle.commit(null);
@@ -3130,14 +3179,12 @@ function renderSessionDetailActions(container) {
     if (add) add.hidden = !show || !!ui.addStep;
     if (!show) return;
 
-    const at = _sessionBox();
-    const prev = _wgBtn('', 'wg-workouts-session-actions__prev', () => _goToSessionBox(at - 1));
-    prev.disabled = !_canGoToSessionBox(at - 1);
+    const prev = _wgBtn('', 'wg-workouts-session-actions__prev', () => _stepSessionBox(-1));
     prev.append(_wgIco('chev-l', 'wg-ico--sm'), document.createTextNode('Prev'));
-    const next = _wgBtn('', 'wg-workouts-session-actions__next', () => _goToSessionBox(at + 1));
-    next.disabled = !_canGoToSessionBox(at + 1);
+    const next = _wgBtn('', 'wg-workouts-session-actions__next', () => _stepSessionBox(1));
     next.append(document.createTextNode('Next'), _wgIco('chev-r', 'wg-ico--sm'));
     container.append(prev, next);
+    _enableSessionSteps(_sessionBox());
 }
 
 async function closeWorkoutSessionModal() {
@@ -3159,7 +3206,10 @@ async function closeWorkoutSessionModal() {
     const again = refused && performance.now() - refused < 500;
     if (!again) {
         st.closing = true;
-        try { flushed = await flushPendingAutosave(); } finally { st.closing = false; }
+        try {
+            await _sessionSlideEnded();
+            flushed = await flushPendingAutosave();
+        } finally { st.closing = false; }
     }
     if (!flushed && (again || !(refused && _closeRefused))) {
         if (!_closeRefused) {
@@ -3167,7 +3217,7 @@ async function closeWorkoutSessionModal() {
             safeToast("This change couldn't be saved. Close again to leave without it.", 'error');
         }
         const strip = _sessionStrip();
-        if (strip) _settleSessionStrip(strip);
+        if (strip && !_settleSessionStrip(strip)) strip._snap.wait();
         return;
     }
     // med-laj4: closing a still-running workout that has saved sets is how a
@@ -3190,12 +3240,14 @@ async function closeWorkoutSessionModal() {
     // — current exercise — is kept for a re-open of the same session).
     _stopSessionTick();
     _clearRest();
+    window.WorkoutSessionsState.opening = null; // a read under way draws nothing
     window.WorkoutSessionsState.data = null;
     window.WorkoutSessionsState.originalStatus = null;
     window.WorkoutSessionsState.targetStatus = null;
     window.WorkoutSessionsState.plateGear = null;
     window.WorkoutSessionsState.plateGearPromise = null;
     window.WorkoutSessionsState.equipPickerLog = null;
+    window.WorkoutSessionsState.equipPickerTap = null;
 }
 
 async function saveWorkoutSessionDetails(opts) {
@@ -3335,6 +3387,9 @@ async function saveWorkoutSessionDetails(opts) {
         // workout" flow would silently skip progression.
         // Only save new entries that the user actually edited (_dirty).
         for (const log of logs) {
+            // An exercise just added: update it once it has its id, never create it
+            // twice. Its add failed: nothing to save, and the add says so.
+            if (log._dirty && log._creating && !(await log._creating)) continue;
             let logResult;
             let attempted = false;
             // Claim the dirty flags BEFORE the await, and snapshot the per-set
@@ -3521,7 +3576,7 @@ async function startAdHocWorkout() {
 
     try {
         // Create ad-hoc workout session via API
-        const result = await apiCall('/api/workout/sessions/adhoc', 'POST');
+        const result = await apiCall('/api/workout/sessions/adhoc', 'POST', null, { throwUnsure: true });
 
         if (result && result.session) {
             // Immediately open the session modal to start logging exercises
@@ -3537,7 +3592,7 @@ async function startAdHocWorkout() {
     } catch (error) {
         if (nextHandle) await nextHandle.rollback();
         console.error('Error starting ad-hoc workout:', error);
-        safeToast('Error starting ad-hoc workout: ' + error.message, 'error');
+        tellWriteFailed(error, () => safeToast('Error starting ad-hoc workout: ' + error.message, 'error'));
     }
 }
 
@@ -3562,7 +3617,7 @@ async function startWorkoutSession(sessionId) {
         };
 
         try {
-            const result = await apiCall(`/api/workout/sessions/${sessionId}/start`, 'POST');
+            const result = await apiCall(`/api/workout/sessions/${sessionId}/start`, 'POST', null, { throwUnsure: true });
             if (result === null) {
                 if (nextHandle) await nextHandle.rollback();
                 toastError('Failed to start workout');
@@ -3581,7 +3636,7 @@ async function startWorkoutSession(sessionId) {
         } catch (error) {
             if (nextHandle) await nextHandle.rollback();
             console.error('Error starting workout:', error);
-            toastError('Error starting workout: ' + error.message);
+            tellWriteFailed(error, () => toastError('Error starting workout: ' + error.message));
         }
     });
 }
@@ -3638,9 +3693,9 @@ async function completeWorkoutSession(sessionId) {
 // moves on; no pre-skip, no undo (a mis-tap is fixed from the Timeline row).
 // Resolves true once the user confirmed (the write may still have failed),
 // false on Cancel (or while another skip is open or writing).
-// The domain skip has no already-skipped guard: a second skip of the same
-// session would advance a rotating plan twice. So one skip at a time, from
-// its confirm opening until its write settles; a tap meanwhile does nothing.
+// One skip at a time, from its confirm opening until its write settles; a tap
+// meanwhile does nothing, so it can't open a second confirm or repeat the write.
+// (The plan itself moves on once per session: closeSession, bd med-909d.)
 let _skipWorkoutPending = false; // module-state: one skip (confirm + write) at a time, card + modal
 async function skipWorkoutSession(sessionId, dayName) {
     if (_skipWorkoutPending) return false;
@@ -3662,16 +3717,18 @@ async function _writeWorkoutSkip(sessionId) {
     document.querySelectorAll('#next-workout-card .wg-card__foot button').forEach((b) => { b.disabled = true; });
 
     let skipped = false;
+    let failure = null;
     try {
         skipped = (await apiCall(`/api/workout/sessions/${sessionId}/skip`, 'POST', null,
-            { suppressWriteAlert: true })) != null;
+            { suppressWriteAlert: true, throwUnsure: true })) != null;
     } catch (error) {
+        failure = error;
         console.error('Error skipping workout:', error);
     }
     if (!skipped) {
         await handle.rollback();
         loadNextWorkout();
-        safeToast("Couldn't skip the workout. Please try again.", 'error');
+        tellWriteFailed(failure, () => safeToast("Couldn't skip the workout. Please try again.", 'error'));
         return true;
     }
     await handle.commit(null);
@@ -3796,9 +3853,15 @@ async function _addSessionExercise(item) {
         // A catalog name or a typed one. resolveOrCreateLibraryId matches the
         // library case-insensitively by name first and only INSERTs when the
         // name is genuinely new (med-prk.3) — with no defaults.
-        exerciseId = await window.WorkoutLibrary.resolveOrCreateLibraryId(name);
+        let failure = null;
+        try {
+            exerciseId = await window.WorkoutLibrary.resolveOrCreateLibraryId(name);
+        } catch (e) {
+            if (!e.saveUnsure) throw e;
+            failure = e;
+        }
         if (!exerciseId) {
-            safeToast('Failed to add exercise', 'error');
+            tellWriteFailed(failure, () => safeToast('Failed to add exercise', 'error'));
             return;
         }
     }
@@ -3815,7 +3878,11 @@ async function _addSessionExercise(item) {
     // as completed (history, stats, 1RM/PR, gamification all read 'completed').
     // Not _dirty: the create below is its whole persistence; a dirty id:0 row
     // would make a racing autosave POST a second (conflicting) create.
+    // A save with edits of this row waits for _creating (saveWorkoutSessionDetails):
+    // the stored log, or null when the add failed.
+    let created;
     const optimisticLog = {
+        _creating: new Promise((resolve) => { created = resolve; }),
         id: 0,
         exercise_id: parseInt(exerciseId),
         exercise_name: name,
@@ -3843,31 +3910,33 @@ async function _addSessionExercise(item) {
     if (logsContainer) renderWorkoutSessionLogs(logsContainer);
     closeAddExerciseToSessionModal();
 
-    // Optimistic cache: bump the affected session's exercise count in the
-    // cached workout_history payload so the History sub-tab repaints with
-    // the new total before the POST resolves. Not exercises_completed — the
-    // new exercise isn't done yet.
-    const historyHandle = window.DataStore && typeof window.DataStore.applyOptimistic === 'function'
-        ? await window.DataStore.applyOptimistic('workout_history', (prev) => {
-            if (!prev || !Array.isArray(prev.sessions)) return prev;
-            const next = { ...prev };
-            next.sessions = prev.sessions.map((s) => {
-                if (s?.session?.id !== sessionData.id) return s;
-                return { ...s, exercises_count: (s.exercises_count || 0) + 1 };
-            });
-            return next;
-        }, ['workout'])
-        : null;
-
+    let historyHandle = null;
     function restoreOptimistic() {
+        created(null);
         const current = window.WorkoutSessionsState.logs;
+        optimisticLog._addFailed = true;
         window.WorkoutSessionsState.logs = current.filter((l) => l !== optimisticLog);
         ui.current = prevCurrent;
         ui.addStep = prevAddStep;
-        if (logsContainer) renderWorkoutSessionLogs(logsContainer);
+        _rerenderSessionLogs();
     }
 
     try {
+        // Optimistic cache: bump the affected session's exercise count in the
+        // cached workout_history payload so the History sub-tab repaints with
+        // the new total before the POST resolves. Not exercises_completed — the
+        // new exercise isn't done yet.
+        if (window.DataStore && typeof window.DataStore.applyOptimistic === 'function') {
+            historyHandle = await window.DataStore.applyOptimistic('workout_history', (prev) => {
+                if (!prev || !Array.isArray(prev.sessions)) return prev;
+                const next = { ...prev };
+                next.sessions = prev.sessions.map((s) => {
+                    if (s?.session?.id !== sessionData.id) return s;
+                    return { ...s, exercises_count: (s.exercises_count || 0) + 1 };
+                });
+                return next;
+            }, ['workout']);
+        }
         const result = await apiCall('/api/workout/sessions/logs/create', 'POST', {
             session_id: sessionData.id,
             exercise_id: parseInt(exerciseId),
@@ -3887,14 +3956,24 @@ async function _addSessionExercise(item) {
             if (historyHandle) await historyHandle.rollback();
             return;
         }
+        if (result.id) optimisticLog.id = result.id;
+        created(result);
 
         if (historyHandle) await historyHandle.commit(null);
         await invalidateWorkoutCache();
+        // Edits of the new row are stored before it is read again.
+        const saved = await flushPendingAutosave();
         // Refresh session modal so the local optimistic entry is replaced
         // with the authoritative server payload (real id, server-stamped
         // timestamps, any AI-derived fields). Reopen reloads clean state and
         // cancels any pending timer — the exercise is already persisted above,
-        // so there is nothing left to autosave here.
+        // so there is nothing left to autosave here. Not when it was closed
+        // meanwhile or another one was asked for; opened again, it is read once
+        // more, now with the exercise. `opening` is the last session asked for.
+        if (!saved) return; // the edit stays on screen, with its error
+        const { data: shown, opening } = window.WorkoutSessionsState;
+        const wanted = opening ? opening.sessionId : shown && shown.id;
+        if (String(wanted) !== String(sessionData.id)) return;
         await showWorkoutSessionModal(sessionData.id);
         const added = window.WorkoutSessionsState.logs.findIndex((l) => result && result.id && l.id === result.id);
         if (added >= 0 && window.WorkoutSessionsState.ui === ui) {
