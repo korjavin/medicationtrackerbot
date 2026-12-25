@@ -5894,7 +5894,8 @@ describe('ordinary compaction claims only what this device holds', () => {
   // bd med-3p2h.1: the widget's list waits for caughtUp.
   it('a new phone that cannot read the saved state is not caught up for the widget until it can; one that was whole before stays so', async () => {
     const { server, ctx, a, saveOnB } = await markedDevice();
-    const caughtUp = async (d) => (await d.sync.recordsPort(ctx).horizonBasis()).caughtUp;
+    const basis = (d) => d.sync.recordsPort(ctx).horizonBasis();
+    const caughtUp = async (d) => (await basis(d)).caughtUp;
     const errors = async (d) => (await d.sync.getSyncStatus(ctx)).integrityErrors;
     expect([await a.sync.hasCaughtUp(), await caughtUp(a)]).toEqual([true, false]);
     const retried = await reopen(server, ctx); // the next start cannot read it either
@@ -5904,6 +5905,7 @@ describe('ordinary compaction claims only what this device holds', () => {
     const healed = await reopen(server, ctx);
     await healed.sync.pullOnOpen(ctx);
     expect([await errors(healed), await caughtUp(healed)]).toEqual([0, true]);
+    expect((await basis(healed)).unread).toBe(false);
 
     // B compacts again, and this phone, behind that, cannot read the new saved state.
     const idb = indexedDB;
@@ -5917,6 +5919,7 @@ describe('ordinary compaction claims only what this device holds', () => {
     const again = await reopen(server, ctx); // the one more try fails too
     await again.sync.pullOnOpen(ctx);
     expect([await errors(again), await caughtUp(again)]).toEqual([1, true]);
+    expect((await basis(again)).unread).toBe(true); // "no medicines" is not said over it (bd med-3p2h.12)
     expect(await again.ids(/^bp-/)).toEqual(['bp-1', 'bp-2']);
   }, 30000);
 

@@ -223,6 +223,28 @@ class TodayWidgetTest {
         assertEquals(Kind.NO_LIST, TodayWidget.frame(c).kind)
     }
 
+    /** Bd med-3p2h.12: after an erase the page starts again on the empty vault and says so with a list without a day. */
+    @Test
+    fun aVaultWithoutMedicinesReadsSignedOutAndKeepsNoName() {
+        fun none(made: Long) = list(made).put("days", JSONArray())
+        TodayWidget.set(c, "a.test", list(made = now - 10))
+        Notifications.clear(c)
+        Notifications.schedule(c, "a.test", JSONArray())
+        assertEquals(true, TodayWidget.set(c, "a.test", none(now - 9)))
+        assertEquals(WidgetList.Frame(Kind.SIGNED_OUT, "Open Med Tracker", "No doses on this phone"), TodayWidget.frame(c))
+        assertTrue(alarms.isEmpty())
+        // Without an erase: the last medicine deleted.
+        TodayWidget.set(c, "a.test", list(made = now - 8))
+        assertTrue(file.readText().contains("Candecor"))
+        assertEquals(true, TodayWidget.set(c, "a.test", none(now - 7)))
+        assertEquals(Kind.SIGNED_OUT, TodayWidget.frame(c).kind)
+        assertFalse(file.readText().contains("Candecor"))
+        assertNull("an older list does not bring the name back", TodayWidget.set(c, "a.test", list(made = now - 8)))
+        assertFalse(file.readText().contains("Candecor"))
+        assertEquals(true, TodayWidget.set(c, "a.test", list(name = "New")))
+        assertEquals(listOf("New"), shown())
+    }
+
     /** A failed commit() leaves the new list in memory and the old one on the disk, as the backup file. */
     @Test
     fun aListAFullPhoneCannotStoreLeavesNoOldListBehind() {
@@ -410,6 +432,25 @@ class TodayWidgetTest {
         assertEquals("a list from before the replay", "All done today", TodayWidget.frame(c).title)
         put(71, "m" to "open")
         assertEquals("the page did not take it", Button.TAKE, row().button)
+    }
+
+    /** Bd med-3p2h.12: the list goes, the press does not. */
+    @Test
+    fun deletingTheLastMedicineKeepsASavedTake() {
+        at(0)
+        put(0, "m" to "open")
+        take()
+        at(10)
+        assertEquals(true, TodayWidget.set(c, "a.test", list(noon + 10).put("days", JSONArray())))
+        assertEquals(Kind.SIGNED_OUT, TodayWidget.frame(c).kind)
+        assertTrue(presses.exists() && queue().isEmpty())
+        val alarm = alarms.single()
+        assertEquals("the minute still ends", (noon + 60) * 1000, alarm.triggerAtMs)
+        at(60)
+        send(shadowOf(alarm.operation).savedIntent)
+        assertEquals(listOf(noon), queue().map { it.getLong("atUnix") })
+        assertFalse(presses.exists())
+        assertTrue(alarms.isEmpty())
     }
 
     /** Whole seconds: a list from just before the replay may arrive after it. The page's next one decides. */

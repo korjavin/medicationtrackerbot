@@ -223,6 +223,10 @@ class WidgetListTest {
         for (f in listOf(frame(dueList, now, host = null), frame(null, now, listHost = null, host = null))) {
             assertEquals(WidgetList.Frame(Kind.SIGNED_OUT, "Open Med Tracker", "No doses on this phone"), f)
         }
+        // The page read the medicines and there are none (bd med-3p2h.12); a day without a dose is not that.
+        assertEquals(WidgetList.Frame(Kind.SIGNED_OUT, "Open Med Tracker", "No doses on this phone"), frame(list(now), now))
+        assertEquals(Kind.NO_LIST, frame(list(now), now, listHost = "b.test").kind)
+        assertEquals("Nothing planned today", frame(list(now, day(mon), day(tue)), now).title)
         // Set up, but a full phone could not keep the list: not "No doses", and no name, also with a Take waiting.
         val waiting = listOf(take(mon, "20:00", now, TakeState.WAITING, "Candecor"))
         for (f in listOf(frame(null, now), frame(null, now, takes = waiting), frame(dueList, now, listHost = "b.test"), frame(dueList, now, listHost = null))) {
