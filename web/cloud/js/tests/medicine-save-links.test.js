@@ -336,21 +336,10 @@ describe('sending a save', () => {
     expect(sent[0]).toEqual([`medication:${recordId}`, `medsched:medsched-${recordId}-${T('20T07:00') / 1000}-base`]);
   });
 
-  // 0 and 1 are ids below any medicine's, so they are sent first.
-  it.each([[498, 500], [499, 499], [500, 500]])('%i other changes before it: the first request has %i, no save is cut', async (others, first) => {
-    const { server, d } = await phone();
-    const sent = posts(server);
-    for (let i = 0; i < others; i += 1) await d.port.put('restock', { recordId: i, clientTs: 5, deleted: false });
-    await d.create();
-    expect(await d.flush()).toBe(true);
-    expect(sent[0]).toHaveLength(first);
-    expect(sent.flat()).toHaveLength(others + 2);
-    expect(sent.filter((tags) => tags.some((t) => t.startsWith('medsched:')) !== tags.some((t) => t.startsWith('medication:')))).toEqual([]);
-  }, 30000);
-
-  // A pull can stop after any entry, so a dose taken before the change of times
-  // must not arrive after it (med-2cxg, RH2CX-19). The queue is in id order.
-  it.each([[3, [5]], [498, [500]], [499, [499, 2]], [700, [499, 203]]])('%i doses taken and new times: doses before the history row, requests of %j', async (doses, sizes) => {
+  // A pull can stop after any entry, so requests keep the queue's id order: the
+  // medicine, the doses taken, its history row (med-2cxg, RH2CX-19). A full one is
+  // cut where it is full, even inside a save (RH2CX-20).
+  it.each([[3, [5]], [498, [500]], [499, [500, 1]], [700, [500, 202]]])('%i doses taken and new times: the medicine first, the history row last, requests of %j', async (doses, sizes) => {
     const { server, d } = await phone();
     const sent = posts(server);
     await d.port.put('medication', { recordId: 7, clientTs: 5, deleted: false, name: 'Testol' });
@@ -359,37 +348,43 @@ describe('sending a save', () => {
     expect(await d.flush()).toBe(true);
     expect(sent.map((tags) => tags.length)).toEqual(sizes);
     const taken = Array.from({ length: doses }, (_, i) => `intake:intake-7-${1000 + i}`);
-    // Doses that do not fit go ahead of the card; the card and its row stay together.
-    const ahead = sizes.length > 1 ? 499 : 0;
-    expect(sent.flat()).toEqual([...taken.slice(0, ahead), 'medication:7', ...taken.slice(ahead), 'medsched:medsched-7-1000-x']);
+    expect(sent.flat()).toEqual(['medication:7', ...taken, 'medsched:medsched-7-1000-x']);
   }, 60000);
 
-  it('a request that is full by size leaves the whole save for the next one', async () => {
-    const { server, d } = await phone();
+  // The medicine sent a request later, to stay with its rows, would lose the new
+  // times to the rename for good.
+  it('new times with 60 days of heart rate waiting, cut off after the first request, survive a rename on the other device', async () => {
+    const { server, ctx, d } = await phone();
+    await d.port.put('medication', OLD_MED);
+    await d.flush();
+    const other = await open(server, ctx);
+    await other.pull();
+    await d.save({ schedule: daily('20:00') });
+    for (let i = 0; i < 60; i += 1) {
+      const day = new Date(T('20T07:00') - i * 864e5).toISOString().slice(0, 10);
+      await d.port.put('hrsample', {
+        recordId: `hrsample-${day}`, clientTs: 5, deleted: false, day, samples: Array.from({ length: 288 }, (_, n) => ({ time: `${day}T00:00:00.000Z`, value: 60 + (n % 40) })),
+      });
+    }
     const sent = [];
     server.beforeAppend = async (post) => { sent.push({ types: post.ops.map((o) => o.record_type_tag.split(':')[0]), bytes: JSON.stringify(post).length }); };
-    for (let i = 0; i < 14; i += 1) await d.port.put('restock', { recordId: i, clientTs: 5, deleted: false, note: 'x'.repeat(48000) });
-    await d.create({ dosage: 'y'.repeat(30000) });
-    expect(await d.flush()).toBe(true);
+    server.appendStatus = () => (sent.length > 1 ? 503 : 0);
+    await d.flush().catch(() => {});
+    expect(sent[0].types[0]).toBe('medication');
+    expect(sent[0].types).not.toContain('medsched');
     // 900 KiB, sync.js FLUSH_MAX_BODY_BYTES: the server refuses a body over 1 MiB.
-    expect(Math.max(...sent.map((r) => r.bytes))).toBeLessThanOrEqual(900 * 1024);
-    expect(sent.map((r) => r.types)).toEqual([Array(14).fill('restock'), ['medication', 'medsched']]);
-  });
-
-  it('only medicines with long histories: a request ends between two of them', async () => {
-    const { server, d } = await phone();
-    const sent = posts(server);
-    for (const [id, rows] of [[7001, 496], [7002, 10], [7003, 10], [7004, 10], [7005, 10]]) {
-      await d.port.put('medication', { recordId: id, clientTs: 5, deleted: false, name: `M${id}` });
-      for (let i = 0; i < rows; i += 1) await d.port.put('medsched', { recordId: `medsched-${id}-${1000 + i}-x`, clientTs: 5, deleted: false, medication_id: id });
-    }
-    expect(await d.flush()).toBe(true);
-    expect(sent.map((tags) => tags.length)).toEqual([497, 44]);
-    const medicines = sent.map((tags) => [...new Set(tags.map((t) => t.match(/\d+/)[0]))]);
-    expect(medicines).toEqual([['7001'], ['7002', '7003', '7004', '7005']]);
+    expect(sent[0].bytes).toBeLessThanOrEqual(900 * 1024);
+    server.appendStatus = null;
+    at('20T09:00');
+    await other.pull();
+    await other.save({ name: 'Renamed' });
+    await other.flush();
+    for (const x of [d, other, d]) { await x.pull(); await x.flush(); }
+    for (const x of [d, other]) expect(await x.card()).toMatchObject({ name: 'Renamed', schedule: daily('20:00') });
+    expect(await d.rows()).toEqual(await other.rows());
   }, 60000);
 
-  it('a history bigger than a request goes in parts, the record in the first, and no part reads it all', async () => {
+  it('a history bigger than a request goes in parts, and no part reads it all', async () => {
     const { server, d } = await phone();
     const sent = posts(server);
     const NEW = { recordId: 7, clientTs: 5, deleted: false, name: 'Testol' };
@@ -403,6 +398,6 @@ describe('sending a save', () => {
     const reads = read.mock.contexts.filter((store) => store.name === 'records' && store.transaction.mode === 'readonly'
       && [...store.transaction.objectStoreNames].includes('pending'));
     const perRequest = [...new Set(reads.map((store) => store.transaction))].map((tx) => reads.filter((store) => store.transaction === tx).length);
-    expect(perRequest).toEqual([501, 501, 101]);
+    expect(perRequest).toEqual([500, 500, 101]);
   }, 60000);
 });

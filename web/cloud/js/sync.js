@@ -903,21 +903,10 @@ async function readPending() {
   return withStore('pending', 'readonly', (store) => reqToPromise(store.getAll()));
 }
 
-// A medicine's card and its history rows go in one request, never split (bd
-// med-2cxg). The rows' ids name the medicine (`medsched-<medId>-…`).
-const unitOf = ({ recordType, recordId }) => {
-  if (recordType === 'medication') return `medicine ${recordId}`;
-  const medId = recordType === 'medsched' && /^medsched-(.+?)-/.exec(recordId)?.[1];
-  return medId ? `medicine ${medId}` : `${typeof recordId} ${recordId}`;
-};
-
-// The whole queue and the ops of the next request, read in one transaction: a
-// save landing meanwhile is in both or in neither. Inside a request the ops keep
-// the queue's order (a pull can stop after any of them). A full request ends
-// before a card whose rows do not fit; what lies between the two goes first, and
-// the card with its rows in a later one. Only when nothing else is left to send do
-// whole medicines fill the request, and one bigger than a request goes in
-// parts, its card in the first.
+// The queue and the bodies of its next request, read in one transaction: a save
+// landing meanwhile (a medicine and its history rows, bd med-2cxg) is in both or
+// in neither. In the queue's order and never cut to keep a save together: a
+// medicine sent later than its place loses its new times to a rename elsewhere.
 async function readBatch() {
   return withDb((db) => new Promise((resolve, reject) => {
     const tx = db.transaction(['pending', 'records'], 'readonly');
@@ -925,67 +914,28 @@ async function readBatch() {
     const queue = tx.objectStore('pending').getAll();
     queue.onsuccess = () => {
       const pending = queue.result;
-      const rows = pending.map((row, n) => ({ ...row, n, unit: unitOf(row), tag: makeTag(row.recordType, row.recordId) }));
-      // Reads bodies in the given order; done(what fits, the first row that does not).
-      const fill = (order, done) => {
-        const fits = [];
-        let bodyBytes = 0;
-        const next = (at) => {
-          if (at === order.length) {
-            done(fits);
-            return;
-          }
-          const row = order[at];
-          const add = () => {
-            if (row.bytes) {
-              // The op on the wire: base64 of the nonce and of the ciphertext with
-              // its 16-byte tag; +48 covers its JSON scaffolding.
-              const opBytes = 16 + 4 * Math.ceil((row.bytes.length + 16) / 3) + row.tag.length + 48;
-              // Always send at least one op even if it alone exceeds the soft body
-              // budget — the server's per-op cap (maxOpCTLen), not this budget, is the
-              // real ceiling, and a lone large op still fits a 1 MiB request.
-              if (fits.length >= MAX_OPS_PER_BATCH || (fits.length > 0 && bodyBytes + opBytes > FLUSH_MAX_BODY_BYTES)) {
-                done(fits, row);
-                return;
-              }
-              fits.push(row);
-              bodyBytes += opBytes;
-            }
-            next(at + 1);
-          };
-          if (row.bytes) {
-            add();
-            return;
-          }
-          const req = tx.objectStore('records').get(row.recordId);
-          req.onsuccess = () => {
-            if (req.result) {
-              // recordType is already carried by the wire tag (parseTag) — omit it from
-              // the encrypted body so the local-only bookkeeping field never round-trips.
-              const { recordType: _recordType, ...wireBody } = req.result;
-              row.bytes = new TextEncoder().encode(JSON.stringify(wireBody));
-              row.clientTs = req.result.clientTs;
-            }
-            add();
-          };
-        };
-        next(0);
-      };
-      fill(rows, (fits, over) => {
-        const later = new Set(over ? rows.slice(over.n).map((r) => r.unit) : []);
-        const batch = fits.filter((r) => !later.has(r.unit));
-        if (!over || batch.length) {
+      const batch = [];
+      let size = 0;
+      const next = (at) => {
+        // Smaller than on the wire, so the sender always gets enough to fill a request.
+        if (at === pending.length || batch.length === MAX_OPS_PER_BATCH || size > FLUSH_MAX_BODY_BYTES) {
           resolve({ pending, batch });
           return;
         }
-        const units = new Map();
-        for (const row of rows) units.set(row.unit, [...(units.get(row.unit) || []), row]);
-        const cardFirst = (a, b) => (b.recordType === 'medication') - (a.recordType === 'medication');
-        fill([...units.values()].flatMap((unit) => unit.sort(cardFirst)), (some, cut) => {
-          const whole = some.filter((r) => r.unit !== cut?.unit);
-          resolve({ pending, batch: (whole.length ? whole : some).sort((a, b) => a.n - b.n) });
-        });
-      });
+        const req = tx.objectStore('records').get(pending[at].recordId);
+        req.onsuccess = () => {
+          if (req.result) {
+            // recordType is already carried by the wire tag (parseTag) — omit it from
+            // the encrypted body so the local-only bookkeeping field never round-trips.
+            const { recordType: _recordType, ...wireBody } = req.result;
+            const plaintext = new TextEncoder().encode(JSON.stringify(wireBody));
+            size += plaintext.length;
+            batch.push({ ...pending[at], plaintext, clientTs: wireBody.clientTs });
+          }
+          next(at + 1);
+        };
+      };
+      next(0);
     };
   }));
 }
@@ -2303,15 +2253,27 @@ async function flushPendingUnlocked(ctx, { pastWedge = false } = {}) {
     let seq = meta.localLastSeq;
     const ops = [];
     const sent = new Map(); // recordId → { clientTs, token } pushed
-    for (const {
-      recordId, recordType, token, tag, bytes, clientTs,
-    } of batch) {
-      seq += 1;
+    let bodyBytes = 0;
+    for (const { recordId, recordType, token, plaintext, clientTs } of batch) {
       const { nonce, ct } = await encryptRecord({
-        kData, accountId: ctx.accountId, recordType, recordId, seq, plaintext: bytes,
+        kData,
+        accountId: ctx.accountId,
+        recordType,
+        recordId,
+        seq: seq + 1,
+        plaintext,
       });
-      ops.push({ record_type_tag: tag, nonce: toBase64(nonce), ct: toBase64(ct) });
+      const op = { record_type_tag: makeTag(recordType, recordId), nonce: toBase64(nonce), ct: toBase64(ct) };
+      // Base64 lengths are the wire size; +48 covers each op's JSON scaffolding.
+      const opBytes = op.nonce.length + op.ct.length + op.record_type_tag.length + 48;
+      // Always send at least one op even if it alone exceeds the soft body
+      // budget — the server's per-op cap (maxOpCTLen), not this budget, is the
+      // real ceiling, and a lone large op still fits a 1 MiB request.
+      if (ops.length > 0 && bodyBytes + opBytes > FLUSH_MAX_BODY_BYTES) break;
+      seq += 1;
+      ops.push(op);
       sent.set(recordId, { clientTs, token });
+      bodyBytes += opBytes;
     }
     if (ops.length === 0) {
       // Every remaining 'pending' row referenced a deleted record — nothing to
@@ -2852,8 +2814,7 @@ export async function isSyncWedged() {
 // written like put.
 // `rowsFor` (bd med-2cxg) saves rows with the record, all or none: a SYNCHRONOUS
 // pure fn(stampedRecord) → [{ recordType, record, ifAbsent }], put in the
-// record's own transaction. `ifAbsent` is putIfAbsent's. flushPending sends a
-// medicine and its history rows in one request.
+// record's own transaction. `ifAbsent` is putIfAbsent's.
 export async function writeRecord(ctx, recordType, record, origin = ORIGIN_EXTERNAL, { flush = true, ifAbsent = false, ifMatchTs, update = null, rowsFor = null } = {}) {
   // A write never skips a bootstrap on the backoff window (bd med-nqgd).
   await bootstrapIfNeeded(ctx, { force: !storeFailed });
