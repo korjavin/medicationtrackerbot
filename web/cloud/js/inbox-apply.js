@@ -20,7 +20,7 @@
 //     confirmation WE composed — the relay forwards that string verbatim, the
 //     same contract it already has for outbound reminder text.
 import { createIntakeDomain, dosesAtInstant } from '../../domain/medintake.js';
-import { scheduleYieldsDoses } from '../../domain/medschedule.js';
+import { localDateTimeParts, scheduleYieldsDoses } from '../../domain/medschedule.js';
 import { loadLineage, settledInLineage } from '../../domain/lineage.js';
 import { createBPDomain } from '../../domain/bp.js';
 import { createWeightDomain } from '../../domain/weight.js';
@@ -620,6 +620,22 @@ const canonicalArgs = (args) => JSON.stringify(args, (key, v) => {
     ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, v[k]])) : v;
 });
 
+// The same with a dose's or reading's time as the clock time in the person's
+// zone, without its day.
+function clockArgs(pathParams, input, timeZone) {
+  const clock = (row) => {
+    const out = { ...row };
+    for (const name of ['taken_at', 'measured_at']) {
+      const ms = Date.parse(out[name]);
+      if (Number.isNaN(ms)) continue;
+      const { hour, minute } = localDateTimeParts(ms, timeZone);
+      out[name] = `${hour}:${minute}`;
+    }
+    return out;
+  };
+  return canonicalArgs([pathParams, { ...clock(input), ...(Array.isArray(input.updates) ? { updates: input.updates.map(clock) } : {}) }]);
+}
+
 // noteTGEvent files one agent event on the running message. Reads are ignored;
 // a write call ends up as
 //   saved  — it resolved, stored something and reported no failed item
@@ -671,6 +687,7 @@ function noteTGEvent(event) {
     round, op, outcome, conflict, idle, doses, args: canonicalArgs([request.path_params, input]), inApp,
     takes: op === LOG_PAST || (takeOrSkip && input.action !== 'skip'), medId: String(input.medication_id), takenAt: input.taken_at,
     refused: !!error && error.code === PLANNED_MEDICINE,
+    ahead: !!error && !!error.ahead, clockArgs: request.timeZone ? clockArgs(request.path_params, input, request.timeZone) : undefined,
   });
 }
 
@@ -730,6 +747,8 @@ async function repeatedDoses(run, records) {
 // request. Identical calls of one round need as many saves. A repeat, in a later
 // round, of a call that had saved is fine when it found nothing left to store
 // (the same workout status twice); one that failed may be a second entry, lost.
+// One difference is allowed: a time refused as still ahead ("today 23:00" sent
+// at 00:30) is made good by the same clock time on another day, one save each.
 const inPlace = (c) => c.outcome === 'saved' || c.outcome === 'already';
 
 // takenAfter: the doses of its medicine that calls of later rounds took, new or
@@ -766,6 +785,11 @@ function unsavedCalls(calls) {
   return calls.filter((c) => {
     if (inPlace(c)) return false;
     if (c.refused) return !takenInstead(calls, c);
+    if (c.ahead) {
+      const alike = calls.filter((o) => o.op === c.op && o.clockArgs === c.clockArgs);
+      return alike.filter((o) => o.outcome === 'saved' && o.round > c.round).length
+        < alike.filter((o) => o.ahead || (o.round === c.round && !inPlace(o))).length;
+    }
     const same = calls.filter((o) => o.op === c.op && o.args === c.args);
     if (c.idle && same.some((o) => o.outcome === 'saved' && o.round < c.round)) return false;
     return same.filter((o) => o.outcome === 'saved' && o.round > c.round).length

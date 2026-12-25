@@ -543,6 +543,16 @@ function resolveZoneless(value, nowMs, timeZone, keepDay) {
   return `${m[1]}T${m[2]}${offset < 0 ? '-' : '+'}${hhmm}`;
 }
 
+// The fields that hold something which has happened. Not eaten_at: a meal may be
+// logged ahead. The margin is for an AI app whose clock runs ahead of this one.
+const PAST_FIELDS = ['taken_at', 'measured_at'];
+const AHEAD_MARGIN_MS = 5 * 60 * 1000;
+
+function fieldsAhead(input, nowMs) {
+  const rows = [input, ...(Array.isArray(input.updates) ? input.updates : [])].filter(isPlainObject);
+  return PAST_FIELDS.filter((name) => rows.some((row) => new Date(row[name]).getTime() > nowMs + AHEAD_MARGIN_MS));
+}
+
 // normalizeRelativeDates returns a repaired copy of the merged input plus one
 // note per resolved field: relative tokens, and times without an offset, which
 // are in the account's zone. Everything else (a timestamp with Z or an offset,
@@ -655,10 +665,11 @@ export function createDispatcher({ router, now = Date.now }) {
       // Repair-then-validate, in that order, so a field the normalizer just
       // rewrote isn't reported as malformed (call.go:96-121). Both stages are
       // warn-only: a mismatch never blocks the call.
-      const { input, said, notes, unread } = normalizeRelativeDates(op, mergeInput(p.params, p.body), now(), await accountTimeZone());
+      const timeZone = await accountTimeZone();
+      const { input, said, notes, unread } = normalizeRelativeDates(op, mergeInput(p.params, p.body), now(), timeZone);
       // The caller's request gets the local times as UTC too, before any refusal
-      // below: inbox-apply.js compares calls and their dose times by it.
-      if (params) Object.assign(params, { params: said, body: {} });
+      // below: inbox-apply.js compares calls and their dose times by it, in that zone.
+      if (params) Object.assign(params, { params: said, body: {}, timeZone });
 
       // Absent mode means read-only: reads are the safe default.
       const mode = p.mode == null || p.mode === '' ? MODE_READ_ONLY : String(p.mode);
@@ -695,6 +706,13 @@ export function createDispatcher({ router, now = Date.now }) {
         if (unread.length) {
           throw new MCPError(-32602, `write op "${op.id}" rejected, nothing was stored: cannot read ${unread.map((u) => u.text).join(', ')}. `
             + [...new Set(unread.map((u) => u.hint))].join(' '));
+        }
+        // Shortly after midnight a model that takes the UTC date for the person's
+        // sends last evening's dose as "today 23:00".
+        const ahead = fieldsAhead(input, now());
+        if (ahead.length) {
+          throw Object.assign(new MCPError(-32602, `write op "${op.id}" rejected, nothing was stored: ${ahead.join(', ')} is still ahead for the user. `
+            + 'If they mean the evening that has just passed, send "yesterday HH:MM"; if it happened just now, send "now".'), { ahead: true });
         }
         const missing = requiredMissing(op, input);
         if (missing.length) {

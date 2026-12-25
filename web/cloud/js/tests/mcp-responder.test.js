@@ -296,7 +296,7 @@ describe('mcp-responder dispatch', () => {
         operation_id: 'health.bp.create',
         mode: 'write',
         intent: 'log the morning reading',
-        body: { measured_at: '2026-07-10T08:00:00Z', systolic: 120, diastolic: 80 },
+        body: { measured_at: '2026-07-05T08:00:00Z', systolic: 120, diastolic: 80 },
       },
     });
     expect(created.error).toBeUndefined();
@@ -490,6 +490,76 @@ describe('mcp-responder dispatch', () => {
       expect((await records.list('medication'))[0].end_date).toBe('2026-12-31T12:00+01:00');
     });
 
+    describe('a dose or measurement that is still ahead is refused', () => {
+      const BERLIN = { account: 'Europe/Berlin', device: 'UTC', at: '2026-12-24T23:30:00Z' }; // 00:30 on the 25th
+      const NEW_YORK = { account: 'America/New_York', device: 'UTC', at: '2026-12-25T03:00:00Z' }; // 22:00 on the 24th
+      const prn = async (call) => (await call('medications.create', { name: 'Ibuprofen', dosage: '1', schedule: '{"type":"as_needed"}' })).result.id;
+
+      it.each([
+        ['Berlin 00:30', BERLIN, 'today 23:00', 'yesterday 23:00', '2026-12-24T22:00:00.000Z'],
+        ['Berlin 00:30, with Z', BERLIN, '2026-12-25T22:00:00Z', '2026-12-24T22:00:00Z', '2026-12-24T22:00:00.000Z'],
+        ['New York 22:00', NEW_YORK, '2026-12-25T08:00', 'today 08:00', '2026-12-24T13:00:00.000Z'],
+        ['New York 22:00, with an offset', NEW_YORK, '2026-12-25T08:00-05:00', '2026-12-24T08:00-05:00', '2026-12-24T13:00:00.000Z'],
+      ])('%s: "%s"', async (_label, where, ahead, right, want) => {
+        const { records, call } = await setup(where);
+        const id = await prn(call);
+        const writes = {
+          'medications.log_past': (t) => ({ medication_id: id, taken_at: t }),
+          'health.bp.create': (t) => ({ measured_at: t, systolic: 120, diastolic: 80 }),
+          'health.weight.create': (t) => ({ measured_at: t, weight: 80 }),
+        };
+        const stored = async () => [
+          ...(await records.list('intake')).map((r) => r.taken_at),
+          ...(await records.list('bp')).map((r) => r.measured_at), ...(await records.list('weight')).map((r) => r.measured_at),
+        ];
+        for (const [op, params] of Object.entries(writes)) {
+          await expect(call(op, params(ahead)), op).rejects.toThrow(/nothing was stored: (taken_at|measured_at) is still ahead for the user.*"yesterday HH:MM"/);
+        }
+        expect(await stored()).toEqual([]);
+        for (const [op, params] of Object.entries(writes)) await call(op, params(right));
+        expect((await stored()).map((t) => new Date(t).toISOString())).toEqual([want, want, want]);
+      });
+
+      it('changing a dose: the whole call is refused and every dose keeps its time', async () => {
+        const { records, call } = await setup(BERLIN);
+        const id = await prn(call);
+        await call('medications.log_past', { medication_id: id, taken_at: 'yesterday 08:00' });
+        await call('medications.log_past', { medication_id: id, taken_at: 'yesterday 12:00' });
+        const before = await records.list('intake');
+        const [a, b] = before.map((r) => r.recordId);
+        await expect(call('medications.intake.update', {
+          updates: [{ id: a, status: 'TAKEN', taken_at: 'yesterday 09:00' }, { id: b, status: 'TAKEN', taken_at: 'today 23:00' }],
+        })).rejects.toThrow(/nothing was stored: taken_at is still ahead/);
+        await expect(call('medications.doses.act', { action: 'edit_time', occ_ids: [a], taken_at: 'today 23:00' })).rejects.toThrow(/still ahead/);
+        expect(await records.list('intake')).toEqual(before);
+      });
+
+      it('"now" and up to five minutes ahead are stored: the clocks of an AI app and this device differ', async () => {
+        const { records, call } = await setup(BERLIN);
+        const id = await prn(call);
+        for (const t of ['now', '2026-12-24T23:35:00Z']) await call('medications.log_past', { medication_id: id, taken_at: t });
+        await expect(call('medications.log_past', { medication_id: id, taken_at: '2026-12-24T23:35:01Z' })).rejects.toThrow(/still ahead/);
+        expect(await records.list('intake')).toHaveLength(2);
+      });
+
+      it('a planned dose taken early is stored with the present time', async () => {
+        allowConsoleNoise(); // no relay here to cancel the reminder at
+        const { records, call } = await setup({ account: 'Europe/Berlin', device: 'UTC', at: '2026-12-24T18:30:00Z' });
+        const { id } = (await call('medications.create', { name: 'A', dosage: '1', schedule: '{"type":"daily","times":["20:00"]}' })).result;
+        const slot = { medication_ids: [id], scheduled_at: 'today 20:00' };
+        await expect(call('medications.confirm_schedule', { ...slot, taken_at: 'today 20:00' })).rejects.toThrow(/if it happened just now, send "now"/);
+        await call('medications.confirm_schedule', slot);
+        expect((await records.list('intake')).filter((r) => r.status === 'TAKEN'))
+          .toMatchObject([{ taken_at: '2026-12-24T18:30:00.000Z', scheduled_at: '2026-12-24T19:00:00.000Z' }]);
+      });
+
+      it('a meal may be logged ahead', async () => {
+        const { records, call } = await setup(NEW_YORK);
+        await call('food.log.create', { eaten_at: 'tomorrow 19:00', name: 'Soup', weight: 300, calories: 200 });
+        expect((await records.list('foodlog'))[0].eaten_at).toBe('2026-12-26T00:00:00.000Z');
+      });
+    });
+
     // The edit form shows the date part and saves it; the plan reads the instant.
     describe('a medicine\'s start and end keep the said day', () => {
       const MED = { name: 'Ibuprofen', dosage: '1', schedule: '{"type":"daily","times":["08:00","21:00"]}' };
@@ -585,9 +655,9 @@ describe('mcp-responder dispatch', () => {
       }
       await expect(send('medications.intake.update', { updates: [{ id: 'a', status: 'TAKEN', taken_at: 'noon' }] })).rejects.toThrow('cannot read taken_at="noon"');
       expect(router).not.toHaveBeenCalled();
-      for (const time of ['2026-12-24', '1970-01-01T00:00Z', '2028-02-29T12:00Z', '2026-12-24T12:00Z', '2026-12-24 12:00+01:00', '2026-12-24T12:00:00.5-0500']) await bp(time);
+      for (const time of ['2026-12-24', '1970-01-01T00:00Z', '2024-02-29T12:00Z', '2026-12-24T12:00Z', '2026-12-24 12:00+01:00', '2026-12-24T12:00:00.5-0500']) await bp(time);
       expect(router.mock.calls.slice(0, 6).map(([, , body]) => body.measured_at))
-        .toEqual(['2026-12-24', '1970-01-01T00:00Z', '2028-02-29T12:00Z', '2026-12-24T12:00Z', '2026-12-24 12:00+01:00', '2026-12-24T12:00:00.5-0500']);
+        .toEqual(['2026-12-24', '1970-01-01T00:00Z', '2024-02-29T12:00Z', '2026-12-24T12:00Z', '2026-12-24 12:00+01:00', '2026-12-24T12:00:00.5-0500']);
     });
 
     it('an empty time clears the field, it is not refused', async () => {
@@ -991,7 +1061,7 @@ describe('mcp_help wire contract (generated catalog)', () => {
   it('dispatches through the injected router with a built endpoint', async () => {
     const calls = [];
     const router = (endpoint, method, body) => { calls.push([endpoint, method, body]); return []; };
-    const dispatcher = createDispatcher({ router, now: () => 0 });
+    const dispatcher = createDispatcher({ router, now: () => Date.parse('2026-07-06T12:00:00Z') });
 
     await dispatcher.handle('mcp_call', {
       op: 'medications.restocks.list',
@@ -2201,13 +2271,13 @@ describe('cloud MCP response_example conformance', () => {
       name: 'oatmeal', eaten_at: '2026-07-06T08:30:00.000Z', weight: 100, calories: 370, carbs: 60, protein: 13, fat: 7,
     });
 
-    // 20:00 today, inside nextIntake's 12h forecast window from the fixed clock.
+    // 13:00 today, inside nextIntake's 12h forecast window from the fixed clock.
     const med = await w('medications.create', {
-      name: 'Mounjaro', dosage: '5 mg', schedule: JSON.stringify({ type: 'daily', times: ['20:00'] }), inventory_count: 4,
+      name: 'Mounjaro', dosage: '5 mg', schedule: JSON.stringify({ type: 'daily', times: ['13:00', '20:00'] }), inventory_count: 4,
     });
     // med-cb7i: the MCP create keeps the schedule it is given (not as_needed).
     const created = (await w('medications.list', {})).find((m) => m.id === med.id);
-    expect(JSON.parse(created.schedule)).toEqual({ type: 'daily', times: ['20:00'] });
+    expect(JSON.parse(created.schedule)).toEqual({ type: 'daily', times: ['13:00', '20:00'] });
     const medID = med.id;
     await w('medications.restock', { quantity: 30, note: 'Pharmacy refill' }, { id: String(medID) });
     await w('medications.log_past', { medication_id: medID, taken_at: '2026-07-05T20:00:00.000Z' });
@@ -2320,8 +2390,8 @@ describe('cloud MCP response_example conformance', () => {
       case 'workouts.rotation.state': return { params: { group_id: ids.groupID } };
       case 'workouts.exercise_library.merge': return { params: { id: ids.swingsDupID, into_id: ids.swingsID } };
       case 'medications.restocks.list': return { path_params: { id: String(ids.medID) } };
-      // An hour before the seeded 20:00 dose, still open: carries open_planned_dose (med-qwkt).
-      case 'medications.log_past': return { params: { medication_id: ids.medID, taken_at: '2026-07-06T19:00:00.000Z' } };
+      // Now, an hour before the seeded 13:00 dose, still open: carries open_planned_dose (med-qwkt).
+      case 'medications.log_past': return { params: { medication_id: ids.medID, taken_at: '2026-07-06T12:00:00.000Z' } };
       case 'trackers.history': return { params: { days: 2 }, path_params: { id: ids.trackerID } };
       case 'food.products.search': return { params: { q: 'oat' } };
       case 'medications.intake.update': return { params: { updates: [] } };
