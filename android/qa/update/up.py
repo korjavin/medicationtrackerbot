@@ -797,25 +797,31 @@ def wd(name, want=None, timeout=30, gone=None):
 def press(label): tapat(wait(10, d=label)[0]); t = now(); time.sleep(1.5); return t
 
 
-def addwidget():
-    """As a person: long press on the home screen, Widgets, Med Tracker, then Add or drag."""
-    sh('settings put global heads_up_notifications_enabled 0'); w = []
+def picker():
+    """Long press on the home screen, Widgets, Med Tracker: the box of the Today preview, wholly on screen."""
+    w = []
     for y in (1100, 800, 1400, 1100):
         home(); sh(f'input swipe 540 {y} 540 {y} 1800'); time.sleep(2); w = find(any='Widgets')
         if w: break
     if not w: fail('no Widgets in the launcher menu')
-    shot('launcher-menu'); tapat(w[-1]); time.sleep(5); log('picker', texts()); shot('picker')
+    shot('launcher-menu'); tapat(w[-1]); time.sleep(5)
     for _ in range(25):
         a = find(any='Med Tracker.*')
         if a: tapat(a[-1]); time.sleep(4); break
         sh('input swipe 540 1900 540 1100 500'); time.sleep(1.2)
     else: fail('Med Tracker is not in the widget picker')
-    ns = nodes(); log('picker open', [f"{x['c']}:{x['t'] or x['d']}#{x['id']}{x['b']}" for x in ns if vis(x)]); shot('picker-open')
-    p = [x for x in find(ns, id='widget_preview_container')] or [x for x in find(ns, any='Today.*')]
-    if not p: fail('no Today widget in the picker')
+    for _ in range(8):
+        p = find(id='widget_preview_container')
+        if p and p[-1]['b'][3] < H - 150: shot('picker-open'); log('preview', p[-1]['b']); return p[-1]
+        sh('input swipe 540 1700 540 1300 600'); time.sleep(1.5)
+    fail('no Today preview in the picker')
+
+
+def addwidget():
+    """As a person: from the picker with Add (new launchers) or by a long press and drag."""
+    sh('settings put global heads_up_notifications_enabled 0')
     for how in ('add', 'drag', 'move'):
-        if not find(any='Today.*') and not find(id='widget_preview_container'): break
-        b = p[-1]['b']; x, y = (b[0] + b[2]) // 2, (b[1] + b[3]) // 2
+        p = [picker()]; b = p[0]['b']; x, y = (b[0] + b[2]) // 2, (b[1] + b[3]) // 2
         if how == 'add':
             tapat(p[-1]); time.sleep(2); a = find(any='Add|Add widget'); log('Add button', a)
             if a: tapat(a[-1]); time.sleep(4)
