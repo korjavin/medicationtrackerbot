@@ -398,7 +398,8 @@ export function createMedicationsDomain({
     const dosage = String(input.dosage ?? existing.dosage ?? '');
     const schedule = String(input.schedule || existing.schedule || '');
     const archived = !!(input.archived ?? existing.archived);
-    const tzShiftPolicy = normalizeTzPolicy(input.tz_shift_policy ?? existing.tz_shift_policy);
+    // A kept policy is not checked: an odd imported one must not stop a new dosage.
+    const tzShiftPolicy = (input.tz_shift_policy ?? null) === null ? existing.tz_shift_policy || 'flexible' : normalizeTzPolicy(input.tz_shift_policy);
     const start = input.start_date === undefined ? existing.start_date ?? null : courseEdge(input.start_date, '00:00', timeZone);
     const end = input.end_date === undefined ? existing.end_date ?? null : courseEdge(input.end_date, '23:59', timeZone);
 

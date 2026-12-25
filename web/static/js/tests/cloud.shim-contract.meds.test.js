@@ -2487,6 +2487,14 @@ describe('stock ledger (bd med-wi09.13)', () => {
             expect(await history()).toBe(rows);
         });
 
+        it('an imported row with an unknown policy and no dates takes a new dosage', async () => {
+            await env.records.put('medication', { recordId: 1, clientTs: 2, deleted: false, name: 'Metformin', schedule: AS_NEEDED, tz_shift_policy: 'odd', created_at: iso(T(0)) });
+            const rows = await history();
+            expect((await post({ dosage: '1g' })).changed).toEqual([{ field: 'dosage', old: '', new: '1g' }]);
+            expect(await stored()).toMatchObject({ name: 'Metformin', dosage: '1g', tz_shift_policy: 'odd', archived: false, start_date: null, end_date: null });
+            expect(await history()).toBe(rows);
+        });
+
         it('a number starts the stock of an untracked medicine, and the answer has it', async () => {
             await post({ inventory_count: null });
             clock += 1000;
