@@ -179,27 +179,32 @@ describe.each(['voice', 'MCP'])('an assistant logs a dose of a planned medicine 
         // bd med-8tj5: a schedule the planner cannot use was stored and never rang,
         // or rang at another time ("25:00" at 01:00).
         const json = (type, times, days) => JSON.stringify({ type, times, days });
-        it.each([
+        // In a loop: a page per example is more than the test worker's memory holds.
+        const UNPLANNABLE = [
             '', '08:00,20:00', '08:00, 20:00', 'daily at 9', '9am', '25:00', '24:00', '09:60', '09:0x', '0x:10', '-1:00', ' 9:00', '09:00:30',
             'null', '5', '[]', '"09:00"', '{}',
             '{"times":["09:00"]}', json('Daily', ['09:00']), json('monthly', ['09:00']),
             json('daily'), json('daily', []), json('daily', '09:00'), json('daily', [900]),
             ...['9am', '', '25:00', '09:0x', '09.30', '08:00, 20:00', '09:00:30'].map((t) => json('daily', ['08:00', t])),
-            json('as_needed', ['09:00']), json('daily', ['09:00'], [1, 4]),json('daily', ['09:00'], 'Mon'),
+            ...[['09:00'], '09:00', 900, {}].map((times) => json('as_needed', times)),
+            json('daily', ['09:00'], [1, 4]), json('daily', ['09:00'], 'Mon'),
             json('weekly', ['09:00']), json('weekly', ['09:00'], []), json('weekly', [], [1]), json('weekly', ['09:00', '9pm'], [1]),
             ...['Mon', '1', 7, -1, 1.5, null].map((d) => json('weekly', ['09:00'], [1, d])),
-        ])('a schedule the app cannot plan is refused, new or changed, and nothing is stored: %s', async (schedule) => {
+        ];
+        it('a schedule the app cannot plan is refused, new or changed, and nothing is stored', async () => {
             const rows = () => Promise.all(['medication', 'medsched', 'stock'].map((type) => env.records.list(type)));
             const was = await rows();
-            const refused = [await call('medications.create', { name: 'Metformin', dosage: '1g', schedule })];
-            if (schedule) refused.push(await update({ dosage: '20mg', schedule })); // '' is left out
-            for (const { error, result } of refused) {
-                expect(result).toBeUndefined();
-                expect(error.message).toMatch(/^Nothing was saved: schedule must be a JSON-encoded string/);
-                expect(error.message).toContain('{"type":"daily","times":["09:00","21:00"]}');
-                expect(error.message).toContain('{"type":"weekly","days":[1,4],"times":["09:00"]}');
+            for (const schedule of UNPLANNABLE) {
+                const refused = [await call('medications.create', { name: 'Metformin', dosage: '1g', schedule })];
+                if (schedule) refused.push(await update({ dosage: '20mg', schedule })); // '' is left out
+                for (const { error, result } of refused) {
+                    expect(result, schedule).toBeUndefined();
+                    expect(error.message, schedule).toMatch(/^Nothing was saved: schedule must be a JSON-encoded string/);
+                    expect(error.message).toContain('{"type":"daily","times":["09:00","21:00"]}');
+                    expect(error.message).toContain('{"type":"weekly","days":[1,4],"times":["09:00"]}');
+                }
+                expect(await rows(), schedule).toEqual(was);
             }
-            expect(await rows()).toEqual(was);
         });
 
         it.each([
