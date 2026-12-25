@@ -588,6 +588,9 @@ class Notifications(private val activity: Activity, private val diag: (String) -
                 strings(it.optJSONArray("medIds")).containsAll(strings(row.optJSONArray("medIds")))
         }
 
+        /** The stored rows whose time came since [from]. */
+        internal fun dueSince(c: Context, from: Long) = objects(rows(c)).filter { it.optLong("fireAtUnix") in from..System.currentTimeMillis() / 1000 + SLACK }
+
         /**
          * Undo of a widget Take that silenced [row]: back in the list as due now, so [Fire] posts it once, also after
          * a restart. Not another vault's, not one missed by more than [STALE], not for doses since taken, skipped or snoozed
@@ -598,7 +601,8 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             val now = System.currentTimeMillis() / 1000
             val rows = rows(c)
             val from = s.getLong(POSTED, 0) + 1
-            if (s.getString(HOST, null) != host || row.optLong("fireAtUnix") < now - STALE || soon(rows, row, maxOf(from, now - STALE), now)) return
+            if (s.getString(HOST, null) != host || row.optLong("fireAtUnix") < now - STALE) return
+            if (soon(rows, row, maxOf(from, now - STALE), now)) return arm(c).let {} // no alarm when a full phone lost the mark
             val back = JSONObject(row.toString()).put("fireAtUnix", maxOf(now, from)).put(AGAIN, true)
             val open = queued(s, host).fold(JSONArray().put(back)) { list, a -> edit(list, a, emptySet()) }
             if (open.length() == 0) return

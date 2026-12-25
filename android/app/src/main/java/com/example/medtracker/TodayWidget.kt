@@ -253,7 +253,11 @@ class TodayWidget : AppWidgetProvider() {
             val (undone, left) = all.partition { it.getLong("slotUnix") == slot && it.getLong("atMs") == at }
             // Before the press goes: ended in between, it is silenced once more and the next Undo has it again.
             // Not if one of its doses was taken elsewhere since (settle): its text names that one too.
-            undone.forEach { p -> p.optJSONObject(SILENCED)?.takeIf { covers(p, it) }?.let { Notifications.again(c, p.getString("host"), it) } }
+            // Not on the press after a write a full phone refused and a restart: then it is still among the stored rows.
+            undone.forEach { p ->
+                val row = p.optJSONObject(SILENCED) ?: Notifications.dueSince(c, p.getLong("atMs") / 1000).lastOrNull { covers(p, it) }
+                if (row != null && covers(p, row)) Notifications.again(c, p.getString("host"), row)
+            }
             if (left.size < all.size) Log.i("TodayWidget", "undo stored=${save(c, left, undoable = true)}")
             refresh(c)
         }

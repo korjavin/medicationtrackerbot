@@ -820,6 +820,33 @@ class TodayWidgetTest {
         }
     }
 
+    /** The phone is full when the reminder is silenced, then the process ends: neither file has it, or only the mark. */
+    @Test
+    fun undoBringsTheReminderBackWhenAFullPhoneCouldNotNoteIt() {
+        shadowOf(c.getSystemService(NotificationManager::class.java)).setNotificationsEnabled(true)
+        for (both in listOf(false, true)) {
+            TodayWidget.clock = System::currentTimeMillis
+            assertEquals(true, TodayWidget.set(c, "a.test", list()))
+            take()
+            Notifications.schedule(c, "a.test", JSONArray().put(reminder("s:$now", system + 3, "m")))
+            full(de = false) { if (both) full(de = true) { fire() } else fire() }
+            restart()
+            assertFalse("not noted", presses.readText().contains("silenced"))
+            assertEquals(emptyList<String>(), shade)
+            TodayWidget.clock = { System.currentTimeMillis() + 2000 }
+            undo()
+            assertTrue("armed", shadowOf(c.getSystemService(AlarmManager::class.java)).scheduledAlarms
+                .any { shadowOf(it.operation).savedIntent.component?.className == Notifications.Fire::class.java.name })
+            fire()
+            assertEquals(listOf("s:$now"), shade)
+            emptyShade()
+            fire()
+            assertEquals("once", emptyList<String>(), shade)
+            Notifications.clear(c)
+            schedule()
+        }
+    }
+
     private fun undoAgainAndFire() {
         send(Intent(c, TodayWidget::class.java).setAction("com.example.medtracker.WIDGET_UNDO").putExtra("slot", noon).putExtra("at", noon * 1000))
         fire()
