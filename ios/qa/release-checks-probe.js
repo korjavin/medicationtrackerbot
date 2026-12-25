@@ -158,6 +158,9 @@
         out.permission = await raw('notifications.requestPermission');
     }
 
+    // The test types the name, "QA Course <its slot>": this run's own.
+    const course = async () => (await window.apiCallDirect('/api/medications', 'GET')).find((m) => m.name.startsWith(COURSE));
+
     function fill(selector, value) {
         const el = document.querySelector(selector);
         el.value = value;
@@ -192,7 +195,7 @@
         out.endShown = text(document.getElementById('med-end-date-value'));
         out.phase = 'form';
         await until('Save', async () => {
-            const med = (await window.apiCallDirect('/api/medications', 'GET')).find((m) => m.name === COURSE);
+            const med = await course();
             if (med) out.course = { schedule: med.schedule, end_date: med.end_date };
             return med;
         }, 5 * 60000);
@@ -204,8 +207,9 @@
     async function watch() {
         const rows = async (op, name) => (await raw(op)).filter((r) => r.body.includes(name))
             .map((r) => Number(/^s:(\d+)$/.exec(r.tag)?.[1])).map((s) => `${day(s * 1000)} ${time(s * 1000)}`);
+        const { name: mine } = await until('the course', course);
         for (;;) {
-            for (const [key, name] of [['courseRows', COURSE], ['controlRows', CONTROL]]) {
+            for (const [key, name] of [['courseRows', mine], ['controlRows', CONTROL]]) {
                 out[key] = {
                     pending: [...new Set(await rows('notifications.qaPending', name))].sort(),
                     delivered: [...new Set(await rows('notifications.qaDelivered', name))].sort(),

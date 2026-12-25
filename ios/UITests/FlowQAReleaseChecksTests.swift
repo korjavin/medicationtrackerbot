@@ -83,10 +83,15 @@ final class FlowQAReleaseChecksTests: XCTestCase {
         let today = try XCTUnwrap(form["today"] as? String), tomorrow = try XCTUnwrap(form["tomorrow"] as? String)
         try tap("name", "a tap on the name opened no keyboard") { _ in self.app.keyboards.firstMatch.exists }
         QA.dismissKeyboardTip(app)
-        app.typeText("QA Course")
-        try probe("the name was not typed", timeout: 60) { Self.dict(Self.dict($0["targets"])["name"])["value"] as? String == "QA Course" }
+        let name = "QA Course \(Int(slot))" // this run's own: a reminder of an earlier one is not taken for it
+        app.typeText(name)
+        try probe("the name was not typed", timeout: 60) { Self.dict(Self.dict($0["targets"])["name"])["value"] as? String == name }
         shot("form")
         try tap("save", "Save did not keep the course") { $0["course"] != nil && $0["formOpen"] as? Bool == false }
+        let saved = Self.dict(try probe("no saved course") { $0["course"] != nil }["course"])
+        try need((saved["end_date"] as? String)?.hasPrefix(today) == true
+                 && saved["schedule"] as? String == "{\"type\":\"daily\",\"times\":[\"\(Self.clock(slot))\"]}",
+                 "not saved as a daily \(Self.clock(slot)) ending \(today): \(QA.json(saved))")
 
         // The control medicine, the same but without an end, shows that the
         // phone is scheduled through tomorrow; both come in one schedule.
@@ -103,16 +108,21 @@ final class FlowQAReleaseChecksTests: XCTestCase {
 
         app.terminate()
         try need(app.wait(for: .notRunning, timeout: 30), "the app did not exit")
-        let banner = springboard.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'QA Course'")).firstMatch
-        let rang = banner.waitForExistence(timeout: max(0, slot - Date().timeIntervalSince1970) + 120)
+        let banner = springboard.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", name)).firstMatch
+        var rang = banner.waitForExistence(timeout: max(0, slot - Date().timeIntervalSince1970) + 120)
+        if !rang { // a missed banner is in the notification centre, until the app's next start tidies it
+            springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.01))
+                .press(forDuration: 0.1, thenDragTo: springboard.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.7)))
+            rang = banner.waitForExistence(timeout: 30)
+        }
         shot("rang")
+        XCTAssertTrue(rang, "the reminder of \(dose) did not ring")
 
         try launch("course-after")
         let after = try probe("the reminders were not read again", timeout: 120) {
             ($0["reads"] as? Int ?? 0) >= 5 && Self.rows($0, "controlRows", "pending").contains(controlDoses[1])
         }
         attach(after, "after")
-        XCTAssertTrue(rang || Self.rows(after, "courseRows", "delivered").contains(dose), "the reminder of \(dose) did not ring: \(QA.json(after))")
         let other = (Self.rows(after, "courseRows", "pending") + Self.rows(after, "courseRows", "delivered")).filter { $0 != dose }
         XCTAssertEqual(other, [], "the course has reminders after its last day: \(QA.json(after))")
     }
