@@ -188,8 +188,8 @@ describe('inbox.js — one mailbox key per account', () => {
         expect([await b.key(), mailbox.publicKey]).toEqual([key, await publicOf(key)]);
     });
 
-    it('a key in a change that cannot be read is not known, so no other one is made', async () => {
-        await accountWithKey();
+    // Every key change so far reaches a pulling device damaged.
+    const garbleKeyChanges = () => {
         const good = server.fetch;
         server.fetch = async (url, init) => {
             const res = await good(url, init);
@@ -198,6 +198,18 @@ describe('inbox.js — one mailbox key per account', () => {
             body.ops.forEach((op) => { if (op.record_type_tag.startsWith('inboxkey:')) op.ct = btoa('garbled ciphertext'); });
             return new Response(JSON.stringify(body));
         };
+        return () => { server.fetch = good; vi.stubGlobal('fetch', good); };
+    };
+    const writeWeights = async (d, n, from = 0) => {
+        d.use();
+        for (let i = from; i < from + n; i += 1) {
+            await d.sync.writeRecord(ctx, 'weight', { recordId: `w-${i}`, clientTs: 1 + i, deleted: false, weight: 70 }, undefined, { flush: false });
+        }
+    };
+
+    it('a key in a change that cannot be read is not known, so no other one is made', async () => {
+        await accountWithKey();
+        garbleKeyChanges();
         const b = await open();
         await b.pull();
         expect(await b.ensure()).toBeNull();
@@ -205,14 +217,59 @@ describe('inbox.js — one mailbox key per account', () => {
 
         // Nor does this device make its store the account's saved state.
         const had = server.snapshots.length;
-        for (let i = 0; i < 510; i += 1) {
-            await b.sync.writeRecord(ctx, 'weight', { recordId: `w-${i}`, clientTs: 1 + i, deleted: false, weight: 70 }, undefined, { flush: false });
-        }
+        await writeWeights(b, 510);
         await b.pull();
         await b.pull();
         expect(await b.ensure()).toBeNull();
         expect([server.snapshots.length, mailbox.puts]).toEqual([had, 0]);
-    });
+
+        // 2000 changes later it counts as lost: one saved state, then a new key.
+        await writeWeights(b, 1500, 510);
+        await b.pull();
+        expect(server.snapshots).toHaveLength(had + 1);
+        await b.pull();
+        await b.ensure();
+        expect([mailbox.puts, mailbox.publicKey]).toEqual([1, await publicOf(await b.key())]);
+    }, 30000);
+
+    it('a device that holds the key compacts, also after a key change it could not read', async () => {
+        const key = await accountWithKey();
+        const b = await open();
+        await b.pull();
+        expect(await b.key()).toBe(key);
+        const c = await open();
+        await c.pull();
+        await c.sync.writeRecord(ctx, 'inboxkey', { recordId: 'inboxkey', clientTs: 2, deleted: false, privateKey: key });
+        expect(await c.sync.flushConfirmed(ctx)).toBe(true);
+        const repair = garbleKeyChanges();
+        vi.stubGlobal('fetch', server.fetch);
+        await b.pull();
+        expect((await b.sync.getSyncStatus(ctx)).inboxKeyUnread).toBe(true);
+        repair();
+        const had = server.snapshots.length;
+        await writeWeights(b, 510);
+        await b.pull();
+        expect(server.snapshots).toHaveLength(had + 1);
+    }, 30000);
+
+    it('a restore on that device lifts the wait: it makes a key and compacts again', async () => {
+        await accountWithKey();
+        garbleKeyChanges();
+        const b = await open();
+        await b.pull();
+        expect(await b.ensure()).toBeNull();
+        const { uploadStore } = await import('./helpers/two-devices.js');
+        expect(await uploadStore(b.sync, ctx)).toBe('synced');
+        await b.pull();
+        const had = server.snapshots.length;
+        await writeWeights(b, 510);
+        const later = Date.now() + 24 * 3600_000; // past the pause between two saved states
+        vi.spyOn(Date, 'now').mockReturnValue(later);
+        await b.pull(); // still without a key, so only the restore can have lifted it
+        expect(server.snapshots).toHaveLength(had + 1);
+        await b.ensure();
+        expect([mailbox.puts, mailbox.publicKey]).toEqual([1, await publicOf(await b.key())]);
+    }, 30000);
 
     it.each([['smallest', 0], ['largest', 1 - 2 ** -53]])('a new key never ties with the whole number of an older build (%s fraction)', async (_what, random) => {
         const at = Date.parse('2026-12-01T08:00:00Z');
