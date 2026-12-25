@@ -126,7 +126,7 @@ class Attest(private val context: Context) {
     private suspend fun enroll(args: JSONObject): JSONObject {
         if (!supported) throw Failure("unsupported")
         val challenge = AttestWire.bytes(args.opt("challenge")) ?: throw Failure("invalid base64")
-        val alias = withContext(Dispatchers.IO) { usableAlias() ?: newKey() }
+        val alias = withContext(Dispatchers.IO) { key() }
         val spki = withContext(Dispatchers.IO) { keyStore().getCertificate(alias).publicKey.encoded }
         val keyId = AttestWire.keyId(spki)
         val hash = AttestWire.requestHash(challenge, keyId, spki)
@@ -138,7 +138,7 @@ class Attest(private val context: Context) {
             provider = null
             integrityToken(hash)
         }
-        withContext(Dispatchers.IO) { prefs.edit().putString(ATTESTED, alias).commit() }
+        withContext(Dispatchers.IO) { attested(alias) }
         val std = Base64.getEncoder()
         return JSONObject().put("kind", "android").put("keyId", keyId)
             .put("publicKey", std.encodeToString(spki)).put("integrityToken", token)
@@ -182,6 +182,12 @@ class Attest(private val context: Context) {
 
     /** The stored alias while the Keystore still holds its key (it is gone after a restore). */
     private fun usableAlias(): String? = prefs.getString(ALIAS, null)?.takeIf { keyStore().containsAlias(it) }
+
+    internal fun key(): String = usableAlias() ?: newKey()
+
+    internal fun attested(alias: String) {
+        prefs.edit().putString(ATTESTED, alias).commit()
+    }
 
     /** A fresh P-256 signing key under the next alias; the previous one is dropped. */
     private fun newKey(): String {
