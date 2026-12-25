@@ -2136,7 +2136,6 @@ function _setMedConfirmView(view, ...note) {
     if (doses) return;
     document.getElementById('med-confirm-state').classList.add('hidden');
     document.getElementById('med-confirm-list').replaceChildren();
-    window.PushModalState.clear();
 }
 
 // A tapped reminder while the account is asked what other devices logged. The

@@ -629,6 +629,16 @@ describe('handleDeepLinks – push-action query params', () => {
       expect(shown('weight-modal')).toBe(true);
     });
 
+    it('a workout sheet under the answer keeps its session', async () => {
+      doses = { 1: { state: 'taken', takenAt: new Date(2026, 2, 1, 8, 5).toISOString() } };
+      env.window.PushModalState.openWorkoutStart({ sessionId: 7 });
+      tap('1');
+      land(true);
+      await vi.advanceTimersByTimeAsync(600);
+      expect(shown('med-confirm-modal')).toBe(true);
+      expect(env.window.PushModalState.getWorkoutSessionId()).toBe(7);
+    });
+
     it('another link during the check ends it: no take sheet over that page', async () => {
       doses = { 1: { state: 'due' } };
       tap('1');
