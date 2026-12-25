@@ -4808,6 +4808,8 @@ describe('a course\'s first and last day are planned in full', () => {
                 .toMatchObject({ start_date: '2099-12-30', end_date: '2099-12-31' });
             expect(await stored()).toEqual([`2099-12-30T00:00${offset}`, `2099-12-31T23:59${offset}`]);
             expect(await doses(timeZone)).toEqual(LAST_DAYS);
+            const reminders = computeReminderHorizon({ medications: await env.records.list('medication'), timeZone, now: NOW });
+            expect(reminders.filter((e) => e.kind === 'medication').map((e) => local(e.fireAtUnix * 1000, timeZone))).toEqual(LAST_DAYS);
             await window.loadMeds();
             const day = (d) => new Date(2099, 11, d).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
             expect(document.querySelector('.wg-section[data-group="scheduled"]').textContent).toContain(`${day(30)} – ${day(31)}`);
@@ -4878,7 +4880,7 @@ describe('a course\'s first and last day are planned in full', () => {
         });
 
         it.each(ZONES)('on its last day an old course gets the rest of that day too (%s)', async (timeZone, offset) => {
-            const got = await resave(timeZone, Date.parse('2026-12-31T17:00:00Z'), { start: '2026-12-29T00:00:00.000Z', end: '2026-12-31T00:00:00Z' });
+            const got = await resave(timeZone, Date.parse('2026-12-31T17:00:00Z'), { start: '2026-12-29T00:00:00.000Z', end: '2026-12-31T00:00:00.000Z' });
             expect((await stored())[1]).toBe(`2026-12-31T23:59${offset}`);
             expect(got.removed).toEqual([]);
             // West of UTC the old end was already the evening before (19:00), so that evening's dose comes back too.
@@ -4957,10 +4959,14 @@ describe('a course\'s first and last day are planned in full', () => {
         });
 
         it.each(ZONES)('a day picked anew is the whole day, whatever was stored (%s)', async (timeZone, offset) => {
+            let sent;
             await resave(timeZone, Date.parse('2026-12-30T17:00:00Z'), { start: '2026-12-29T00:00:00.000Z', end: '2027-01-01T04:59:59Z' }, (document) => {
+                sent = vi.spyOn(env.window, 'offlineAwareApiCall');
                 document.getElementById('med-start-date').value = '2026-12-28';
                 document.getElementById('med-end-date').value = '2027-01-02';
             });
+            expect(sent.mock.calls.find(([path, method]) => path.startsWith('/api/medications/') && method === 'POST')[2])
+                .toMatchObject({ start_date: '2026-12-28', end_date: '2027-01-02' });
             expect(await stored()).toEqual([`2026-12-28T00:00${offset}`, `2027-01-02T23:59${offset}`]);
         });
     });
