@@ -169,8 +169,11 @@ class Notifications(private val activity: Activity, private val diag: (String) -
         return true
     }
 
-    /** MainActivity.onPause: a settings screen this opened may be covering the app now. */
-    fun onPause() = back.paused()
+    /** MainActivity.onPause: a settings screen this opened may be covering the app now. A tapped reminder has left the shade by now. */
+    fun onPause() {
+        back.paused()
+        prune(activity)
+    }
 
     /**
      * MainActivity.onResume: the user came back from a settings screen. Not the resume right after
@@ -274,8 +277,8 @@ class Notifications(private val activity: Activity, private val diag: (String) -
         private const val SHOWN = "shown"
         /** The package's lastUpdateTime [restore] has dealt with; none = the version before had no [SHOWN]. */
         private const val RESTORED = "restoredFor"
-        /** How far back [restore] trusts [ROWS] without [SHOWN]. */
-        private const val DAY = 86_400L
+        /** How far back [restore] goes by [ROWS] without [SHOWN]: as long as the page keeps a dose's reminder open (web/domain/reminders.js). */
+        private const val WEEK = 7 * 86_400L
         private const val SLACK = 5L
         /** Rows missed by more than this (the phone was off) are dropped, not posted late. */
         private const val STALE = 3600L
@@ -659,7 +662,7 @@ class Notifications(private val activity: Activity, private val diag: (String) -
          * back what was there, without a sound (updates are installed at night). Once: the update is marked first, and
          * a full phone that refuses the mark gets nothing. Not a reminder a saved widget Take covers; taken, skipped
          * and snoozed ones have left [SHOWN] and [ROWS] already. With notifications off nothing was in the shade and nothing comes.
-         * The first update from a version without [SHOWN] goes by the rows that have rung since the boot, a day back at
+         * The first update from a version without [SHOWN] goes by the rows that have rung since the boot, a week back at
          * most: it can't tell one swiped away, nor know one the page's last list has dropped.
          */
         fun restore(c: Context) {
@@ -670,7 +673,7 @@ class Notifications(private val activity: Activity, private val diag: (String) -
                 if (before == update) return prune(c)
                 val host = s.getString(HOST, null)
                 val now = System.currentTimeMillis() / 1000
-                val from = maxOf(now - DAY, now - SystemClock.elapsedRealtime() / 1000)
+                val from = maxOf(now - WEEK, now - SystemClock.elapsedRealtime() / 1000)
                 val was = if (before != 0L) inShade(s) else
                     latestPerTag(objects(rows(c)).filter { it.has("tag") && it.optLong("fireAtUnix") in from..s.getLong(POSTED, 0) })
                 val open = if (host == null || !notifying(c)) emptyList() else was.filterNot { TodayWidget.silences(c, host, it) }

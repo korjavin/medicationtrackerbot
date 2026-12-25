@@ -644,6 +644,11 @@ class NotificationsTest {
         Notifications.restore(c)
         assertEquals("tapped, then the app started", setOf("bp:1700000000"), update())
 
+        rang(med(now - 5, tag = "s:1"), measure(now - 5))
+        nm.cancel("s:1", 0)
+        Notifications(Robolectric.buildActivity(PermissionActivity::class.java).setup().get()) { "a.test" }.onPause()
+        assertEquals("tapped with the app running, left before its page sent a list", setOf("bp:1700000000"), update())
+
         rang(med(now - 5, tag = "s:1"))
         Notifications.clear(c)
         assertEquals("another account, or erased", emptySet<String>(), update())
@@ -671,14 +676,14 @@ class NotificationsTest {
             ShadowSystemClock.advanceBy(up)
             val now = System.currentTimeMillis() / 1000
             val rows = listOf(med(now - 7200, tag = "s:1", body = "first"), med(now - 3600, tag = "s:1", body = "repeat"), med(now + 60, tag = "s:1"),
-                med(now - 30 * 3600, tag = "s:2"), med(now - 60, tag = "s:3"), med(now - 3600, tag = "s:4").apply { remove("tag") })
+                med(now - 8 * 86_400, tag = "s:2"), med(now - 30 * 3600, tag = "s:5", body = "yesterday"), med(now - 60, tag = "s:3"), med(now - 3600, tag = "s:4").apply { remove("tag") })
             prefs.edit().remove("restoredFor").putString("host", "a.test").putString("rows", JSONArray(rows).toString()).putLong("postedThrough", now - 600).commit()
             pkg.lastUpdateTime += 1000
             Notifications.restore(c)
             return nm.activeNotifications.associate { it.tag to it.notification.extras.getString(Notification.EXTRA_TEXT) }
         }
         assertEquals("the phone started after they rang: the shade was empty", emptyMap<String?, String?>(), first(Duration.ofMinutes(30)))
-        assertEquals("not a day-old one, nor one that has not rung", mapOf<String?, String?>("s:1" to "repeat"), first(Duration.ofDays(3)))
+        assertEquals("not one over a week old, nor one that has not rung", mapOf<String?, String?>("s:1" to "repeat", "s:5" to "yesterday"), first(Duration.ofDays(9)))
         nm.cancelAll()
         Notifications.restore(c)
         assertEquals("once", 0, nm.activeNotifications.size)

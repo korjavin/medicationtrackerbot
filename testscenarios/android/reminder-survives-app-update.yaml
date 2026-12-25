@@ -14,7 +14,7 @@ invariants:
   - A reminder of a dose taken, skipped or snoozed does not come back with an update; a snoozed one comes at the end of its snooze
   - A reminder swiped away does not come back with an update
   - Nothing comes back after the account was left or the phone's data erased, or while notifications are off
-  - "Known limits: the first update from version 1.0 can bring back one swiped away, and does not know one that rang more than a day ago or that rang before the app was last opened; notices that are not about a dose, measurement or workout are not put back"
+  - "Known limits: the first update from version 1.0 can bring back one swiped away, and does not know one that rang more than a week ago or that rang before the app was last opened; notices that are not about a dose, measurement or workout are not put back"
 covered_by:
   android: manual  # partial: NotificationsTest anUpdatePutsBackWhatWasInTheShadeOnce, theFirstUpdateGoesByTheRowsThatHaveRung; android/qa/scenarios/update-reminders.mjs does the steps with real updates from 1.0 on an emulator; not covered: a real phone, an update from Google Play
 source: [med-7o4h]

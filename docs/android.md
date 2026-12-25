@@ -487,7 +487,7 @@ section, url}`, the last one the "Open the app to keep reminders running" notice
   the shade (bd med-7o4h): the new version's first process, which Android starts by itself, puts back the
   reminders with a tag that were in it (`shown` in the reminders file), silently and once per
   update (`restoredFor`). A swipe, a tap, a button and the page's `openTags` take one off that list. The first
-  update from 1.0, which kept no such list, goes by the stored rows that rang since the boot, a day back at most: it may
+  update from 1.0, which kept no such list, goes by the stored rows that rang since the boot, a week back at most (as long as the page keeps a dose open): it may
   bring back one swiped away, and misses one whose row a later list from the page has dropped. Notifications post on the high-importance
   **Reminders** channel; switching that channel off counts as `denied`, and
   Enable opens its settings.
