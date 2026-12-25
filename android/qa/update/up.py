@@ -754,8 +754,9 @@ def row_open():
     adb('uninstall', PKG); sh('rm -rf /sdcard/Download/*'); clock('2026-12-25 09:30:00'); install(OLD); start(); firstrun(); allow_reminders()
     addmed('Biotin', '5mg', '10:02', stock='20'); addmed('Zinc', '5mg', '10:03', stock='20'); addmed('Aspirin', '100mg', '10:04'); addmed('Folate', '5mg', '10:05'); addmed('Doxy', '100mg', '10:40')
     sh('input keyevent KEYCODE_HOME'); clock('2026-12-25 10:01:30')
-    for name, hm in (('Biotin', '10:02'), ('Zinc', '10:03'), ('Aspirin', '10:04'), ('Folate', '10:05')): waitring(name, hm)
-    opened(False); take('Biotin'); tb = now(); closeapp()
+    # The app is opened before the open ones ring: 1.0 forgets a rung reminder at the next start (known limit of med-7o4h, shown by 51760070922).
+    waitring('Biotin', '10:02'); opened(False); take('Biotin'); tb = now(); closeapp()
+    for name, hm in (('Zinc', '10:03'), ('Aspirin', '10:04'), ('Folate', '10:05')): waitring(name, hm)
     shadebtn('Zinc', 'Take'); tz = now(); collapse(); time.sleep(3)
     had = sorted(t for t, _ in posted()); log('SHADE before', posted())
     sh('cmd statusbar expand-notifications'); time.sleep(2); shot('shade-before'); collapse()
@@ -775,7 +776,11 @@ def row_open():
     v, _, _ = backup('after'); t, s = med(v, 'Biotin'); check(len(t) == 1 and abs(t[0] - tb) < 90 and s == 19, 'taken in the app before the update: one record, stock down by one', (t, tb, s))
     t, s = med(v, 'Zinc'); check(len(t) == 1 and abs(t[0] - tz) < 90 and s == 19, 'taken on the reminder before the update: one record at the time of the tap, stock down by one', (t, tz, s))
     check(not med(v, 'Aspirin')[0] and not med(v, 'Folate')[0], 'the open doses are still open')
-    take('Aspirin'); time.sleep(3); check(slot('10:04') not in [t for t, _ in posted()], 'an open one taken in 1.1 leaves the shade', posted())
+    # A second update (1.1 over itself), the app opened since the reminders rang: from 1.1 on they must come back.
+    closeapp(); had2 = sorted(t for t, _ in posted()); m2 = len(catlines()); install(NEW, '-r'); time.sleep(30); has2 = sorted(t for t, _ in posted()); sh('cmd statusbar expand-notifications'); time.sleep(2); shot('shade-second-update'); collapse()
+    check(had2 == has2 == [slot('10:04'), slot('10:05'), slot('10:40')], 'second update, app opened before it without a Take: the three open reminders are back', f'{had2} -> {has2}')
+    check(not [t for t in had2 if alerts(m2, t)], 'second update: without a sound')
+    shadebtn('Aspirin', 'Take'); collapse(); time.sleep(3); check(slot('10:04') not in [t for t, _ in posted()], 'an open one taken in 1.1 leaves the shade', posted())
     check(not [t for _, t in enq(mark) if t in (slot('10:02'), slot('10:03'))], 'still nothing for the taken ones after the app was opened')
 
 
