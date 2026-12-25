@@ -45,7 +45,7 @@ export default async function talkback(ctx) {
     note(`=== services: ${list.join(' ') || 'none'}; touch exploration ${(await shell('dumpsys accessibility')).match(/touchExplorationEnabled=\w+/)?.[0]}`);
   };
   const emu = (...a) => execFileSync('adb', ['emu', 'event', 'mouse', ...a.map(String)], { timeout: 10_000 });
-  const finger = async (x, y) => { emu(x, y, 0, 1); await sleep(40); emu(x, y, 0, 0); };
+  const finger = async (x, y, ms = 40) => { emu(x, y, 0, 1); await sleep(ms); emu(x, y, 0, 0); };
   const doubleTap = async (x, y) => { await finger(x, y); await sleep(60); await finger(x, y); };
 
   let page;
@@ -91,30 +91,35 @@ export default async function talkback(ctx) {
     await ctx.waitLocalReady(page);
   };
 
-  /** Touch (reads), double tap (presses), away and back (reads the new state), double tap (back). `after` runs behind each press. */
-  const listen = async (name, sel, elsewhere, after) => {
+  /**
+   * Touch and hold (reads), double tap (presses), away and back (reads the new state), double tap (back). Each up to
+   * 3 times until it took: the toggle's name was read, the page's state changed. `after` runs behind each press.
+   */
+  const listen = async (name, sel, elsewhere, { after, spoken = name } = {}) => {
     const s = (r.said[name] = []);
-    const xy = await at(sel);
-    const say = async (what, fn, ms) => {
-      const before = await state(sel);
-      const said = await during('QaTts', fn, ms);
-      s.push({ what, before, now: await state(sel), said });
-      note(`${name} | ${what} | page: ${before} → ${s.at(-1).now} | said: ${JSON.stringify(said)}`);
+    const say = async (what, fn, took, ms) => {
+      for (let i = 1; i <= 3; i++) {
+        const before = await state(sel);
+        const said = await during('QaTts', fn, ms);
+        const e = { what, before, now: await state(sel), said };
+        s.push(e);
+        note(`${name} | ${what}${i > 1 ? ` (try ${i})` : ''} | page: ${before} → ${e.now} | said: ${JSON.stringify(said)}`);
+        if (took(e)) return;
+      }
+      note(`${name} | ${what}: never took`);
+      r.failed = true;
     };
-    const press = async () => { await doubleTap(...xy); if (after) await after(); };
-    await say('touch', () => finger(...xy));
-    await say('double tap', press);
-    await say('away', () => finger(...elsewhere), 3500);
-    await say('touch', () => finger(...xy));
-    await say('double tap', press);
-    await say('away', () => finger(...elsewhere), 3500);
-    await say('touch', () => finger(...xy));
-    if (new Set(s.map((e) => e.now)).size < 2) throw new Error(`${name}: the double tap changed nothing`);
+    const touch = () => say('touch', async () => finger(...(await at(sel)), 800), (e) => e.said.join(' ').includes(spoken));
+    const press = () => say('double tap', async () => { await doubleTap(...(await at(sel))); if (after) await after(); }, (e) => e.now !== e.before);
+    const away = () => say('away', () => finger(...elsewhere, 800), () => true, 3500);
+    await touch(); await press(); await away();
+    await touch(); await press(); await away();
+    await touch();
   };
   const dump = async (what) => {
     const got = await during('QaA11y', () => shell(`am broadcast -a ${pkg}.QA_A11Y -p ${pkg}`), 6000);
     note(`--- nodes, ${what}`);
-    got.filter((l) => /^(NODE|DUMP)/.test(l)).forEach((l) => note(l));
+    got.filter((l) => /^DUMP|^NODE.*checkable=true/.test(l)).forEach((l) => note(l));
   };
   const each = async (name, fn) => { try { await ctx.step(name, fn); } catch (e) { note(`FAILED ${name}: ${e.message}`); await ctx.shot(`failed-${name.replace(/\W+/g, '-')}`); r.failed = true; } };
 
@@ -138,7 +143,8 @@ export default async function talkback(ctx) {
     if (!(await read('QaTts')).length) throw new Error('TalkBack said nothing');
   });
   await each('first-run tick (aria-pressed)', async () => {
-    await listen('first-run tick', '[data-firstrun-feature]', [540, 300]);
+    const label = await page.evaluate(() => document.querySelector('[data-firstrun-feature]').textContent.slice(0, 5));
+    await listen('first-run tick', '[data-firstrun-feature]', await at('[data-firstrun-feature]:nth-child(3)'), { spoken: label });
     await ctx.shot('firstrun');
   });
   await each('Track stock', async () => {
@@ -166,9 +172,13 @@ export default async function talkback(ctx) {
     await page.evaluate(() => document.getElementById('settings-local-lock').scrollIntoView({ block: 'center' }));
     await sleep(4000);
     const credential = async () => { await sleep(4000); await shell(`input text ${PIN}`); await shell('input keyevent KEYCODE_ENTER'); await sleep(4000); };
-    await listen('App lock', '#settings-local-lock-toggle', [540, 200], credential);
+    await listen('App lock', '#settings-local-lock-toggle', [136, 232], { after: credential });
     note(`lock.status ${JSON.stringify(await page.evaluate(() => window.LocalNotifications.__native.call('lock.status')))}`);
     await ctx.shot('app-lock');
+    // Is the page still there for TalkBack behind the PIN screen, without a reload?
+    await services([TB, PROBE]);
+    await dump('App lock page after the PIN screens, no reload');
+    await services([TB]);
   });
   await shell(`locksettings clear --old ${PIN}`);
 
