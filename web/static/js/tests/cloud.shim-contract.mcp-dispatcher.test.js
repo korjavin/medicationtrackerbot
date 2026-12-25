@@ -218,9 +218,11 @@ describe.each(['voice', 'MCP'])('an assistant logs a dose of a planned medicine 
         it('the answer names only what is stored, and early on a due dose adds nothing', async () => {
             expect((await take(MORNING, { early: true })).result.result.tell_user).toBeUndefined();
             await call('medications.doses.act', { action: 'skip', occ_ids: [EVENING] });
-            const res = await take(EVENING, { early: true });
-            expect(res.result.result).toMatchObject({ updated: 0 });
-            expect(res.result.result.tell_user).toBeUndefined();
+            for (const id of [EVENING, `intake-1-${at(21) / 1000}`]) { // skipped; not planned at all
+                const res = await take(id, { early: true });
+                expect(res.result.result).toMatchObject({ updated: 0 });
+                expect(res.result.result.tell_user).toBeUndefined();
+            }
         });
 
         it('a failed look-up for the sentence does not fail a dose that is stored', async () => {
@@ -263,6 +265,7 @@ describe.each(['voice', 'MCP'])('an assistant logs a dose of a planned medicine 
             await plan(3, 'Metformin', '08:50');
             await plan(4, 'Aspirin', '07:30');
             await env.records.put('medication', { ...med(5, 'Old', { type: 'daily', times: ['07:45'] }), clientTs: 2, archived: true });
+            await env.records.put('intake', { recordId: `intake-5-${at(7, 45) / 1000}`, clientTs: 1, deleted: false, medication_id: 5, scheduled_at: iso(at(7, 45)), taken_at: null, status: 'PENDING', snoozed_until: null, source: 'schedule' });
             const { error } = await next();
             const spots = [`intake-4-${at(7, 30) / 1000}, planned for ${iso(at(7, 30))} (Aspirin)`, `${MORNING}, planned for ${iso(at(8))} (Lisinopril)`, `Still ahead: intake-3-${at(8, 50) / 1000}`]
                 .map((text) => error.message.indexOf(text));

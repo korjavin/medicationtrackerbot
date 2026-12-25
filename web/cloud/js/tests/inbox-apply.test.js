@@ -4506,6 +4506,21 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
                     expect(p.replies()).toEqual([DONE_TEXT]);
                 });
 
+                // As for doses.act: ahead is what was ahead when the person wrote (bd med-ja4d).
+                it('sent at 07:59, handled at 08:05: the 08:00 dose was the next one, asked about or taken', async () => {
+                    const DOSE = SLOT_UNIX + 8 * 3600;
+                    const go = async (script) => {
+                        vi.setSystemTime((DOSE + 300) * 1000);
+                        return run(script, { records: await vaultAt({ times: '{"type":"daily","times":["08:00","20:00"]}' }), text: free('taking my next pill', DOSE - 60 - MSG_UNIX) });
+                    };
+                    const stops = await go([next]);
+                    expect(await ids(stops)).toEqual([]);
+                    expect(stops.replies()).toEqual([question('generic', '08:00', '07:59').replace('is still ahead', 'was still ahead')]);
+                    const p = await go([next, act(at(DOSE))]);
+                    expect(await ids(p)).toEqual([at(DOSE)]);
+                    expect(p.replies()).toEqual(['✅ Today\'s 08:00 dose is marked as taken.']);
+                });
+
                 it('nothing due or ahead: "Not saved"', async () => {
                     const p = await run([next], { records: await vaultAt({ times: '{"type":"daily","times":["18:00"]}' }) });
                     expect(p.replies()).toEqual([NOT_SAVED_TEXT]);
