@@ -242,6 +242,13 @@ export function remindersDomain(ctx, { records: recordsOverride } = {}) {
   return createRemindersDomain({ records: recordsOverride || recordsPort(ctx), now: () => Date.now() });
 }
 
+// Local mode's zone check, apishim.js followDeviceZone (bd med-kr75): resolves
+// to the zone to plan in and never rejects. The cloud sets none.
+let localZone = null;
+export function followLocalZone(fn) {
+  localZone = fn;
+}
+
 // opts.relay === false is local-only mode (bd med-o7zq.3, local-policy.js):
 // there is no relay, so nothing is uploaded and the device's own scheduler is
 // the only delivery. The delivery channel is ignored there (an imported cloud
@@ -267,6 +274,8 @@ export function remindersDomain(ctx, { records: recordsOverride } = {}) {
 // relay: false it keeps the delivery pref. A run that replayed a notification
 // press is this device's write, so it PUTs as usual.
 export async function recomputeAndPush(ctx, opts = {}) {
+  // Before the presses are replayed and before any read.
+  if (opts.relay === false && localZone) opts = { ...opts, timeZone: await localZone() };
   const wrote = await drainQueuedActions(ctx, opts);
   // A press that wrote is this device's write: the run goes full, and so does
   // its deferred rebuild (rebuildAfterPull passes these opts on).
