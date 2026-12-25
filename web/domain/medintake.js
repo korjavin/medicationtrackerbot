@@ -1375,8 +1375,13 @@ export function createIntakeDomain({ records, now, timeZone, via = 'app', onBoun
   // Ported from handleUpdateIntake (POST /api/intakes/update): per-row
   // {updated, failed, failures[]} so the frontend can roll back only the rows
   // that failed. Cloud mode has no tz-plan gating yet (Task 4), so the only
-  // failure reason possible here is "not_found_or_forbidden".
+  // failure reason possible here is "not_found_or_forbidden". A status that is not
+  // in the catalog ("taken") refuses the whole call: no page would count that dose,
+  // and refuseEarlyDose reads 'TAKEN' only (bd med-68au).
   async function updateIntakes(allUpdates) {
+    if (!allUpdates.every((up) => ['PENDING', 'TAKEN', 'SKIPPED', 'MISSED'].includes(up.status))) {
+      throw Object.assign(new Error('Nothing was saved by this call, for any dose: status must be "TAKEN", "SKIPPED", "PENDING" or "MISSED", in capital letters.'), { code: 'bad_request', status: 400 });
+    }
     // One write per id, the first copy wins (see uniqueIds).
     const seen = new Set();
     const updates = allUpdates.filter((up) => !seen.has(String(up.id)) && seen.add(String(up.id)));

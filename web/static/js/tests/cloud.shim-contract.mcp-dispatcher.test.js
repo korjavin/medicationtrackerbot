@@ -7,7 +7,7 @@
 // returns the catalog + usage protocol.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createApiRouter } from '../../../cloud/js/apishim.js';
-import { createDispatcher, handleRequest } from '../../../cloud/js/mcp-responder.js';
+import { CATALOG, createDispatcher, handleRequest } from '../../../cloud/js/mcp-responder.js';
 import { createRemindersDomain } from '../../../domain/reminders.js';
 import { loadCloudShimFrontendEnv } from './helpers/cloud-shim-harness.js';
 
@@ -239,6 +239,34 @@ describe.each(['voice', 'MCP'])('an assistant logs a dose of a planned medicine 
             expect(await taken()).toEqual([EVENING]);
             expect(res.error).toBeUndefined();
             expect(res.result.result.tell_user).toBeUndefined();
+        });
+
+        // bd med-68au: such a dose counted as taken nowhere, and the answer said updated.
+        it.each([['taken'], ['Taken'], ['foo'], ['UNTAKEN'], [undefined]])('intake.update with the status %j stores nothing, for any dose of the call', async (status) => {
+            await call('medications.doses.act', { action: 'skip', occ_ids: [EVENING] });
+            const before = await env.records.list('intake');
+            for (const early of [{}, { early: true }]) {
+                const { result, error } = await call('medications.intake.update', { updates: [{ id: MORNING, status: 'TAKEN' }, { id: EVENING, status }], ...early });
+                expect(result).toBeUndefined();
+                expect(error).toMatchObject({ code: -32602, message: expect.stringMatching(/^Nothing was saved by this call.*"TAKEN"/) });
+            }
+            expect(await env.records.list('intake')).toEqual(before);
+            expect(await stock()).toBe(10);
+        });
+
+        it('intake.update stores every status the catalog names', async () => {
+            const { enum: statuses } = CATALOG.find((op) => op.id === 'medications.intake.update').body_schema.properties.updates.items.properties.status;
+            expect(statuses).toHaveLength(4);
+            for (const status of statuses) {
+                expect((await call('medications.intake.update', { updates: [{ id: MORNING, status }] })).result.result).toMatchObject({ updated: 1, failed: 0 });
+            }
+        });
+
+        it('"due already" is today in the account\'s zone, also when the take is the first call', async () => {
+            await env.records.put('settings', { recordId: 'settings', timezone: 'Asia/Tokyo', clientTs: 1, deleted: false });
+            await env.records.put('ledgercut', { recordId: 'ledgercut', clientTs: 0, deleted: false, at: iso(at(0) - 86400_000) });
+            await plan(1, 'Lisinopril', '00:30', '23:50'); // 21:00 in Tokyo; 00:30 there is 15:30 UTC the day before
+            await expectNothing(await take(`intake-1-${at(14, 50) / 1000}`), `Due already and not taken: intake-1-${(at(15, 30) - 86400_000) / 1000}, planned for`);
         });
 
         it.each([[{ medication_ids: '1' }], [{ medication_ids: '11' }], [{ intake_ids: EVENING }]])('confirm_schedule takes lists only: %j stores nothing', async (params) => {
