@@ -160,6 +160,21 @@ describe.each(['voice', 'MCP'])('an assistant logs a dose of a planned medicine 
             expect(await stored()).toMatchObject({ ...before, clientTs: nowMs, start_date: null, end_date: null, pack_size: null, inventory_count: null });
         });
 
+        // bd med-6479: an assistant that fills the fields it does not use.
+        it('an empty text in every other field changes none of them', async () => {
+            const { recordId, clientTs, deleted, created_at, dosage, ...others } = before;
+            const answer = await change({ ...Object.fromEntries(Object.keys(others).map((field) => [field, ''])), dosage: '20mg' });
+            expect(answer).toEqual({ status: 'updated', changed: [{ field: 'dosage', old: '10mg', new: '20mg' }], inventory_count: 10 });
+            expect(await stored()).toMatchObject({ ...before, clientTs: nowMs, dosage: '20mg' });
+        });
+
+        it.each([[{ type: 'daily', times: ['08:00'] }], [['08:00']], [0]])('a new medicine with a schedule that is not a string is refused: %j', async (schedule) => {
+            const medicines = await env.records.list('medication');
+            const { error } = await call('medications.create', { name: 'Metformin', dosage: '1g', schedule });
+            expect(error?.message).toContain('Nothing was saved: schedule must be a JSON-encoded string');
+            expect(await env.records.list('medication')).toEqual(medicines);
+        });
+
         it('the value it already has: the answer says nothing changed', async () => {
             expect(await change({ dosage: '10mg' })).toEqual({ status: 'updated', changed: [], inventory_count: 10 });
         });

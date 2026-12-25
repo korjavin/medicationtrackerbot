@@ -98,6 +98,12 @@ function courseEdge(v, time, timeZone) {
   return wallWithOffset(`${v}T${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`, timeZone);
 }
 
+// The operation's schema only warns: an object would be stored as "[object
+// Object]", a medicine without a plan (bd med-6479).
+function assertScheduleText(schedule) {
+  if (typeof (schedule ?? '') !== 'string') throw Object.assign(new Error('Nothing was saved: schedule must be a JSON-encoded string'), { code: 'bad_request', status: 400 });
+}
+
 // Ported from handleCreate/handleUpdateMedication's inline tz_shift_policy
 // validation. Empty defaults to "flexible" (matches repo.go's Create/Update).
 function normalizeTzPolicy(raw) {
@@ -334,6 +340,7 @@ export function createMedicationsDomain({
   }
 
   async function create(input) {
+    assertScheduleText(input && input.schedule);
     const name = (input && input.name ? String(input.name) : '').trim();
     const dosage = input && input.dosage ? String(input.dosage) : '';
     const schedule = input && input.schedule ? String(input.schedule) : '';
@@ -380,8 +387,9 @@ export function createMedicationsDomain({
 
   // update changes only the fields the input names (bd med-f840: "raise the dose"
   // must not end a course's end date). null clears start_date, end_date and
-  // pack_size; for the other fields it is the same as left out, and so are an
-  // empty name and schedule. An empty dosage is stored: the editor may clear it.
+  // pack_size; for the other fields it is the same as left out, and so is an
+  // empty text in any field (bd med-6479: an assistant fills what it does not
+  // use), but for dosage: the editor may clear that one.
   // The answer names what changed, from the stored row to the new one, and has
   // the stock (null = not tracked).
   // inventory_count is tracking, not a count (bd med-wi09.13): null
@@ -390,12 +398,12 @@ export function createMedicationsDomain({
   // through the ledger (restock / stock-audit), so an editor that read the
   // count before a dose landed cannot set it back.
   async function update(id, body) {
-    const input = body || {};
+    const input = Object.fromEntries(Object.entries(body || {}).filter(([field, v]) => v !== '' || field === 'dosage'));
     const all = await records.list(MEDICATION_RECORD_TYPE);
     const existing = all.find((m) => String(m.recordId) === String(id) && !m.deleted);
     if (!existing) throw notFound('medication not found');
 
-    if (typeof (input.schedule ?? '') !== 'string') throw Object.assign(new Error('Nothing was saved: schedule must be a JSON-encoded string'), { code: 'bad_request', status: 400 });
+    assertScheduleText(input.schedule);
     const name = String(input.name || '').trim() || existing.name || '';
     const dosage = String(input.dosage ?? existing.dosage ?? '');
     const schedule = String(input.schedule || existing.schedule || '');
