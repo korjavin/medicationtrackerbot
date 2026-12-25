@@ -131,6 +131,7 @@ class App : Application() {
     override fun onCreate() {
         super.onCreate()
         LogCut.atStart(this) // before anything can make a WebView (bd med-4kmt.13)
+        Notifications.restore(this) // before any receiver or page can post, cancel or re-arm (bd med-7o4h)
         Push.init(this)
     }
 }

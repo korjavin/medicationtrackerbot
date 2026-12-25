@@ -1,0 +1,22 @@
+id: reminder-survives-app-update
+title: A reminder on the screen is still there after an app update
+platforms: [android]
+preconditions:
+  - Reminders are allowed and a dose reminder is in the notification shade
+  - The app is closed
+steps:
+  - Install an update of the app and do not open it
+  - Look at the notification shade, wait for the next dose, then open the app
+  - Close it without taking the dose and install another update, again without opening it
+  - Take one dose, swipe one reminder away, tap one and snooze one, and install an update after each
+invariants:
+  - After the update every reminder that was in the shade is there again within seconds, with its text, buttons and the time it rang, once and without a sound, with repeats on or off
+  - A dose that falls due after the update rings, also when the app was not opened
+  - A reminder of a dose taken, skipped or snoozed does not come back with an update; a snoozed one comes at the end of its snooze
+  - A reminder that rang and whose app was then opened without taking the dose comes back too, from the second update after version 1.0 on
+  - A reminder swiped away or tapped does not come back with an update
+  - Nothing comes back after the account was left or the phone's data erased, or while notifications are off
+  - "Known limits: the first update from version 1.0 can bring back one swiped away or tapped, and does not know one that rang more than a week ago or that rang before the app was last opened; notices that are not about a dose, measurement or workout are not put back"
+covered_by:
+  android: manual  # partial: NotificationsTest anUpdatePutsBackWhatWasInTheShadeOnce, theFirstUpdateGoesByTheRowsThatHaveRung; android/qa/scenarios/update-reminders.mjs does the steps with real updates from 1.0 on an emulator; not covered: a real phone, an update from Google Play
+source: [med-7o4h]

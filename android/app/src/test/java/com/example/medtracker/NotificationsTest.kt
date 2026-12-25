@@ -23,7 +23,9 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowAlarmManager
+import org.robolectric.shadows.ShadowSystemClock
 import java.io.File
+import java.time.Duration
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], manifest = Config.NONE)
@@ -563,6 +565,130 @@ class NotificationsTest {
         val bp = measurePress("snooze", now)
         assertEquals("a logged reading, another tag open", none, schedule(bp, listOf(med(now + 600)), listOf("s:100")))
         assertEquals(listOf(back), schedule(bp, emptyList(), listOf("bp:1700000000")))
+        Notifications.clear(c)
+    }
+
+    /** bd med-7o4h: an app update empties the shade; the reminders that were in it come back, silently and once. */
+    @Test
+    fun anUpdatePutsBackWhatWasInTheShadeOnce() {
+        val c = RuntimeEnvironment.getApplication()
+        val nm = c.getSystemService(NotificationManager::class.java)
+        shadowOf(nm).setNotificationsEnabled(true)
+        ShadowAlarmManager.setCanScheduleExactAlarms(true)
+        ShadowSystemClock.advanceBy(Duration.ofDays(3)) // the phone has been on for so long
+        val prefs = c.createDeviceProtectedStorageContext().getSharedPreferences("reminders", Context.MODE_PRIVATE)
+        val pkg = shadowOf(c.packageManager).getInternalMutablePackageInfo(c.packageName)
+        val now = System.currentTimeMillis() / 1000
+        val later = med(now + 7200, tag = "s:900")
+        fun shade() = nm.activeNotifications.mapNotNull { it.tag }.toSet()
+        fun fire() = Notifications.Fire().onReceive(c, Intent())
+        /** What Android does with an update; then the new version's process starts. */
+        fun update(): Set<String> {
+            nm.cancelAll()
+            pkg.lastUpdateTime += 1000
+            Notifications.restore(c)
+            return shade()
+        }
+        /** Each tag has just rung, with nothing else known. */
+        fun rang(vararg rows: JSONObject) {
+            Notifications.clear(c)
+            nm.cancelAll()
+            prefs.edit().putString("host", "a.test").putString("rows", JSONArray(rows.toList() + later).toString()).commit()
+            fire()
+            assertEquals(rows.map { it.getString("tag") }.toSet(), shade())
+        }
+        val two = setOf("s:1", "bp:1700000000")
+        pkg.lastUpdateTime = 1000
+        Notifications.restore(c)
+        assertEquals("a fresh install", emptySet<String>(), shade())
+
+        rang(med(now - 5, tag = "s:1", body = "one"), measure(now - 5))
+        val loud = nm.activeNotifications.first { it.tag == "s:1" }.notification
+        assertEquals(two, update())
+        val back = nm.activeNotifications.first { it.tag == "s:1" }.notification
+        assertEquals("the same text", "one", back.extras.getString(Notification.EXTRA_TEXT))
+        assertEquals("and buttons", listOf("Take", "Snooze 30 min"), back.actions.map { it.title.toString() })
+        assertEquals("the time it rang", (now - 5) * 1000, back.`when`)
+        assertEquals("silent", Notification.GROUP_ALERT_SUMMARY, back.groupAlertBehavior)
+        assertEquals("a ring is not", Notification.GROUP_ALERT_ALL, loud.groupAlertBehavior)
+        nm.cancelAll()
+        Notifications.restore(c)
+        assertEquals("a later start of the same version", emptySet<String>(), shade())
+        assertEquals("nor with the next update: it was gone before", emptySet<String>(), update())
+
+        // The app was opened after the ring: the page's list has no row for the open dose any more.
+        rang(med(now - 5, tag = "s:1"), measure(now - 5))
+        Notifications.schedule(c, "a.test", JSONArray(listOf(later)), JSONArray(two.toList()))
+        assertEquals(two, update())
+        assertEquals("and again with the next update", two, update())
+        Notifications.schedule(c, "a.test", JSONArray(listOf(later)), JSONArray(listOf("s:1")))
+        assertEquals("done in the app", setOf("s:1"), update())
+
+        for (action in listOf("take", "snooze")) {
+            rang(med(now - 5, tag = "s:1"), measure(now - 5))
+            assertTrue(Notifications.press(c, "a.test", action, med(now - 5, tag = "s:1"), now))
+            assertEquals(action, setOf("bp:1700000000"), update())
+        }
+        rang(med(now - 5, tag = "s:1"), measure(now - 5))
+        assertTrue(Notifications.press(c, "a.test", "skip", measure(now - 5), now))
+        assertEquals("skip", setOf("s:1"), update())
+
+        rang(med(now - 5, tag = "s:1"), measure(now - 5))
+        val swipe = shadowOf(nm.activeNotifications.first { it.tag == "s:1" }.notification.deleteIntent).savedIntent
+        assertEquals(Notifications.Act::class.java.name, swipe.component!!.className)
+        Notifications.Act().onReceive(c, swipe)
+        assertEquals("swiped away", setOf("bp:1700000000"), update())
+
+        rang(med(now - 5, tag = "s:1"), measure(now - 5))
+        nm.cancel("s:1", 0)
+        Notifications.restore(c)
+        assertEquals("tapped, then the app started", setOf("bp:1700000000"), update())
+
+        rang(med(now - 5, tag = "s:1"), measure(now - 5))
+        val tap = shadowOf(nm.activeNotifications.first { it.tag == "s:1" }.notification.contentIntent).savedIntent
+        Notifications.tapped(c, Intent(tap).addFlags(Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY))
+        assertEquals("an old tap from Recents, the reminder still there", two, update())
+        Notifications.tapped(c, tap) // Android may take it out of the shade a moment later
+        assertEquals("tapped, before the page sent a list", setOf("bp:1700000000"), update())
+
+        rang(med(now - 5, tag = "s:1"))
+        Notifications.clear(c)
+        assertEquals("another account, or erased", emptySet<String>(), update())
+
+        rang(med(now - 5, tag = "s:1"))
+        shadowOf(nm).setNotificationsEnabled(false)
+        assertEquals("notifications off", emptySet<String>(), update())
+        shadowOf(nm).setNotificationsEnabled(true)
+        Notifications.restore(c)
+        assertEquals("on again", emptySet<String>(), shade())
+        Notifications.clear(c)
+    }
+
+    /** The first update from a version that kept no list of the shade (1.0): from the stored rows. */
+    @Test
+    fun theFirstUpdateGoesByTheRowsThatHaveRung() {
+        val c = RuntimeEnvironment.getApplication()
+        val nm = c.getSystemService(NotificationManager::class.java)
+        shadowOf(nm).setNotificationsEnabled(true)
+        ShadowAlarmManager.setCanScheduleExactAlarms(true)
+        val prefs = c.createDeviceProtectedStorageContext().getSharedPreferences("reminders", Context.MODE_PRIVATE)
+        val pkg = shadowOf(c.packageManager).getInternalMutablePackageInfo(c.packageName)
+        fun first(up: Duration): Map<String?, String?> {
+            Notifications.clear(c)
+            ShadowSystemClock.advanceBy(up)
+            val now = System.currentTimeMillis() / 1000
+            val rows = listOf(med(now - 7200, tag = "s:1", body = "first"), med(now - 3600, tag = "s:1", body = "repeat"), med(now + 60, tag = "s:1"),
+                med(now - 8 * 86_400, tag = "s:2"), med(now - 30 * 3600, tag = "s:5", body = "yesterday"), med(now - 60, tag = "s:3"), med(now - 3600, tag = "s:4").apply { remove("tag") })
+            prefs.edit().remove("restoredFor").putString("host", "a.test").putString("rows", JSONArray(rows).toString()).putLong("postedThrough", now - 600).commit()
+            pkg.lastUpdateTime += 1000
+            Notifications.restore(c)
+            return nm.activeNotifications.associate { it.tag to it.notification.extras.getString(Notification.EXTRA_TEXT) }
+        }
+        assertEquals("the phone started after they rang: the shade was empty", emptyMap<String?, String?>(), first(Duration.ofMinutes(30)))
+        assertEquals("not one over a week old, nor one that has not rung", mapOf<String?, String?>("s:1" to "repeat", "s:5" to "yesterday"), first(Duration.ofDays(9)))
+        nm.cancelAll()
+        Notifications.restore(c)
+        assertEquals("once", 0, nm.activeNotifications.size)
         Notifications.clear(c)
     }
 
