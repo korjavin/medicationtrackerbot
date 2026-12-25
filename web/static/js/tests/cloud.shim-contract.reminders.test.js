@@ -476,7 +476,7 @@ describe('cloud shim — workout mutations re-push the horizon', () => {
 
     // Fixed clock so the scheduled-session date below is unambiguously future.
     const NOW = Date.UTC(2026, 5, 15, 6, 0, 0);
-    beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(NOW); pushSchedule.mockClear(); env = loadCloudShimFrontendEnv(); });
+    beforeEach(() => { vi.useFakeTimers(); vi.setSystemTime(NOW); pushSchedule.mockClear(); env = loadCloudShimFrontendEnv({ realRecompute: true }); });
     afterEach(() => { env.cleanup(); env = null; vi.useRealTimers(); });
 
     async function seedGroupVariant(window) {
@@ -746,7 +746,7 @@ describe('cloud shim horizon — weigh-in cadence + goal-aware web push', () => 
     });
 
     it('a goal edit (POST /api/weight/goal) schedules a recompute+push', async () => {
-        const env = loadCloudShimFrontendEnv({ seedRecords: pref() });
+        const env = loadCloudShimFrontendEnv({ realRecompute: true, seedRecords: pref() });
         try {
             await env.window.offlineAwareApiCall('/api/weight/goal', 'POST', { target_weight: 72.5 });
             await vi.advanceTimersByTimeAsync(2100);
@@ -755,7 +755,7 @@ describe('cloud shim horizon — weigh-in cadence + goal-aware web push', () => 
     });
 
     it('a weight-unit change schedules a recompute+push (the goal text is unit-aware)', async () => {
-        const env = loadCloudShimFrontendEnv({ seedRecords: pref() });
+        const env = loadCloudShimFrontendEnv({ realRecompute: true, seedRecords: pref() });
         try {
             await env.window.offlineAwareApiCall('/api/settings/weight-unit', 'PATCH', { unit: 'lb' });
             await vi.advanceTimersByTimeAsync(2100);
@@ -843,7 +843,7 @@ describe('cloud shim horizon — tracker reminders (med-1vy5.5)', () => {
     let env;
     beforeEach(() => {
         vi.useFakeTimers(); vi.setSystemTime(NOW); pushSchedule.mockClear();
-        env = loadCloudShimFrontendEnv({ wrapApiCallDirect: true, timeZone: 'UTC' });
+        env = loadCloudShimFrontendEnv({ realRecompute: true, wrapApiCallDirect: true, timeZone: 'UTC' });
     });
     afterEach(() => { env.cleanup(); env = null; vi.useRealTimers(); });
 
