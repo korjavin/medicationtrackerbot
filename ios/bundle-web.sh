@@ -67,6 +67,7 @@ if [ "${QA:-}" = 1 ]; then
     cp "$repo/tests/visual/driver.js" "$repo/tests/visual/driver.css" "$repo/tests/visual/scenes.json" "$repo/tests/visual/demo-vault.json" "$out/cloud/qa/"
     cat "$repo/ios/qa/local-state-probe.js" >> "$out/cloud/qa/driver.js" # its own ?qa=state-* only (bd med-4kmt.6)
     cat "$repo/ios/qa/release-checks-probe.js" >> "$out/cloud/qa/driver.js" # its own ?qa=release-* only (bd med-so2m)
+    cat "$repo/ios/qa/zone-probe.js" >> "$out/cloud/qa/driver.js" # THROWAWAY med-lqu0
     cp "$repo/tests/fixtures/vault-v1.json" "$out/cloud/qa/vault-v1.json"
     # Android's debug-only soft authenticator, which the Debug shell injects
     # into account pages on -wgQASoftAuthn (Shell.swift, bd med-sz4k.6.1).
