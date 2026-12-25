@@ -236,6 +236,12 @@ this is a **gate**: a flow is a contract, and a failed step fails the job.
   join-and-erase wipe is no loss. The page half,
   [`ios/qa/local-state-probe.js`](../ios/qa/local-state-probe.js), is appended to
   every QA bundle's `driver.js` and runs only on its own `?qa=state-*`.
+- **Release checks** ([`FlowQAReleaseChecksTests.swift`](../ios/UITests/FlowQAReleaseChecksTests.swift),
+  bd med-so2m, part `release-checks`): "I took it at 12:00" through the voice
+  assistant's tool calls stores the planned dose once, at the account's 12:00;
+  a course entered in the form with today as its last day still rings today and
+  has nothing planned for tomorrow. The page half is
+  [`ios/qa/release-checks-probe.js`](../ios/qa/release-checks-probe.js) (`?qa=release-*`).
 - **Stash flows** ([`FlowQAStashTests.swift`](../ios/UITests/FlowQAStashTests.swift),
   bd med-w6gx.23.3): the shell's stashes from the local
   side, as files in the container's `Application Support/{move,leave}/vault.json`:
