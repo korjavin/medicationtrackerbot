@@ -586,10 +586,26 @@ describe('mcp-responder dispatch', () => {
         expect(Boolean(row.snoozed_until)).toBe(snoozed);
       });
 
+      it.each([
+        ['action', { action: 'skip' }],
+        ['status', { status: 'SKIPPED' }],
+      ])('an extra field that the operation does not read opens no way past the check: %s', async (_label, extra) => {
+        const { records, call } = await setup(BERLIN);
+        const id = await prn(call);
+        await expect(call('medications.log_past', { medication_id: id, taken_at: 'today 23:00', ...extra })).rejects.toThrow(/taken_at is still ahead/);
+        expect(await records.list('intake')).toEqual([]);
+      });
+
       it('a meal may be logged ahead', async () => {
         const { records, call } = await setup(NEW_YORK);
         await call('food.log.create', { eaten_at: 'tomorrow 19:00', name: 'Soup', weight: 300, calories: 200 });
         expect((await records.list('foodlog'))[0].eaten_at).toBe('2026-12-26T00:00:00.000Z');
+      });
+
+      it('a meal with today as a bare date keeps that date', async () => {
+        const { records, call } = await setup(NEW_YORK);
+        await call('food.log.create', { eaten_at: '2026-12-24', name: 'Soup', weight: 300, calories: 200 });
+        expect(new Date((await records.list('foodlog'))[0].eaten_at).toISOString()).toBe('2026-12-24T00:00:00.000Z');
       });
     });
 
