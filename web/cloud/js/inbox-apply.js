@@ -19,8 +19,8 @@
 //     vault we ask the relay to edit its "⏳ Queued" placeholder into a
 //     confirmation WE composed — the relay forwards that string verbatim, the
 //     same contract it already has for outbound reminder text.
-import { EARLY_QUESTION, createIntakeDomain, dosesAtInstant, earlyDoseQuestion, earlyDoseText, openNamedDoses } from '../../domain/medintake.js';
-import { scheduleYieldsDoses } from '../../domain/medschedule.js';
+import { EARLY_DOSE, EARLY_QUESTION, PLANNED_MEDICINE, createIntakeDomain, doseSlot, dosesAtInstant, earlyDoseQuestion, earlyDoseText, isMarked, namedDoses } from '../../domain/medintake.js';
+import { localDateTimeParts } from '../../domain/medschedule.js';
 import { isUndoneManual, loadLineage, settledInLineage } from '../../domain/lineage.js';
 import { createBPDomain } from '../../domain/bp.js';
 import { createWeightDomain } from '../../domain/weight.js';
@@ -620,6 +620,25 @@ const canonicalArgs = (args) => JSON.stringify(args, (key, v) => {
     ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, v[k]])) : v;
 });
 
+// Call `o`'s arguments, but each time that call `c` was refused for (it was still
+// ahead) is only a clock time in the person's zone, without its day. No time is
+// "now"; with `allNow` every one of them is.
+function argsButDay(o, c, allNow) {
+  const [input, ...updates] = [o.input, ...(Array.isArray(o.input.updates) ? o.input.updates : [])].map((row, i) => {
+    const out = { ...row };
+    for (const { name } of c.ahead.filter((a) => a.row === i)) {
+      const ms = Date.parse(out[name]);
+      if (allNow || !out[name] || String(out[name]).trim().toLowerCase() === 'now') out[name] = 'now';
+      else if (!Number.isNaN(ms)) {
+        const { hour, minute } = localDateTimeParts(ms, c.timeZone);
+        out[name] = `${hour}:${minute}:${ms % 60000}`;
+      }
+    }
+    return out;
+  });
+  return canonicalArgs([o.pathParams, updates.length ? { ...input, updates } : input]);
+}
+
 // noteTGEvent files one agent event on the running message. Reads are ignored;
 // a write call ends up as
 //   saved  — it resolved, stored something and reported no failed item
@@ -672,24 +691,8 @@ function noteTGEvent(event) {
     takes: op === LOG_PAST || (takeOrSkip && input.action !== 'skip'), medId: String(input.medication_id), takenAt: input.taken_at, sentMs: run.sentMs,
     extraId: op === LOG_PAST && result.id ? String(result.id) : null,
     refused: !!error && error.code === PLANNED_MEDICINE, early: (error && error.code === EARLY_DOSE && error.doses) || null, due: !!(error && error.due),
+    ahead: error ? error.ahead : undefined, pathParams: request.path_params, input, timeZone: request.timeZone,
   });
-}
-
-// The doses a call asked to record as taken or skipped, repeats included: `name`
-// as the call (and its failures) names it, plus the row id or the slot it means.
-const isMarked = (row) => !!row && (row.status === 'TAKEN' || row.status === 'SKIPPED');
-const doseSlot = (medId, at) => `intake-${medId}-${Math.floor(Date.parse(at) / 1000)}`;
-function namedDoses(op, input) {
-  const list = (l) => (Array.isArray(l) ? l : []);
-  const byId = (id) => ({ name: String(id), id: String(id), slot: String(id) });
-  switch (op) {
-    case 'medications.doses.act': return ['take', 'skip'].includes(input.action) ? list(input.occ_ids).map(byId) : [];
-    case 'medications.confirm_schedule': return list(input.intake_ids).length
-      ? input.intake_ids.map(byId) : list(input.medication_ids).map((id) => ({ name: String(id), slot: doseSlot(id, input.scheduled_at) }));
-    case 'medications.intake.update': return list(input.updates).filter(isMarked).map((u) => byId(u.id));
-    case 'medications.skip': return [byId(input.intake_id)];
-    default: return [];
-  }
 }
 
 // repeatedDoses: did the calls name a dose more than once that this run saved?
@@ -736,6 +739,8 @@ async function repeatedDoses(run, records) {
 // request. Identical calls of one round need as many saves. A repeat, in a later
 // round, of a call that had saved is fine when it found nothing left to store
 // (the same workout status twice); one that failed may be a second entry, lost.
+// One difference is allowed: a time refused as still ahead ("today 23:00" sent
+// at 00:30) is made good by the same clock time on another day, one save each.
 const inPlace = (c) => c.outcome === 'saved' || c.outcome === 'already';
 
 // takenAfter: the doses of a medicine that calls after `round` took, new or
@@ -750,7 +755,7 @@ function takenAfter(calls, medId, round) {
   };
 }
 
-// The medicines a refused call (refusePlannedDose, refuseEarlyDose) was about.
+// The medicines a refused call (refuseUnclearDose) was about.
 const refusedMeds = (c) => (c.early ? c.early.map((d) => d.medId) : [c.medId]);
 
 // refusedDoses: how many doses of a medicine the calls refused from `from` on
@@ -802,10 +807,30 @@ function takenInstead(calls, c) {
   });
 }
 
+// savedOnAnotherDay: a call refused for a time still ahead, and every failed call
+// that differs from it only in that time, has a save of its own in a later round:
+// one with the same clock time, or one with "now", which the refusal asks for.
+function savedOnAnotherDay(calls, c) {
+  const now = argsButDay(c, c, true);
+  const alike = calls.filter((o) => o.op === c.op && argsButDay(o, c, true) === now);
+  return alike.every((o) => {
+    if (inPlace(o)) return true;
+    const missing = { [now]: 0 }; // per clock time: failed calls less later saves
+    for (const x of alike.filter((y) => y.round >= o.round)) {
+      const key = argsButDay(x, c);
+      const saved = x.outcome === 'saved' && x.round > o.round;
+      missing[key] = (missing[key] || 0) + (saved ? -1 : Number(!inPlace(x)));
+    }
+    const { [now]: nows, ...others } = missing;
+    return Object.values(others).reduce((n, m) => n + Math.max(0, m), nows) <= 0;
+  });
+}
+
 function unsavedCalls(calls) {
   return calls.filter((c) => {
     if (inPlace(c)) return false;
     if (c.refused || c.early) return !takenInstead(calls, c);
+    if (c.ahead) return !savedOnAnotherDay(calls, c);
     const same = calls.filter((o) => o.op === c.op && o.args === c.args);
     if (c.idle && same.some((o) => o.outcome === 'saved' && o.round < c.round)) return false;
     return same.filter((o) => o.outcome === 'saved' && o.round > c.round).length
@@ -1500,74 +1525,16 @@ export function createInboxRouter(ctx, { records, now, timeZone }) {
     }
     return res;
   };
-  const router = createApiRouter(ctx, {
+  return createApiRouter(ctx, {
     records: {
       ...records, put: writing(put), del: writing(records.del),
       ...(records.update ? { update: writing(records.update) } : {}),
     },
     now, timeZone, origin: ORIGIN_EXTERNAL, via: 'telegram', canFloor: async () => false,
   });
-  const guarded = async (path, method, body, ...rest) => {
-    const route = method === 'POST' ? path.split('?')[0] : '';
-    if (route === '/api/medications/log-past') await refusePlannedDose(records, body);
-    const atMs = currentTGRun ? currentTGRun.sentMs : now();
-    const loadDue = async () => {
-      await router.ensureTimeZone();
-      return router.domains.intake.openDue(atMs);
-    };
-    if (TAKE_ROUTES[route]) await refuseEarlyDose(records, loadDue, body, TAKE_ROUTES[route], atMs);
-    // It takes doses ahead without naming them, so the answer could not either:
-    // refused however soon they are (-Infinity), doses.act takes them.
-    if (route === '/api/medications/trigger-next-intake') {
-      const next = await router('/api/medications/next-intake', 'GET');
-      const ids = next ? next.medication_ids.map((id, i) => doseSlot(id, next.medication_scheduled_at[i])) : [];
-      await refuseEarlyDose(records, loadDue, { intake_ids: ids }, 'medications.confirm_schedule', -Infinity, 'call medications.doses.act with action "take", these ids as occ_ids and');
-    }
-    return router(path, method, body, ...rest);
-  };
-  return Object.assign(guarded, router); // the router's own methods (floorTimeZone, …)
 }
 
-// refusePlannedDose: log_past always adds a row, so for a medicine with planned
-// doses it could store a dose a second time that is taken already or still will
-// be (bd med-r30u). The assistant has to say that it means an extra one; the
-// app's own Log sheet and other MCP clients don't come through here. The model
-// reads the message, so it names both ways on: no guessing, no repeated call.
 const LOG_PAST = 'medications.log_past';
-const PLANNED_MEDICINE = 'planned_medicine';
-async function refusePlannedDose(records, body) {
-  const { medication_id: id, extra } = body || {};
-  if (String(extra) === 'true') return;
-  const med = (await records.list('medication')).find((m) => !m.deleted && String(m.recordId) === String(id));
-  if (!med || !scheduleYieldsDoses(med.schedule)) return;
-  throw Object.assign(new Error('Nothing was stored: this medicine has planned doses. For a planned dose, find it with medications.doses.list and call medications.doses.act with action "take" and the same taken_at, also when it is listed as taken. Only if the user clearly says it was an extra dose, or no planned dose fits, call medications.log_past again with "extra": true. Do not repeat this call unchanged.'), { code: PLANNED_MEDICINE });
-}
-
-// refuseEarlyDose: a planned dose more than an hour ahead is taken only when the
-// call says that the person meant that one (bd med-8mv2): "took another one" at
-// noon must not use up the evening dose, whose reminder would stay away. The rule
-// is the domain's (openNamedDoses); ahead of the message, not of a late drain.
-// `doses` on the error: every open dose the call named, as none was stored;
-// `due`: an earlier dose of the same medicine is due and open.
-const EARLY_DOSE = 'early_dose';
-const TAKE_ROUTES = {
-  '/api/doses/act': 'medications.doses.act',
-  '/api/medications/confirm-schedule': 'medications.confirm_schedule',
-  '/api/intakes/update': 'medications.intake.update',
-};
-async function refuseEarlyDose(records, loadDue, body, op, atMs, again = 'repeat this call') {
-  const input = body || {};
-  if (String(input.early) === 'true' || (op === 'medications.doses.act' && input.action !== 'take')) return;
-  const taken = Array.isArray(input.updates) ? { ...input, updates: input.updates.filter((u) => u && u.status === 'TAKEN') } : input;
-  const named = namedDoses(op, taken);
-  if (!named.length) return;
-  const doses = openNamedDoses(named, await records.list('intake'), atMs, { skippedToo: op === 'medications.intake.update' });
-  const early = doses.filter((d) => d.early);
-  if (!early.length) return;
-  const due = (await loadDue()).filter((r) => early.some((d) => d.medId === String(r.medId)));
-  const open = due.length ? ` Due already and not taken: ${due.map((r) => `${r.occId}, planned for ${r.plannedAt}`).join('; ')}. If the user means that dose, take it with medications.doses.act instead.` : '';
-  throw Object.assign(new Error(`Nothing was stored, for any dose of this call: ${early.map((d) => `${d.slot} is planned for ${new Date(d.plannedMs).toISOString()}`).join(', ')}, still ahead.${open} If the user said "another one" or an extra dose, call medications.log_past with "extra": true and the time it was taken. Only if the user clearly means that planned dose, taken early, ${again} with "early": true. If you cannot tell, store nothing and ask.`), { code: EARLY_DOSE, doses, due: due.length > 0 });
-}
 
 // reconcileChains (a phone notification's Take / Snooze, bd med-inf4.5): called
 // as reconcileChains({ intake, reminders }, [slotMs]) after the slot action,
@@ -1634,7 +1601,8 @@ export function createInboxApplier(ctx, { records: recordsOverride, now = Date.n
   const agent = agentOverride || (() => {
     const settings = createSettingsDomain({ records, now, timeZone });
     const router = createInboxRouter(ctx, { records, now, timeZone });
-    const dispatcher = createDispatcher({ router, now });
+    // "Ahead" is ahead of the message, not of a late drain.
+    const dispatcher = createDispatcher({ router, now, saidAt: () => (currentTGRun ? currentTGRun.sentMs : now()) });
     const aiClient = createAIClient({ settingsDomain: settings });
     return createTGAgent({ chat: (a) => aiClient.chat(a), dispatcher, prefs, history, onEvent: noteTGEvent, checkIn: () => keepClaim(currentTGRun) });
   })();

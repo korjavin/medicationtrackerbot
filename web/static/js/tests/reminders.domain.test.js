@@ -1,5 +1,7 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { computeReminderHorizon, computeReminderRepeats } from '../../../domain/reminders.js';
+import { createIntakeDomain } from '../../../domain/medintake.js';
+import { computeMedSlots, computeReminderHorizon, computeReminderRepeats, computeWidgetDays, REPEAT_SCHEDULE, WIDGET_RULES } from '../../../domain/reminders.js';
 
 describe('domain/reminders.js — horizon scheduling', () => {
     it('computes correct BP and weight reminder entries using configured timeZone, not system timezone', () => {
@@ -910,5 +912,177 @@ describe('domain/reminders.js — skipMeasureSlot (med-inf4.18)', () => {
         await domain.dontBugWeightReminder(); // now + 24 h, later than slot + 12 h
         const w = await domain.skipMeasureSlot('weight', SLOT);
         expect(w.dont_remind_until).toBe(SLOT + 13 * H + 24 * H);
+    });
+});
+
+// bd med-3p2h.1 — the home-screen widget's list (contract v1, docs/cloud-mode.md).
+describe('computeWidgetDays — the home-screen widget list', () => {
+    const H = 3600_000;
+    const M = 60_000;
+    const DAY = Date.UTC(2026, 6, 7); // Tue
+    const med = (recordId, name, times, fields) => ({
+        recordId, name, deleted: false, created_at: '2026-01-01T00:00:00Z', schedule: JSON.stringify({ type: 'daily', times }), ...fields,
+    });
+    const intake = (medId, ms, status, fields) => ({
+        recordId: `intake-${medId}-${ms / 1000}`, deleted: false, medication_id: medId, scheduled_at: new Date(ms).toISOString(),
+        source: 'schedule', status, taken_at: status === 'TAKEN' ? new Date(ms).toISOString() : null, ...fields,
+    });
+    const run = (args) => computeWidgetDays({
+        timeZone: 'UTC', doseUrl: ({ slotUnix, medicationIds }) => `${slotUnix}:${medicationIds.join(',')}`, ...args,
+    });
+    const hhmm = (unix, timeZone = 'UTC') => new Date(unix * 1000).toLocaleTimeString('en-GB', { timeZone, hour: '2-digit', minute: '2-digit' });
+    // 'HH:MM name=state name=state' per item.
+    const lines = (day, timeZone) => day.items.map((i) => [hhmm(i.slotUnix, timeZone), ...i.doses.map((d) => `${d.name}=${d.state}`)].join(' '));
+
+    it('today: taken, skipped, snoozed, due, undone and upcoming; two meds at one time are one item; then six more days, all open', () => {
+        const days = run({
+            now: DAY + 12 * H,
+            medications: [
+                med(1, 'A', ['06:00', '08:00', '20:00'], { dosage: '10 mg' }), med('two', 'B', ['08:00', '09:00', '10:00']),
+            ],
+            intakes: [
+                intake(1, DAY + 6 * H, 'SKIPPED'),
+                intake(1, DAY + 8 * H, 'TAKEN'),
+                intake('two', DAY + 9 * H, 'PENDING', { snoozed_until: new Date(DAY + 13 * H).toISOString() }),
+                intake('two', DAY + 10 * H, 'PENDING', { undone_at: new Date(DAY + 11 * H).toISOString() }),
+            ],
+        });
+        expect(days.map((d) => d.date)).toEqual(['2026-07-07', '2026-07-08', '2026-07-09', '2026-07-10', '2026-07-11', '2026-07-12', '2026-07-13']);
+        expect(lines(days[0])).toEqual(['06:00 A (10 mg)=skipped', '08:00 A (10 mg)=taken B=open', '09:00 B=open', '10:00 B=open', '20:00 A (10 mg)=open']);
+        expect(days[0].items[1]).toEqual({
+            kind: 'dose',
+            slotUnix: (DAY + 8 * H) / 1000,
+            url: `${(DAY + 8 * H) / 1000}:two`, // the doses still open
+            doses: [{ medId: '1', name: 'A (10 mg)', state: 'taken' }, { medId: 'two', name: 'B', state: 'open' }],
+        });
+        for (const d of days.slice(1)) {
+            expect(lines(d)).toEqual(['06:00 A (10 mg)=open', '08:00 A (10 mg)=open B=open', '09:00 B=open', '10:00 B=open', '20:00 A (10 mg)=open']);
+        }
+    });
+
+    it('no archived, deleted or as-needed med, no extra dose, no deleted slot; a dose logged ahead shows its state on its day; empty days stay', () => {
+        const days = run({
+            now: DAY + 12 * H,
+            medications: [
+                med(1, 'A', ['20:00']), med(2, 'Archived', ['20:00'], { archived: true }), med(3, 'Deleted', ['20:00'], { deleted: true }),
+                { ...med(4, 'Prn', []), schedule: JSON.stringify({ type: 'as_needed' }) },
+            ],
+            intakes: [
+                intake(1, DAY + 11 * H, 'TAKEN', { recordId: `intake-manual-1-${DAY}`, source: 'manual' }),
+                intake(4, DAY + 11 * H, 'TAKEN', { recordId: `intake-manual-4-${DAY}`, source: 'manual' }),
+                intake(2, DAY + 8 * H, 'TAKEN'),
+                intake(1, DAY + 44 * H, 'TAKEN'), // tomorrow 20:00
+                intake(1, DAY + 68 * H, 'PENDING', { deleted: true }), // the day after
+            ],
+        });
+        expect(days.map((d) => lines(d).join('; '))).toEqual(['20:00 A=open', '20:00 A=taken', '', '20:00 A=open', '20:00 A=open', '20:00 A=open', '20:00 A=open']);
+        expect(run({ now: DAY }).map((d) => d.items)).toEqual([[], [], [], [], [], [], []]);
+    });
+
+    it('a med switched from daily to as-needed: its stored open dose of today is not listed', () => {
+        const prn = { ...med(1, 'Prn', []), schedule: JSON.stringify({ type: 'as_needed' }) };
+        const days = run({
+            now: DAY + 12 * H, medications: [prn, med(2, 'B', ['08:00'])],
+            intakes: [intake(1, DAY + 8 * H, 'PENDING'), intake(1, DAY + 9 * H, 'PENDING'), intake(2, DAY + 8 * H, 'PENDING')],
+        });
+        expect(lines(days[0])).toEqual(['08:00 B=open']);
+    });
+
+    it('two rows of one med at one time, one taken and one open: one open dose, as the reminders and /api/doses have it', async () => {
+        const at = DAY + 8 * H;
+        const now = DAY + 9 * H;
+        const other = { recordId: `intake-1-${at / 1000}-tz_step` };
+        for (const intakes of [
+            [intake(1, at, 'PENDING'), intake(1, at, 'TAKEN', other)],
+            [intake(1, at, 'TAKEN'), intake(1, at, 'PENDING', other)],
+        ]) {
+            const medications = [med(1, 'A', ['08:00'])];
+            for (const rows of [intakes, [...intakes].reverse()]) {
+                expect(lines(run({ now, medications, intakes: rows })[0])).toEqual(['08:00 A=open']);
+            }
+            expect(computeMedSlots({ medications, intakes, timeZone: 'UTC', now, fromMs: DAY, toMs: now, states: ['due'] })
+                .map((s) => s.medicationIds)).toEqual([[1]]);
+            const store = { medication: medications, intake: intakes };
+            const list = async (type) => store[type] || [];
+            const due = await createIntakeDomain({ records: { list, listRaw: list }, now: () => now, timeZone: 'UTC' })
+                .occurrences({ fromMs: DAY, toMs: now, states: ['due'] }); // Today's card and the timeline's Pending
+            expect(due.map((r) => r.medId)).toEqual([1]);
+        }
+    });
+
+    it("yesterday's tail: at 00:30 an open 23:30 dose is listed, a taken 23:30 and an open 20:00 are not; at 03:31 the 23:30 is gone", () => {
+        const late = DAY + 23.5 * H;
+        const args = {
+            medications: [med(1, 'Late', ['23:30']), med(2, 'TakenLate', ['23:30']), med(3, 'Evening', ['20:00'])],
+            intakes: [intake(2, late, 'TAKEN'), intake(1, late, 'PENDING'), intake(3, DAY + 20 * H, 'PENDING')],
+        };
+        const at0030 = run({ now: DAY + 24.5 * H, ...args });
+        expect(at0030.map((d) => d.date)).toEqual(['2026-07-07', '2026-07-08', '2026-07-09', '2026-07-10', '2026-07-11', '2026-07-12', '2026-07-13', '2026-07-14']);
+        expect(lines(at0030[0])).toEqual(['23:30 Late=open']);
+        const at0330 = run({ now: DAY + 27.5 * H, ...args });
+        expect(lines(at0330[0])).toEqual(['23:30 Late=open']);
+        const at0331 = run({ now: DAY + 27.5 * H + M, ...args });
+        expect(at0331[0].date).toBe('2026-07-08');
+        expect(at0331).toHaveLength(7);
+    });
+
+    it("yesterday's tail also has a dose with no stored row, once the ledger cut is past; without a cut stored rows are the truth", () => {
+        const args = { now: DAY + 24.5 * H, medications: [med(1, 'Late', ['23:30'])] };
+        expect(lines(run({ ...args, cutMs: DAY - 48 * H })[0])).toEqual(['23:30 Late=open']);
+        expect(run(args)[0].date).toBe('2026-07-08');
+    });
+
+    it('a 23 h and a 25 h day list each dose once, on its local day, whatever the hour of the run', () => {
+        const zone = 'Europe/Berlin';
+        const medications = [med(1, 'A', ['00:10', '02:30', '12:00', '23:50'])];
+        // Clocks go forward on 2026-03-29 (02:30 does not exist: 03:30) and back on 2026-10-25.
+        // Not 22.5 (23:30 local) on the spring eve: tzplan.js walks in steps of 24 h and from there misses
+        // 00:10 of the 30th, in the reminders too, until a later run (bd med-qe4w).
+        for (const [eve, date, times, hours] of [
+            [Date.UTC(2026, 2, 28), '2026-03-29', ['00:10', '03:30', '12:00', '23:50'], [1, 12, 21.5, 36, 45.5]],
+            [Date.UTC(2026, 9, 24), '2026-10-25', ['00:10', '02:30', '12:00', '23:50'], [1, 12, 21.5, 22.5, 36, 45.5]],
+        ]) {
+            for (const hour of hours) {
+                const days = run({ now: eve + hour * H, timeZone: zone, medications });
+                const listed = days.slice(-7);
+                for (const [i, d] of listed.entries()) {
+                    if (d.date === date) expect(lines(d, zone)).toEqual(times.map((t) => `${t} A=open`));
+                    else if (i > 0) expect(lines(d, zone)).toEqual(['00:10 A=open', '02:30 A=open', '12:00 A=open', '23:50 A=open']);
+                }
+                expect(new Set(listed.map((d) => d.date)).size).toBe(7);
+            }
+        }
+    });
+
+    it('an over-long name is cut to 120 units, never inside a surrogate pair; a blank one still has a name', () => {
+        const names = (name) => run({ now: DAY, medications: [med(1, name, ['08:00'])] })[0].items[0].doses[0].name;
+        expect(names('x'.repeat(120))).toBe('x'.repeat(120));
+        expect(names('x'.repeat(121))).toBe(`${'x'.repeat(119)}…`);
+        expect(names(`${'x'.repeat(118)}\u{1F48A}yy`)).toBe(`${'x'.repeat(118)}…`);
+        expect(names(' ')).toBe('Medication');
+    });
+
+    it('over 20 doses at one time or 64 times a day: settled ones are left out first, open ones only past the limit', () => {
+        const many = Array.from({ length: 23 }, (_, i) => med(i + 1, `M${i + 1}`, ['08:00']));
+        const taken = [1, 2, 3, 4, 5].map((id) => intake(id, DAY + 8 * H, 'TAKEN'));
+        const [today, tomorrow] = run({ now: DAY + 9 * H, medications: many, intakes: taken });
+        const count = (state) => today.items[0].doses.filter((d) => d.state === state).length;
+        expect([count('open'), count('taken')]).toEqual([18, 2]);
+        expect(tomorrow.items[0].doses).toHaveLength(20);
+
+        const times = Array.from({ length: 70 }, (_, i) => hhmm((DAY + i * 20 * M) / 1000));
+        const early = Array.from({ length: 10 }, (_, i) => intake(1, DAY + i * 20 * M, 'TAKEN'));
+        const [busy] = run({ now: DAY + 4 * H, medications: [med(1, 'A', times)], intakes: early });
+        expect(busy.items).toHaveLength(64);
+        expect(busy.items.filter((i) => i.doses[0].state === 'open')).toHaveLength(60);
+        expect(busy.items.map((i) => i.slotUnix)).toEqual(busy.items.map((i) => i.slotUnix).sort((a, b) => a - b));
+    });
+
+    it('the limits are the ones the app uses: "Missed" is Today\'s, Log starts where the reminder repeats end', () => {
+        const today = readFileSync(new URL('../features/today.js', import.meta.url), 'utf8');
+        const [, min] = today.match(/OVERDUE_GRACE_MS = (\d+) \* 60 \* 1000;/);
+        expect(WIDGET_RULES).toEqual({
+            showBeforeSec: 7200, missedAfterSec: Number(min) * 60, logAfterSec: REPEAT_SCHEDULE.medWindow * 60, keepAfterSec: 7200,
+        });
     });
 });

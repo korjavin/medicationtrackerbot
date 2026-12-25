@@ -75,6 +75,23 @@ export function openNamedDoses(named, intakes, atMs, { skippedToo = false } = {}
   return out;
 }
 
+// The doses a call asks to record as taken or skipped, repeats included: `name`
+// as the call (and its failures) names it, plus the row id or the slot it means.
+export const isMarked = (row) => !!row && (row.status === 'TAKEN' || row.status === 'SKIPPED');
+export const doseSlot = (medId, at) => slotId(medId, Date.parse(at));
+export function namedDoses(op, input) {
+  const list = (l) => (Array.isArray(l) ? l : []);
+  const byId = (id) => ({ name: String(id), id: String(id), slot: String(id) });
+  switch (op) {
+    case 'medications.doses.act': return ['take', 'skip'].includes(input.action) ? list(input.occ_ids).map(byId) : [];
+    case 'medications.confirm_schedule': return list(input.intake_ids).length
+      ? input.intake_ids.map(byId) : list(input.medication_ids).map((id) => ({ name: String(id), slot: doseSlot(id, input.scheduled_at) }));
+    case 'medications.intake.update': return list(input.updates).filter(isMarked).map((u) => byId(u.id));
+    case 'medications.skip': return [byId(input.intake_id)];
+    default: return [];
+  }
+}
+
 // How the Telegram assistant's texts name a dose's day and time, seen from nowMs.
 function doseWords(nowMs, timeZone) {
   const day = (ms) => {
@@ -153,6 +170,8 @@ export function earlyDoseText(doses, { atMs, nowMs, timeZone }) {
 // The only marker a log-past intake carries — logPast writes source:'schedule'
 // like a scheduled dose, so the id prefix is what distinguishes them.
 const MANUAL_ID_PREFIX = 'intake-manual-';
+export const PLANNED_MEDICINE = 'planned_medicine'; // refuseUnclearDose's codes
+export const EARLY_DOSE = 'early_dose';
 const UPCOMING_FORECAST_DAYS = 7;
 // The ledger cut (bd med-wi09.12): a singleton whose first op sets the
 // account's cut server-side (med-wi09.8, which then fences pre-v2 writers with
@@ -1197,6 +1216,48 @@ export function createIntakeDomain({ records, now, timeZone, via = 'app', onBoun
     return { ...intake, ...stamp, clientTs: nowMs, snoozed_until: untilIso, snoozed_at: new Date(atSnoozeMs).toISOString() };
   }
 
+  // An assistant's log_past (Telegram, voice, MCP; bd med-xdze), before it is
+  // stored: it always adds a row, so for a medicine with planned doses it could
+  // store one twice that is taken already or will be (bd med-r30u). Refused
+  // unless the call says `extra`. The assistant reads the message, so it says
+  // first that nothing was saved, then names both ways on. The app's own Log
+  // sheet does not come through here. saidMs: when the person spoke, from a
+  // channel that also wants refuseEarlyDose (Telegram; the others: bd med-e8y6).
+  async function refuseUnclearDose(op, input, saidMs) {
+    if (saidMs !== undefined) await refuseEarlyDose(op, input, saidMs);
+    if (op !== 'medications.log_past' || String(input.extra) === 'true') return;
+    if (!isScheduledMed((await loadMeds()).find((m) => sameMed(m.recordId, input.medication_id)))) return;
+    throw Object.assign(new Error('Nothing was saved by this call: this medicine has planned doses. Do not tell the user that it was. '
+      + 'For a planned dose, find it with medications.doses.list, with from/to around that time, and call medications.doses.act with action "take", its occId in occ_ids and the same taken_at, also when it is listed as taken. '
+      + 'Only if the user clearly says it was an extra dose, or no planned dose fits, call medications.log_past again with "extra": true. '
+      + 'Do not repeat this call unchanged.'), { code: PLANNED_MEDICINE });
+  }
+
+  // A planned dose more than an hour ahead is taken only when the call says that
+  // the person meant that one (bd med-8mv2): "took another one" at noon must not
+  // use up the evening dose, whose reminder would stay away. trigger_next_intake
+  // takes doses ahead without naming them, so the answer could not either: refused
+  // however soon they are (-Infinity), doses.act takes them.
+  // `doses` on the error: every open dose the call named, as none was stored;
+  // `due`: an earlier dose of the same medicine is due and open.
+  async function refuseEarlyDose(op, input, saidMs) {
+    const trigger = op === 'medications.trigger_next_intake';
+    if (!trigger && (String(input.early) === 'true' || op === 'medications.skip' || (op === 'medications.doses.act' && input.action !== 'take'))) return;
+    let named;
+    if (trigger) {
+      const next = await nextIntake();
+      named = next ? next.medication_ids.map((id, i) => doseSlot(id, next.medication_scheduled_at[i])).map((slot) => ({ id: slot, slot })) : [];
+    } else named = namedDoses(op, Array.isArray(input.updates) ? { ...input, updates: input.updates.filter((u) => u && u.status === 'TAKEN') } : input);
+    if (!named.length) return;
+    const doses = openNamedDoses(named, await loadIntakes(), trigger ? -Infinity : saidMs, { skippedToo: op === 'medications.intake.update' });
+    const early = doses.filter((d) => d.early);
+    if (!early.length) return;
+    const due = (await openDue(saidMs)).filter((r) => early.some((d) => sameMed(d.medId, r.medId)));
+    const open = due.length ? ` Due already and not taken: ${due.map((r) => `${r.occId}, planned for ${r.plannedAt}`).join('; ')}. If the user means that dose, take it with medications.doses.act instead.` : '';
+    const again = trigger ? 'call medications.doses.act with action "take", these ids as occ_ids and' : 'repeat this call';
+    throw Object.assign(new Error(`Nothing was stored, for any dose of this call: ${early.map((d) => `${d.slot} is planned for ${new Date(d.plannedMs).toISOString()}`).join(', ')}, still ahead.${open} If the user said "another one" or an extra dose, call medications.log_past with "extra": true and the time it was taken. Only if the user clearly means that planned dose, taken early, ${again} with "early": true. If you cannot tell, store nothing and ask.`), { code: EARLY_DOSE, doses, due: due.length > 0 });
+  }
+
   // Ported from LogMedicationAt/CreateManualIntake: a manual past intake has
   // no scheduled slot, so scheduled_at == taken_at and it gets a random id.
   async function logPast(medicationId, takenAtMs) {
@@ -1705,6 +1766,7 @@ export function createIntakeDomain({ records, now, timeZone, via = 'app', onBoun
     skip,
     snooze,
     logPast,
+    refuseUnclearDose,
     unlog,
     updateIntakes,
     confirmSchedule,

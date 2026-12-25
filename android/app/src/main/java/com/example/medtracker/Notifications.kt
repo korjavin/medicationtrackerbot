@@ -41,7 +41,7 @@ import java.util.UUID
  * posts all it missed. Alarms are dropped on reboot, app update and a revoked
  * grant — [Rearm] arms again from the stored rows.
  */
-class Notifications(private val activity: Activity, private val diag: (String) -> Unit = {}, private val host: () -> String?) {
+class Notifications(private val activity: Activity, private val diag: (String) -> Unit = {}, private val inFront: () -> Boolean = { false }, private val host: () -> String?) {
     private val waiting = mutableListOf<(String) -> Unit>()
     private var stage = 0
     private val back = ReturnGate()
@@ -65,6 +65,7 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             }
             "notifications.schedule" -> {
                 val h = host() ?: return reply(0, null)
+                TodayWidget.commit(activity, all = inFront())
                 reply(schedule(activity, h, args?.optJSONArray("items") ?: JSONArray(), args?.optJSONArray("openTags")), null)
             }
             "notifications.test" -> {
@@ -80,7 +81,8 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             "notifications.openRestriction" -> reply(batteryScreens(activity).any { runCatching { activity.startActivity(it) }.isSuccess }, null)
             // The native action queue (bridge contract v1, epic med-inf4): listed in shell.ops, which is the
             // page's gate for repeats. [Act] (the Take / Snooze buttons, med-inf4.6) fills it.
-            "notifications.actions" -> reply(host()?.let { actions(activity, it) } ?: JSONArray(), null)
+            // A widget Take still in its Undo minute goes first: an app in front must not show that dose open (bd med-3p2h.3).
+            "notifications.actions" -> TodayWidget.commit(activity, all = inFront()).also { reply(host()?.let { actions(activity, it) } ?: JSONArray(), null) }
             "notifications.ackActions" -> {
                 host()?.let { ack(activity, it, args?.optJSONArray("ids")) }
                 reply(true, null)
@@ -194,7 +196,8 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             // A row without a tag gets its own id, so none replaces another still in the shade; a tagged
             // row posts under its tag, so a repeat replaces its predecessor (and alerts again).
             var id = s.getInt(NEXT_ID, 1)
-            val shown = latestPerTag(due)
+            // Taken on the widget a moment ago: no ring, unless an Undo asks for it ([again]).
+            val shown = latestPerTag(due).filterNot { TodayWidget.silences(context, h, it) }
             for (row in shown) {
                 val tag = row.optString("tag").ifEmpty { null }
                 post(context, h, tag, if (tag != null) 0 else id, row)
@@ -218,6 +221,8 @@ class Notifications(private val activity: Activity, private val diag: (String) -
                 Intent.ACTION_LOCKED_BOOT_COMPLETED, Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED,
                 AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED -> arm(context)
             }
+            // The boot took the alarm of a Take in its Undo minute with it.
+            if (intent.action == Intent.ACTION_BOOT_COMPLETED) TodayWidget.commit(context, all = true)
         }
     }
 
@@ -237,6 +242,7 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             // The action name only: no tag, med ids or text.
             Log.i("Notifications", "button $action queued=$queued")
             if (queued) Push.live?.get()?.notificationAction(host)
+            if (queued && action == "take") TodayWidget.refresh(context)
         }
     }
 
@@ -263,6 +269,10 @@ class Notifications(private val activity: Activity, private val diag: (String) -
          * refused the mark, and the row then rings again at each start within this time. Slow starts fit in.
          */
         private const val CARRY = 300L
+        /** On a row [again] put back. */
+        private const val AGAIN = "again"
+        /** A row this close says the same as the one [again] puts back. */
+        private const val SOON = 60L
         /** [armAfterRestart]'s look back. */
         private const val LOST = 60L
         /** Until then after a boot nothing may have armed the rows that came due meanwhile. */
@@ -283,6 +293,8 @@ class Notifications(private val activity: Activity, private val diag: (String) -
         private val FIELDS = listOf("id", "action", "tag", "slotUnix", "medIds", "atUnix")
         /** A queued press's id (bridge contract v1): shell-minted, 1-64 of [A-Za-z0-9_-] (a UUID here). */
         private val ID = Regex("[A-Za-z0-9_-]{1,64}")
+        /** A BP / weight reminder (MEASURE_TAG_RE in web/cloud/js/reminders.js). */
+        private val MEASURE_TAG = Regex("(bp|wt):[0-9]{1,12}")
         private const val EXTRA_HOST = "host"
         private const val EXTRA_ACTION = "action"
         private const val EXTRA_ROW = "row"
@@ -367,7 +379,10 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             val carried = if (openTags == null || s.getString(HOST, null) != host) emptyList() else {
                 val live = tags(openTags) + objects(items).mapNotNull { tag(it.opt("tag")) }
                 val from = maxOf(s.getLong(POSTED, 0) + 1, now - CARRY)
-                objects(rows(c)).filter { it.optLong("fireAtUnix") in from..now && it.optString("tag") in live }
+                objects(rows(c)).filter {
+                    val again = it.has(AGAIN) // may be due a few seconds ahead
+                    it.optLong("fireAtUnix") in from..(if (again) now + SLACK + 1 else now) && it.optString("tag") in live && !(again && soon(keep, it, from, now))
+                }
             }
             carried.forEach { keep.put(it) }
             // Counts only: tells a page's list from the other callers of [arm].
@@ -377,7 +392,10 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             // tag the page still has (read before the edits): a dose logged since must not ring again.
             val open = openTags?.let { tags(it) + rowTags(keep) }
             val rows = queued(s, host).fold(keep) { list, a -> edit(list, a, open) }
+            val before = s.getString(HOST, null)
             s.edit().putString(HOST, host).putString(ROWS, rows.toString()).commit()
+            // Signed in: the widget asks to open the app, until its first list comes (kit WD9, WD10).
+            if (before != host) TodayWidget.refresh(c)
             if (openTags != null) {
                 // A list built before a dose's time that arrives after its ring names it only as a past item (bd med-yrpo).
                 val past = objects(items).filter { it.optLong("fireAtUnix") <= now }.mapNotNull { tag(it.opt("tag")) }
@@ -435,6 +453,24 @@ class Notifications(private val activity: Activity, private val diag: (String) -
         private fun rowTags(rows: JSONArray) = objects(rows).mapNotNull { it.optString("tag").ifEmpty { null } }
         private fun strings(a: JSONArray?) = (0 until (a?.length() ?: 0)).mapNotNull { a?.opt(it) as? String }
 
+        internal fun queued(c: Context, host: String) = queued(store(c), host)
+
+        /**
+         * A Take the page accepts: exactly the rules of `refuseReason` in web/cloud/js/notification-actions.js, and
+         * the one check wherever the widget counts, covers or acknowledges a queued Take. One the page refuses is
+         * acknowledged without being logged. Both sides read web/cloud/js/tests/fixtures/queued-takes.json; change them together.
+         */
+        internal fun isTake(a: JSONObject): Boolean {
+            fun unix(key: String) = (a.opt(key) as? Number)?.toDouble()?.let { it > 0 && it % 1.0 == 0.0 } == true
+            val meds = a.opt("medIds") as? JSONArray ?: return false
+            return a.opt("action") == "take" && (a.opt("id") as? String)?.let(ID::matches) == true &&
+                (a.opt("tag") as? String)?.let(MEASURE_TAG::matches) != true && unix("slotUnix") && unix("atUnix") &&
+                meds.length() in 1..50 && (0 until meds.length()).all { (meds.opt(it) as? String)?.length in 1..64 }
+        }
+
+        /** Writes what a full phone refused earlier; false: still not on the disk. */
+        internal fun onDisk(c: Context): Boolean = store(c).edit().commit()
+
         /** The vault's stored presses, oldest first, with their edit fields (tag, row). */
         private fun queued(s: SharedPreferences, host: String): List<JSONObject> =
             objects(runCatching { JSONArray(s.getString(QUEUE + host, "[]")) }.getOrNull())
@@ -460,7 +496,12 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             val drop = strings(ids).toSet()
             if (drop.isEmpty()) return
             val s = store(c)
-            s.edit().putString(QUEUE + host, JSONArray(queued(s, host).filter { it.optString("id") !in drop }).toString()).commit()
+            val all = queued(s, host)
+            val takes = all.filter { it.optString("id") in drop && isTake(it) }
+            // Not covered on the widget's disk: these stay, and the page's next replay of them writes nothing.
+            val stay = if (TodayWidget.acked(c, host, takes)) emptyList() else takes
+            s.edit().putString(QUEUE + host, JSONArray(all.filter { it.optString("id") !in drop || it in stay }).toString()).commit()
+            TodayWidget.commit(c, all = false) // a Take that found the queue full
         }
 
         /**
@@ -501,10 +542,16 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             return out
         }
 
-        /** Appends a press; a newer one replaces the same tag's un-acked press of the same action; at most [QUEUE_CAP]. */
-        internal fun enqueue(queue: List<JSONObject>, a: JSONObject): List<JSONObject> =
-            (queue.filterNot { it.optString("tag") == a.optString("tag") && it.optString("action") == a.optString("action") } + a)
-                .takeLast(QUEUE_CAP)
+        /**
+         * Appends a press; it replaces the same tag's un-acked press of the same action only when it names all of
+         * that one's meds (a widget Take may name others of the slot); at most [QUEUE_CAP].
+         */
+        internal fun enqueue(queue: List<JSONObject>, a: JSONObject): List<JSONObject> {
+            val meds = strings(a.optJSONArray("medIds")).toSet()
+            return (queue.filterNot {
+                it.optString("tag") == a.optString("tag") && it.optString("action") == a.optString("action") && meds.containsAll(strings(it.optJSONArray("medIds")))
+            } + a).takeLast(QUEUE_CAP)
+        }
 
         /**
          * A button press ([Act]): queue it for the vault the row came from, take the tag's notification
@@ -533,6 +580,31 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             manager(c).cancel(tag, 0)
             arm(c)
             return true
+        }
+
+        /** [rows] has a reminder of [row]'s tag for all its doses, not rung yet (from [from] on) and due within [SOON]. */
+        private fun soon(rows: JSONArray, row: JSONObject, from: Long, now: Long) = objects(rows).any {
+            it.optString("tag") == row.optString("tag") && it.optLong("fireAtUnix") in from..now + SOON &&
+                strings(it.optJSONArray("medIds")).containsAll(strings(row.optJSONArray("medIds")))
+        }
+
+        /**
+         * Undo of a widget Take that silenced [row]: back in the list as due now, so [Fire] posts it once, also after
+         * a restart. Not another vault's, not one missed by more than [STALE], not for doses since taken, skipped or snoozed
+         * in the shade, and not beside a row that says the same within [SOON].
+         */
+        internal fun again(c: Context, host: String, row: JSONObject) {
+            val s = store(c)
+            val now = System.currentTimeMillis() / 1000
+            val rows = rows(c)
+            val from = s.getLong(POSTED, 0) + 1
+            if (s.getString(HOST, null) != host || row.optLong("fireAtUnix") < now - STALE) return
+            if (soon(rows, row, maxOf(from, now - STALE), now)) return arm(c).let {} // no alarm when a full phone lost the mark
+            val back = JSONObject(row.toString()).put("fireAtUnix", maxOf(now, from)).put(AGAIN, true)
+            val open = queued(s, host).fold(JSONArray().put(back)) { list, a -> edit(list, a, emptySet()) }
+            if (open.length() == 0) return
+            s.edit().putString(ROWS, rows.put(back).toString()).commit()
+            arm(c)
         }
 
         /**
@@ -635,12 +707,13 @@ class Notifications(private val activity: Activity, private val diag: (String) -
         }
 
         /** Opens [host]'s vault on a sanitized [path] ([tappedPath]); also the Today widget's tap. */
-        internal fun tap(c: Context, host: String, path: String): PendingIntent {
-            // The URL is the intent's identity, so each row target keeps its own PendingIntent.
-            val i = Intent(ACTION_TAP, Uri.parse("https://$host$path"), c, MainActivity::class.java)
+        internal fun tap(c: Context, host: String, path: String): PendingIntent =
+            PendingIntent.getActivity(c, 0, tapIntent(c, host, path), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+
+        /** The URL is the intent's identity, so each row target keeps its own PendingIntent. */
+        internal fun tapIntent(c: Context, host: String, path: String): Intent =
+            Intent(ACTION_TAP, Uri.parse("https://$host$path"), c, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            return PendingIntent.getActivity(c, 0, i, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        }
 
         /** The vault the last schedule came from; null after [clear]. */
         internal fun host(c: Context): String? = store(c).getString(HOST, null)

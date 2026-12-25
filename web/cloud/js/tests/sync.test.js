@@ -1,11 +1,11 @@
 import 'fake-indexeddb/auto';
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { deriveDataKeys, encryptRecord, decryptRecord, encryptSnapshot, decryptSnapshot, generateDEK, toBase64, fromBase64 } from '../crypto.js';
-import { listRecords, listRecordsInRange, readAllLiveRecords, readAllRawRecords, pullOnOpen, writeRecord, flushConfirmed, describeSyncStatus, getSyncStatus, recordsPort, resetLocalSync, forceSnapshot, markForceSnapshotPending, replaceAllRecords, reauthenticate, startReconnectAutoDrain, requestDrain, requestFreshDrain, getRecordsChangeCount, hasCaughtUp, ORIGIN_UI, ORIGIN_EXTERNAL, onLocalWrite, localRecordsPort } from '../sync.js';
+import { listRecords, listRecordsInRange, readAllLiveRecords, readAllRawRecords, pullOnOpen, writeRecord, flushConfirmed, describeSyncStatus, getSyncStatus, recordsPort, resetLocalSync, forceSnapshot, replaceAllRecords, reauthenticate, startReconnectAutoDrain, requestDrain, requestFreshDrain, getRecordsChangeCount, hasCaughtUp, ORIGIN_UI, ORIGIN_EXTERNAL, onLocalWrite, localRecordsPort } from '../sync.js';
 import { recomputeAndPush, scheduleReminderRecompute } from '../reminders.js';
 import { openDb, cachedDb, dropCachedDb, onCachedDbDropped } from '../localdb.js';
 import { mergeSleep } from '../../../domain/healthsource.js';
-import { device, failRecordPut, failRecordPutOnce, fixtureAccount, syncServer } from './helpers/two-devices.js';
+import { device, failRecordPut, failRecordPutOnce, fixtureAccount, syncServer, uploadStore } from './helpers/two-devices.js';
 
 // reauthenticate() dynamic-imports unlock.js for the passkey ceremony; the real
 // module drives navigator.credentials, which doesn't exist in jsdom.
@@ -655,19 +655,19 @@ describe('a full vault reads as full, not as offline (med-d5t.4)', () => {
   it('recordsPort.horizonBasis reports the cursor and the unflushed writes', async () => {
     await seedMeta({ localLastSeq: 4, lastSnapshotSeq: 0 });
     const port = recordsPort(ctx);
-    expect(await port.horizonBasis()).toEqual({ seq: 4, pending: 0, skewMs: 0 });
+    expect(await port.horizonBasis()).toEqual({ seq: 4, pending: 0, skewMs: 0, caughtUp: false });
 
     opsStatus = 413;
     await writeRecord(ctx, 'note', { recordId: 'note-1', text: 'hello' });
     await flushConfirmed(ctx);
 
-    expect(await port.horizonBasis()).toEqual({ seq: 4, pending: 1, skewMs: 0 });
+    expect(await port.horizonBasis()).toEqual({ seq: 4, pending: 1, skewMs: 0, caughtUp: false });
   });
 
   // bd med-zhrx: the upload's "already past" cutoff runs on the server's clock.
-  it('recordsPort.horizonBasis carries the measured clock skew', async () => {
-    await seedMeta({ localLastSeq: 4, lastSnapshotSeq: 0, clockSkewMs: -90_000 });
-    expect(await recordsPort(ctx).horizonBasis()).toEqual({ seq: 4, pending: 0, skewMs: -90_000 });
+  it('recordsPort.horizonBasis carries the measured clock skew and whether the whole account was pulled once', async () => {
+    await seedMeta({ localLastSeq: 4, lastSnapshotSeq: 0, clockSkewMs: -90_000, tailCaughtUpAt: 1 });
+    expect(await recordsPort(ctx).horizonBasis()).toEqual({ seq: 4, pending: 0, skewMs: -90_000, caughtUp: true });
   });
 
   it('clears the error once the server accepts a batch again', async () => {
@@ -969,6 +969,49 @@ describe('writeRecord does not await the background oplog push (med-eas.77)', ()
     pullOk = true;
     await pullOnOpen(ctx);
     expect(await hasCaughtUp()).toBe(true);
+  });
+
+  // bd med-3p2h.1: a fresh sign-in whose medicines arrive on two pages, with a
+  // recompute before the first pull and one between the pages.
+  it('the home-screen widget gets no list before the last page of the first pull, then the whole one', async () => {
+    const med = async (seq, recordId, name) => {
+      const record = { recordId, clientTs: 1000, deleted: false, name, created_at: '2026-01-01T00:00:00Z', schedule: '{"type":"daily","times":["12:00"]}' };
+      const { nonce, ct } = await encryptRecord({
+        kData: ctx.kData, accountId, recordType: 'medication', recordId, seq, plaintext: new TextEncoder().encode(JSON.stringify(record)),
+      });
+      return { seq, record_type_tag: `medication:${recordId}`, nonce: toBase64(nonce), ct: toBase64(new Uint8Array(ct)) };
+    };
+    const ops = [await med(1, 'med-1', 'A'), await med(2, 'med-2', 'B')];
+    const schedule = vi.fn(async () => 0);
+    const set = vi.fn(async () => ({ stored: true }));
+    vi.stubGlobal('LocalNotifications', { isSupported: () => true, schedule });
+    vi.stubGlobal('HomeWidget', { isSupported: async () => true, set });
+    const recompute = async () => {
+      await recomputeAndPush(ctx, { deviceOnly: true, timeZone: 'UTC' });
+      await new Promise((r) => setTimeout(r, 20)); // the widget's own queue
+    };
+    let online = false;
+    let between = null;
+    vi.stubGlobal('fetch', vi.fn(async (url) => {
+      if (!online) throw new TypeError('offline');
+      if (String(url) === '/api/sync/snapshot') return new Response(null, { status: 204 });
+      if (String(url).startsWith('/api/sync/ops?since=0')) return new Response(JSON.stringify({ ops: [ops[0]], next: true }), { status: 200 });
+      if (String(url).startsWith('/api/sync/ops?since=1')) {
+        await recompute();
+        between = { meds: (await listRecords(ctx, 'medication')).map((m) => m.name), sent: set.mock.calls.length };
+        return new Response(JSON.stringify({ ops: [ops[1]], next: false }), { status: 200 });
+      }
+      throw new Error(`unexpected fetch: ${url}`);
+    }));
+
+    await recompute(); // nothing pulled, the store is empty
+    expect([schedule.mock.calls.length, set.mock.calls.length]).toEqual([1, 0]);
+    online = true;
+    await pullOnOpen(ctx);
+    expect(between).toEqual({ meds: ['A'], sent: 0 });
+    await recompute();
+    expect(set).toHaveBeenCalledTimes(1);
+    expect(set.mock.calls[0][0].days[1].items.map((i) => i.doses.map((d) => d.name))).toEqual([['A', 'B']]);
   });
 
   it('an edit made while its push is in flight stays queued and is pushed next (med-w4nq)', async () => {
@@ -2418,7 +2461,7 @@ describe('a 426 from the writer gate asks for a reload, never wedges (med-wi09.5
     }));
     await flushConfirmed(ctx); // the ordinary op push learns the gate
     expect(posts).toBe(1);
-    expect(await forceSnapshot(ctx)).toBe('retrying');
+    expect(await uploadStore({ replaceAllRecords, forceSnapshot }, ctx)).toBe('retrying');
     await pullOnOpen(ctx); // a reconnect drain must not re-post the bump either
     expect(posts).toBe(1);
     const status = await getSyncStatus(ctx);
@@ -2460,8 +2503,9 @@ describe('a 426 from the writer gate asks for a reload, never wedges (med-wi09.5
 // posts exactly one throwaway bump op to advance last_seq, then one gzip'd snapshot
 // — a CONSTANT 2 requests regardless of vault size. A regression to per-op writes
 // (thousands of POSTs) is exactly what would re-introduce the med-0ol import storm.
-describe('full-vault import snapshots in a constant 2 requests, not per-record ops (med-0ol.8)', () => {
+describe('full-vault import snapshots in a constant 3 requests, not per-record ops (med-0ol.8)', () => {
   let ctx;
+  const emptyTail = () => new Response(JSON.stringify({ ops: [], next: null, snapshot_seq: 0 }), { status: 200 });
 
   const seedMeta = async (meta) => {
     const db = await openDb();
@@ -2493,15 +2537,17 @@ describe('full-vault import snapshots in a constant 2 requests, not per-record o
     const records = Array.from({ length: 1500 }, (_, i) => ({
       recordId: `hrsample-${i}`, recordType: 'hrsample', clientTs: i + 1, deleted: false, v: i,
     }));
-    await replaceAllRecords(records);
     // A wedged device (repeated permanent write errors) that recovers via import:
     // forceSnapshot must clear the wedge, or later writeRecords stay blocked (med-0ol.7).
     await seedMeta({ localLastSeq: 10, syncWedged: true, writeErrorStreak: 3 }); // bootstrapped device (import runs post-unlock)
+    await replaceAllRecords(records, { armImport: true });
 
+    let opsGets = 0;
     let opsPosts = 0;
     let snapshotPosts = 0;
     vi.stubGlobal('fetch', vi.fn(async (url, init) => {
       const u = String(url);
+      if (u.startsWith('/api/sync/ops?since=10')) { opsGets++; return emptyTail(); }
       if (u === '/api/sync/ops' && init?.method === 'POST') {
         opsPosts++;
         const { ops } = JSON.parse(init.body);
@@ -2509,7 +2555,7 @@ describe('full-vault import snapshots in a constant 2 requests, not per-record o
       }
       if (u === '/api/sync/snapshot' && init?.method === 'POST') {
         snapshotPosts++;
-        return new Response('{}', { status: 200 });
+        return new Response(null, { status: 204, headers: { 'X-Snapshot-Floor': String(JSON.parse(init.body).snapshot_seq) } });
       }
       throw new Error(`unexpected fetch: ${u} ${init?.method || 'GET'}`);
     }));
@@ -2517,6 +2563,7 @@ describe('full-vault import snapshots in a constant 2 requests, not per-record o
     expect(await forceSnapshot(ctx)).toBe('synced');
 
     // Constant, NOT proportional to the 1500 records — proves no per-op fallback.
+    expect(opsGets).toBe(1); // the pull before the upload (bd med-y5xo)
     expect(opsPosts).toBe(1);
     expect(snapshotPosts).toBe(1);
     // Import recovered the device: the wedge is cleared so writes sync again.
@@ -2526,8 +2573,8 @@ describe('full-vault import snapshots in a constant 2 requests, not per-record o
   // bd med-o7zq.6: importAll reports whether the import reached the account,
   // and if not whether it retries by itself — every failure here resolves.
   it('says why the import is not on the server: offline retries, 401 waits for re-auth, a 413 never lands', async () => {
-    await replaceAllRecords([{ recordId: 'bp-1', recordType: 'bp', clientTs: 1, deleted: false, systolic: 118 }]);
     await seedMeta({ localLastSeq: 10 });
+    await replaceAllRecords([{ recordId: 'bp-1', recordType: 'bp', clientTs: 1, deleted: false, systolic: 118 }], { armImport: true });
     vi.stubGlobal('fetch', vi.fn(async () => { throw new TypeError('Failed to fetch'); }));
     expect(await forceSnapshot(ctx)).toBe('retrying');
     vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 503 })));
@@ -2536,6 +2583,7 @@ describe('full-vault import snapshots in a constant 2 requests, not per-record o
     expect(await forceSnapshot(ctx)).toBe('auth');
     vi.stubGlobal('fetch', vi.fn(async (url, init) => {
       const u = String(url);
+      if (u.startsWith('/api/sync/ops?')) return emptyTail();
       if (u === '/api/sync/ops' && init?.method === 'POST') {
         return new Response(JSON.stringify({ assigned: [11] }), { status: 200 });
       }
@@ -2634,6 +2682,7 @@ describe('full-vault import snapshots in a constant 2 requests, not per-record o
     let bumps = 0;
     vi.stubGlobal('fetch', vi.fn(async (url, init) => {
       const u = String(url);
+      if (u.startsWith('/api/sync/ops?')) return emptyTail();
       if (u === '/api/sync/ops' && init?.method === 'POST') {
         bumps++;
         return new Response(JSON.stringify({ assigned: [10 + bumps] }), { status: 200 });
@@ -2643,7 +2692,7 @@ describe('full-vault import snapshots in a constant 2 requests, not per-record o
     }));
 
     await requestDrain(ctx, { wake: true });
-    expect(bumps).toBe(0); // the wake neither retried nor pulled over the stranded import
+    expect(bumps).toBe(0); // the wake pulls (bd med-y5xo) but never uploads
 
     await requestDrain(ctx);
     expect(bumps).toBe(1); // the ordinary drain retried once (snapshot 503 → still stranded)
@@ -4164,6 +4213,44 @@ describe('replaceAllRecords(fn) computes its set inside the records lock (med-o7
     expect(ids).toEqual(['note-1', 'weight-0', 'weight-1', 'weight-late']);
     expect((await readStore('pending')).map((p) => p.recordId).sort()).toEqual(['note-1', 'weight-late']);
   });
+
+  // bd med-y5xo: another tab marked the store incomplete meanwhile.
+  it('a merge that replaces nothing leaves the queue whole', async () => {
+    const ctx = { accountId, ...(await deriveDataKeys(generateDEK())) };
+    await writeRecord(ctx, 'weight', { recordId: 'weight-1', weight: 80 });
+    const db = await openDb();
+    const tx = db.transaction('sync_meta', 'readwrite');
+    tx.objectStore('sync_meta').put(1, 'integrityErrors');
+    tx.objectStore('sync_meta').put(7, 'lastSnapshotSeq');
+    await new Promise((resolve) => { tx.oncomplete = resolve; });
+    db.close();
+    expect(await replaceAllRecords((here) => ({ records: here, dropPendingIds: new Set(['weight-1']) }), { armImport: true })).toBe(false);
+    expect((await readStore('pending')).map((p) => p.recordId)).toEqual(['weight-1']);
+  });
+
+  it('a row another tab writes right before the rows are read keeps what the merge adds to it', async () => {
+    const real = IDBDatabase.prototype.transaction;
+    let written = false;
+    const spy = vi.spyOn(IDBDatabase.prototype, 'transaction').mockImplementation(function transaction(stores, mode, ...rest) {
+      if (!written && mode === 'readonly' && [stores].flat().includes('records')) {
+        written = true;
+        const tx = real.call(this, ['records', 'pending'], 'readwrite');
+        tx.objectStore('records').put({ recordType: 'vitalsday', recordId: 'day-1', clientTs: 1751000000000, deleted: false, samples: ['tab'] });
+        tx.objectStore('pending').put({ recordId: 'day-1', recordType: 'vitalsday', token: 'tab-b' });
+      }
+      return real.call(this, stores, mode, ...rest);
+    });
+    try {
+      await replaceAllRecords((here) => ({
+        records: here.map((r) => ({ ...r, samples: [...r.samples, 'file'] })), dropPendingIds: new Set(['day-1']),
+      }));
+    } finally {
+      spy.mockRestore();
+    }
+    expect(written).toBe(true);
+    expect((await readStore('records')).map((r) => r.samples)).toEqual([['tab', 'file']]);
+    expect(await readStore('pending')).toEqual([]);
+  });
 });
 
 // bd med-wi09.12 R3-1: two tabs share one IndexedDB store but each keeps its own
@@ -5121,7 +5208,7 @@ describe('a bootstrap begun before a reset or DB drop lands nothing (med-7jgk)',
 
     it('forceSnapshot: the bump answered after the wipe writes no cursor; the next read bootstraps', async () => {
       await listRecords(ctx, 'bp');
-      const forced = forceSnapshot(ctx);
+      const forced = uploadStore({ replaceAllRecords, forceSnapshot }, ctx);
       await resetThenRelease();
       await forced;
       expect(await cursor()).toBe(null);
@@ -5332,7 +5419,7 @@ describe('another tab\'s reset or same-millisecond edit (med-0vdh)', () => {
       return new Response('{}', { status: 200 });
     }));
     await listRecords(tab, 'bp');
-    await forceSnapshot(tab);
+    await uploadStore({ replaceAllRecords, forceSnapshot }, tab);
     await reset;
     expect(reset).not.toBe(null);
     expect(snapshotPosts).toBe(0);
@@ -5351,7 +5438,7 @@ describe('another tab\'s reset or same-millisecond edit (med-0vdh)', () => {
       return new Response('{}', { status: 200 });
     }));
     await listRecords(ctx, 'bp');
-    const forced = forceSnapshot(ctx);
+    const forced = uploadStore({ replaceAllRecords, forceSnapshot }, ctx);
     await post.reached;
     // Another tab imports (its replace writes a new importGen) and that import is rejected.
     const tx = other.transaction('sync_meta', 'readwrite');
@@ -5367,7 +5454,7 @@ describe('another tab\'s reset or same-millisecond edit (med-0vdh)', () => {
   });
 
   // bd med-yrq1 — tab B is a second module instance running the real import
-  // calls (cloud-boot importAll: mark, then replace).
+  // call (cloud-boot importAll: the replace).
   describe('a forced snapshot read before another tab\'s import keeps that import pending (med-yrq1)', () => {
     const marker = async () => {
       const tx = other.transaction('sync_meta', 'readonly');
@@ -5380,13 +5467,14 @@ describe('another tab\'s reset or same-millisecond edit (med-0vdh)', () => {
     let tabB;
     beforeEach(async () => {
       post = gate();
+      let seq = 7;
       vi.stubGlobal('fetch', vi.fn(async (url, init) => {
         const u = String(url);
         if (u === '/api/sync/snapshot') {
-          if (init?.method === 'POST') { await post.hold(); return new Response('{}', { status: 200 }); }
+          if (init?.method === 'POST') { await post.hold(); return new Response(null, { status: 204, headers: { 'X-Snapshot-Floor': String(JSON.parse(init.body).snapshot_seq) } }); }
           return snapshot(7, 'bp-old');
         }
-        if (u === '/api/sync/ops' && init?.method === 'POST') return new Response(JSON.stringify({ assigned: [8] }), { status: 200 });
+        if (u === '/api/sync/ops' && init?.method === 'POST') { seq += 1; return new Response(JSON.stringify({ assigned: [seq] }), { status: 200 }); }
         if (u.startsWith('/api/sync/ops')) return new Response(JSON.stringify({ ops: [], next: false }), { status: 200 });
         return new Response('{}', { status: 200 });
       }));
@@ -5395,10 +5483,9 @@ describe('another tab\'s reset or same-millisecond edit (med-0vdh)', () => {
       tabB = await import('../sync.js');
     });
 
-    it('A\'s held flight landing after B\'s mark and replace leaves B\'s marker set', async () => {
-      const forced = forceSnapshot(ctx);
+    it('A\'s held flight landing after B\'s replace leaves B\'s marker set', async () => {
+      const forced = uploadStore({ replaceAllRecords, forceSnapshot }, ctx);
       await post.reached;
-      await tabB.markForceSnapshotPending();
       await tabB.replaceAllRecords(imported, { armImport: true });
       post.release();
       await forced;
@@ -5411,20 +5498,7 @@ describe('another tab\'s reset or same-millisecond edit (med-0vdh)', () => {
       expect((await listRecords(ctx, 'bp')).map((r) => r.recordId)).toEqual(['bp-imported']);
     });
 
-    it('A\'s flight clearing between B\'s mark and replace is re-armed by the replace', async () => {
-      await tabB.markForceSnapshotPending();
-      const forced = forceSnapshot(ctx); // reads the store B has marked but not yet replaced
-      await post.reached;
-      post.release();
-      expect(await forced).toBe('synced');
-      expect(await marker()).toBe(false);
-      await tabB.replaceAllRecords(imported, { armImport: true });
-      expect(await marker()).toBe(true);
-    });
-
     it('two overlapping imports: A\'s landed upload does not leave B\'s later replace unmarked', async () => {
-      await markForceSnapshotPending();
-      await tabB.markForceSnapshotPending();
       await replaceAllRecords([{ ...imported[0], recordId: 'bp-a' }], { armImport: true });
       const forced = forceSnapshot(ctx);
       await post.reached;
@@ -5605,7 +5679,7 @@ describe('ordinary compaction claims only what this device holds', () => {
     await b.sync.pullOnOpen(ctx);
     await b.sync.writeRecord(ctx, 'bp', bp('bp-1'));
     expect(await b.sync.flushConfirmed(ctx)).toBe(true);
-    expect(await b.sync.forceSnapshot(ctx)).toBe('synced');
+    expect(await uploadStore(b.sync, ctx)).toBe('synced');
     return {
       server,
       ctx,
@@ -5714,6 +5788,7 @@ describe('ordinary compaction claims only what this device holds', () => {
     expect(await a.ids(/^bp-/)).toEqual(['bp-1', 'bp-2']);
     expect(await a.sync.getSyncStatus(ctx)).toMatchObject({ storeFailed: null, integrityErrors: 0 });
     expect(await a.sync.describeSyncStatus(ctx)).toMatch(/^Synced [^·]*$/); // junk is not worth a warning
+    expect((await a.sync.recordsPort(ctx).horizonBasis()).caughtUp).toBe(true); // nor worth holding the widget's list
   });
 
   it.each([
@@ -5814,6 +5889,54 @@ describe('ordinary compaction claims only what this device holds', () => {
     expect(await c.ids(/^bp-/)).toEqual(['bp-1', 'bp-3']);
     expect(await c.ids(/^w-/)).toHaveLength(510);
   }, 60000);
+
+  // bd med-3p2h.1: the widget's list waits for caughtUp.
+  it('a new phone that cannot read the saved state is not caught up for the widget until it can; one that was whole before stays so', async () => {
+    const { server, ctx, a, saveOnB } = await markedDevice();
+    const caughtUp = async (d) => (await d.sync.recordsPort(ctx).horizonBasis()).caughtUp;
+    const errors = async (d) => (await d.sync.getSyncStatus(ctx)).integrityErrors;
+    expect([await a.sync.hasCaughtUp(), await caughtUp(a)]).toEqual([true, false]);
+    const retried = await reopen(server, ctx); // the next start cannot read it either
+    await retried.sync.pullOnOpen(ctx);
+    expect([await errors(retried), await caughtUp(retried)]).toEqual([1, false]);
+    server.snapshotGarbled = false;
+    const healed = await reopen(server, ctx);
+    await healed.sync.pullOnOpen(ctx);
+    expect([await errors(healed), await caughtUp(healed)]).toEqual([0, true]);
+
+    // B compacts again, and this phone, behind that, cannot read the new saved state.
+    const idb = indexedDB;
+    await saveOnB('bp-3');
+    const b = await device(server, ctx);
+    await b.sync.pullOnOpen(ctx);
+    expect(await uploadStore(b.sync, ctx)).toBe('synced');
+    vi.stubGlobal('indexedDB', idb);
+    server.snapshotGarbled = true;
+    await healed.sync.pullOnOpen(ctx);
+    const again = await reopen(server, ctx); // the one more try fails too
+    await again.sync.pullOnOpen(ctx);
+    expect([await errors(again), await caughtUp(again)]).toEqual([1, true]);
+    expect(await again.ids(/^bp-/)).toEqual(['bp-1', 'bp-2']);
+  }, 30000);
+
+  it('two tabs of a new phone that cannot read the saved state: the slower one does not take it for whole', async () => {
+    const { server, ctx } = await setup();
+    server.snapshotGarbled = true;
+    const slow = await device(server, ctx);
+    const quick = await reopen(server, ctx);
+    let first = true;
+    vi.stubGlobal('fetch', async (url, init) => {
+      if (first && String(url).endsWith('/snapshot')) {
+        first = false;
+        await quick.sync.pullOnOpen(ctx);
+        expect(await quick.sync.hasCaughtUp()).toBe(true);
+      }
+      return server.fetch(url, init);
+    });
+    await slow.sync.pullOnOpen(ctx);
+    expect(first).toBe(false);
+    expect((await slow.sync.recordsPort(ctx).horizonBasis()).caughtUp).toBe(false);
+  });
 
   it('the reload of a marked store fails half way: nothing moved, the next start does it', async () => {
     const { server, ctx } = await markedDevice();

@@ -174,8 +174,8 @@ migration; add a new one.
   re-post loop rather than retrying forever; transient failures never wedge.
   "Reset local sync" clears `records`/`pending`/`sync_meta` in one IDB
   transaction and re-bootstraps from the server snapshot.
-  A **426** on an op push or snapshot POST (the writer gate, epic `med-wi09`)
-  is neither: it sets an in-memory `updateRequired` that pauses pushes for the
+  A **426** on an op push or snapshot POST (the writer gate, epic `med-wi09`,
+  or an outdated page's import upload, bd `med-y5xo`) is neither: it sets an in-memory `updateRequired` that pauses pushes for the
   page load (pulls continue, `pending` kept and exportable, no streak, no
   snapshot error) and shows "Update required — reload to keep syncing" with a
   Reload action instead of the reset hint (the SW is asked for the current
@@ -233,6 +233,10 @@ dose" — the client does:
 Inside the iOS app (no Web Push in WKWebView) the same horizon is also
 scheduled on the device as local notifications, capped at iOS's 64 — see
 [docs/ios.md](ios.md#reminders-as-local-notifications-bd-med-w6gx5).
+
+After each device schedule the page also hands the shell the list behind the
+phone's home-screen widget (`widget.set`), when the shell lists that op — see
+[docs/cloud-mode.md](cloud-mode.md#widget-list-bd-med-3p2h1).
 
 **Telegram dose reminders and the re-fire chain.** A med reminder sent over
 Telegram carries `Confirm`/`Snooze` buttons whose `callback_data` is the slot
