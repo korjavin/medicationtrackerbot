@@ -614,7 +614,7 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             })
             val copy = a.optJSONObject("row")
             if (snooze && copy != null && (live == null || tag in live) && objects(out).none { it.optString("tag") == tag && it.optLong("fireAtUnix") == back }) {
-                out.put(JSONObject(copy.toString()).put("fireAtUnix", back))
+                out.put(JSONObject(copy.toString()).put("fireAtUnix", back).apply { remove(AGAIN) }) // a row of its own time, not an Undo's
             }
             return out
         }
