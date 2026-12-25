@@ -611,11 +611,12 @@
     async function refreshSyncStopped() {
         const note = el('importexport-sync-stopped');
         if (!note) return;
+        const resetWhen = el('importexport-reset-sync-when'); // before the wait: the page may be gone after it
         const cause = await syncStoppedCause();
         const stopped = cause || await syncStoppedCause({ behindStrip: true });
         if (note.ownerDocument.documentElement?.hasAttribute('data-provider-reload-committed')) return;
         note.hidden = !cause;
-        el('importexport-reset-sync-when').textContent = stopped // a reset is not the way out of that
+        resetWhen.textContent = stopped // a reset is not the way out of that
             ? 'What’s only on this device is deleted.'
             : 'Use it if sync is stuck after a failed import.';
         if (!cause) { syncRetryFailed = null; return; }
