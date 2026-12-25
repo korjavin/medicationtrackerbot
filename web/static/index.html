@@ -1079,6 +1079,8 @@
             <div class="wg-settings-page" data-settings-page="backup">
 
             <section id="settings-importexport" class="wg-settings-importexport">
+                <!-- Kit SP2, SP3 (bd med-ggsf): only while sync has stopped, importexport.js refreshSyncStopped. -->
+                <div id="importexport-sync-stopped" class="wg-note wg-note--warn wg-cloud-only" role="status" hidden><i class="wg-ico" data-icon="alert"></i><div class="wg-note__body"><span><b id="importexport-sync-stopped-title"></b> <span id="importexport-sync-stopped-text"></span></span><span id="importexport-sync-stopped-error" class="wg-error" role="alert" hidden><i class="wg-ico wg-ico--sm" data-icon="alert"></i><span></span></span><div class="wg-hstack"><button type="button" id="importexport-sync-stopped-retry" class="wg-btn wg-btn--sm">Try again</button><button type="button" id="importexport-sync-stopped-feedback" class="wg-btn wg-btn--sm" hidden>Send feedback</button></div></div></div>
                 <section class="wg-section">
                     <div class="wg-section__head"><span class="wg-eyebrow">Back up</span><span id="importexport-last-backup" class="wg-meta" hidden></span></div>
                     <div class="wg-card wg-vstack">

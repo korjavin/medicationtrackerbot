@@ -733,6 +733,102 @@ describe('Settings → Import/Export section', () => {
         });
     });
 
+    // bd med-ggsf (kit SP2, SP3, SP5): CloudVault.syncStopped() says null, 'full' or
+    // 'refused', retrySync() null or what stopped it this time; cloud-boot fires
+    // 'sync:status' when that may have changed.
+    describe('sync has stopped', () => {
+        const node = (id) => env.document.getElementById(`importexport-sync-stopped${id}`);
+        const said = () => `${node('-title').textContent} ${node('-text').textContent}`;
+        const errorText = () => (node('-error').hidden ? '' : node('-error').textContent.trim());
+        let cause;
+        let answer;
+        async function stopped(why, { feedback = true } = {}) {
+            cause = why;
+            env.window.operatorName = () => 'your operator';
+            env.window.CloudVault = {
+                syncStopped: vi.fn(async () => cause),
+                retrySync: vi.fn(() => new Promise((resolve) => { answer = (a) => { if (!a) cause = null; resolve(a); }; })),
+                resetLocalSync: vi.fn(async () => {}),
+            };
+            if (feedback) {
+                const launcher = env.document.createElement('button');
+                launcher.id = 'feedback-launcher';
+                env.document.body.append(launcher);
+            }
+            env.window.SettingsImportExport.load();
+            await vi.waitFor(() => expect(env.window.CloudVault.syncStopped).toHaveBeenCalled());
+            await Promise.resolve();
+        }
+
+        it.each([
+            ['full', 'Sync has stopped because your account is full. What you logged since then is only on this device. Save a backup now. Then ask your operator for more space and tap Try again.',
+                'That didn’t work: your account is still full. Your entries are still on this device.'],
+            ['refused', 'Sync has stopped because the server refused your latest entries. They’re only on this device. Save a backup now, then tap Try again.',
+                'That didn’t work: the server refused them again. They’re still on this device.'],
+        ])('%s: says why and what to do; a refused try says so and offers feedback', async (why, words, failed) => {
+            await stopped(why);
+            await vi.waitFor(() => expect(node('').hidden).toBe(false));
+            expect(said()).toBe(words);
+            expect(errorText()).toBe('');
+            expect(node('-feedback').hidden).toBe(true);
+            node('-retry').click();
+            await vi.waitFor(() => expect(node('-retry').textContent).toBe('Sending…'));
+            expect(node('-retry').disabled).toBe(true);
+            answer(why);
+            await vi.waitFor(() => expect(errorText()).toBe(`${failed} Please tell us with Send feedback.`));
+            expect(node('-retry').disabled).toBe(false);
+            expect(node('-retry').textContent).toBe('Try again');
+            const launched = vi.fn();
+            env.document.getElementById('feedback-launcher').addEventListener('click', launched);
+            node('-feedback').click();
+            expect(launched).toHaveBeenCalledTimes(1);
+
+            node('-retry').click(); // the old error goes while it sends
+            await vi.waitFor(() => expect(node('-retry').textContent).toBe('Sending…'));
+            expect(errorText()).toBe('');
+            answer(null);
+            await vi.waitFor(() => expect(node('').hidden).toBe(true));
+        });
+
+        it('offline: no feedback; without a feedback recipient a refusal does not mention it', async () => {
+            await stopped('refused', { feedback: false });
+            node('-retry').click();
+            await vi.waitFor(() => expect(env.window.CloudVault.retrySync).toHaveBeenCalled());
+            answer('offline');
+            await vi.waitFor(() => expect(errorText()).toBe('You’re offline. Try again when you’re connected.'));
+            expect(node('-feedback').hidden).toBe(true);
+            node('-retry').click();
+            await vi.waitFor(() => expect(env.window.CloudVault.retrySync).toHaveBeenCalledTimes(2));
+            answer('refused');
+            await vi.waitFor(() => expect(errorText()).toBe('That didn’t work: the server refused them again. They’re still on this device.'));
+            expect(node('-feedback').hidden).toBe(true);
+        });
+
+        it('hidden without a stop, on top of the page', async () => {
+            expect(node('').hidden).toBe(true); // the harness has no CloudVault
+            await stopped(null);
+            expect(node('').hidden).toBe(true);
+            expect(node('').classList.contains('wg-cloud-only')).toBe(true);
+            expect(node('').parentElement.firstElementChild).toBe(node(''));
+        });
+
+        it('the reset dialog then offers a backup first and says what goes', async () => {
+            await stopped('full');
+            env.window.safeConfirm = vi.fn(async () => false);
+            await env.window.SettingsImportExport.resetSync();
+            const [text, , opts] = env.window.safeConfirm.mock.calls[0];
+            expect(`${opts.link.label} ${text}`).toBe('Save a backup first to keep what’s only on this device.');
+            expect(opts.facts).toEqual([
+                { text: 'Everything entered here that hasn’t synced', gone: true },
+                { text: 'Everything already on the server' },
+                { text: 'Telegram messages still waiting for the app' },
+            ]);
+            opts.link.onClick();
+            await vi.waitFor(() => expect(env.document.getElementById('importexport-export-sheet').hidden).toBe(false));
+            expect(env.window.CloudVault.resetLocalSync).not.toHaveBeenCalled();
+        });
+    });
+
     // med-0tp / med-rxhu (kit RS1–RS3) — waiting Telegram messages this device
     // can't open: said above the reset row, deleted only on the user's word.
     describe('messages this device can’t open', () => {

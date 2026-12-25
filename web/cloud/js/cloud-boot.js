@@ -520,6 +520,10 @@ window.MedTrackerCloudReady = (async function boot() {
     // vault never carries — nk, voice provisioning) and forces one snapshot upload
     // so other devices re-bootstrap. Lazy dynamic imports keep this off the
     // boot critical path.
+    const stoppedBy = (st) => {
+        if (!st.wedged || st.authExpired || st.updateRequired) return null;
+        return st.writeError?.status === 413 ? 'full' : 'refused';
+    };
     window.CloudVault = {
         async exportAll({ includeSecrets = true } = {}) {
             const [{ readAllRawRecords }, { recordsToVault }] = await Promise.all([
@@ -726,6 +730,26 @@ window.MedTrackerCloudReady = (async function boot() {
             // store: evict again, converted or deferred (bd med-1qds).
             await evictTags(allRecordTags(), window);
             return { upload };
+        },
+        // Why this device has stopped sending (bd med-ggsf), or null: 'full' =
+        // the account is full, 'refused' = the server refused the entries. Only
+        // the durable pause counts, not offline or one refusal; an expired
+        // sign-in and a needed update have their own strip.
+        async syncStopped() {
+            const { getSyncStatus } = await import('/js/sync.js');
+            return stoppedBy(await getSyncStatus(ctx));
+        },
+        // Try again: null once syncing works, else what stopped it this time:
+        // 'offline', 'device-full', 'full' or 'refused'.
+        async retrySync() {
+            const { retryStoppedSync } = await import('/js/sync.js');
+            const st = await retryStoppedSync(ctx);
+            const cause = stoppedBy(st);
+            // The doses just sent: the reminders another device uploaded without them.
+            if (!st.wedged) import('/js/reminders.js').then((m) => m.scheduleReminderRecompute(ctx)).catch((e) => console.error('[cloud-boot] reminder recompute failed', e));
+            if (!cause) return null;
+            if (st.offline) return 'offline';
+            return st.storeFailed ? 'device-full' : cause;
         },
         async resetLocalSync() {
             // Local only: the messages waiting on the server stay (bd med-rxhu).
@@ -1137,7 +1161,9 @@ window.MedTrackerCloudReady = (async function boot() {
                 .then((m) => m.scheduleReminderRecompute(ctx))
                 .catch((e) => console.error('[cloud-boot] reminder recompute failed', e));
         };
-        startReconnectAutoDrain(ctx, { onAuthExpired: surfaceAuthExpired, onUpdateRequired: surfaceUpdateRequired, onSkewChange, onSettled: (info) => { logResumePull(info); retryHeldPresses(info); recomputeOnArrival(info); unifyLegacy(); linkExerciseLibrary(); floorTimeZone(); tellOvertaken(); evictShimTags().catch((e) => console.error('[cloud-boot] tag eviction failed', e)); return askFirstRun(); } });
+        // Today and Backup & import ask CloudVault.syncStopped again (bd med-ggsf).
+        const syncStatusMoved = () => globalThis.document?.dispatchEvent?.(new CustomEvent('sync:status'));
+        startReconnectAutoDrain(ctx, { onAuthExpired: surfaceAuthExpired, onUpdateRequired: surfaceUpdateRequired, onSkewChange, onSyncStopped: syncStatusMoved, onSettled: (info) => { syncStatusMoved(); logResumePull(info); retryHeldPresses(info); recomputeOnArrival(info); unifyLegacy(); linkExerciseLibrary(); floorTimeZone(); tellOvertaken(); evictShimTags().catch((e) => console.error('[cloud-boot] tag eviction failed', e)); return askFirstRun(); } });
         // Pull to refresh (bd med-y7b4.6): one more drain through the same
         // single-slot guard. Registered after the boot pull so the two never
         // overlap. What lands repaints through notifyRecordsChanged.
@@ -1166,6 +1192,7 @@ window.MedTrackerCloudReady = (async function boot() {
         }
         surfaceAuthExpired();
         surfaceUpdateRequired();
+        syncStatusMoved();
         tellOvertaken();
         // Runs in the background block (med-gvk.2): the UI already mounted from
         // local, so this simply repaints those tags once the pull lands.

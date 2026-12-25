@@ -585,6 +585,67 @@
         return { imported: true };
     }
 
+    // "Sync has stopped" at the top of the page (kit SP2, SP3, bd med-ggsf).
+    // CloudVault.syncStopped() says why; it is asked on every Settings open and
+    // on cloud-boot's 'sync:status'. Never suggests a reset: that would delete
+    // what is only here.
+    let syncRetrying = false;
+    let syncRetryFailed = null; // what the last Try again ran into; goes with the note
+
+    async function syncStoppedCause() {
+        try { return (await window.CloudVault?.syncStopped?.()) || null; } catch (_) { return null; }
+    }
+
+    function syncRetryError() {
+        // Send feedback is there only where feedback has a recipient (as utils.js paintReportAnswer).
+        const tell = document.getElementById('feedback-launcher') ? ' Please tell us with Send feedback.' : '';
+        switch (syncRetryFailed) {
+            case 'offline': return 'You’re offline. Try again when you’re connected.';
+            case 'device-full': return 'Couldn’t save changes from other devices · this device may be full';
+            case 'full': return `That didn’t work: your account is still full. Your entries are still on this device.${tell}`;
+            case 'refused': return `That didn’t work: the server refused them again. They’re still on this device.${tell}`;
+            default: return '';
+        }
+    }
+
+    async function refreshSyncStopped() {
+        const note = el('importexport-sync-stopped');
+        if (!note) return;
+        const cause = await syncStoppedCause();
+        if (note.ownerDocument.documentElement?.hasAttribute('data-provider-reload-committed')) return;
+        note.hidden = !cause;
+        if (!cause) { syncRetryFailed = null; return; }
+        const full = cause === 'full';
+        el('importexport-sync-stopped-title').textContent = full
+            ? 'Sync has stopped because your account is full.'
+            : 'Sync has stopped because the server refused your latest entries.';
+        el('importexport-sync-stopped-text').textContent = full
+            ? `What you logged since then is only on this device. Save a backup now. Then ask ${window.operatorName()} for more space and tap Try again.`
+            : 'They’re only on this device. Save a backup now, then tap Try again.';
+        const error = el('importexport-sync-stopped-error');
+        error.hidden = !syncRetryFailed;
+        error.lastElementChild.textContent = syncRetryError();
+        el('importexport-sync-stopped-feedback').hidden = !(document.getElementById('feedback-launcher') && ['full', 'refused'].includes(syncRetryFailed));
+        const btn = el('importexport-sync-stopped-retry');
+        btn.disabled = syncRetrying;
+        btn.textContent = syncRetrying ? 'Sending…' : 'Try again';
+    }
+
+    async function retryStoppedSync() {
+        if (syncRetrying) return;
+        syncRetrying = true;
+        syncRetryFailed = null;
+        await refreshSyncStopped();
+        try {
+            syncRetryFailed = await window.CloudVault.retrySync();
+        } catch (e) {
+            console.error('Sync retry failed:', e);
+            safeToast(e.message || 'Try again failed', 'error');
+        }
+        syncRetrying = false;
+        document.dispatchEvent(new CustomEvent('sync:status')); // Today's note and this one
+    }
+
     // Reset local sync (cloud only, med-0ol.7). Escape hatch when the sync engine
     // wedges (repeated permanent write errors after a failed import): clears the
     // local IDB mirror + pending + sync meta and re-bootstraps this device from
@@ -599,13 +660,15 @@
         // vault. Release on the not-confirmed path; the confirmed path hands off to
         // setImportBusy(true) which keeps it set.
         importInFlight = true;
+        const stopped = await syncStoppedCause(); // SP5: a reset is not the way out of that
         const confirmed = await safeConfirm(
-            'This device is rebuilt from the server.',
+            stopped ? 'to keep what’s only on this device.' : 'This device is rebuilt from the server.',
             null,
             {
                 title: 'Reset local sync?', icon: 'refresh', confirmLabel: 'Reset', destructive: true,
+                ...(stopped && { link: { label: 'Save a backup first', onClick: () => { openExportSheet(); } } }),
                 facts: [
-                    { text: 'Changes on this device not synced yet', gone: true },
+                    { text: stopped ? 'Everything entered here that hasn’t synced' : 'Changes on this device not synced yet', gone: true },
                     { text: 'Everything already on the server' },
                     { text: 'Telegram messages still waiting for the app' },
                 ],
@@ -725,12 +788,16 @@
         document.querySelectorAll('#settings-importexport [data-file-input]').forEach(bindFilePicker);
 
         refreshUnopenableNote();
+        refreshSyncStopped();
         const resetBtn = el('importexport-reset-sync-btn');
         if (resetBtn && !resetBtn.dataset.bound) {
             resetBtn.dataset.bound = '1';
             resetBtn.addEventListener('click', () => { doResetSync(); });
             el('importexport-unopenable-delete')?.addEventListener('click', () => { deleteUnopenableMessages(); });
             document.addEventListener('inbox:unopenable', refreshUnopenableNote);
+            el('importexport-sync-stopped-retry')?.addEventListener('click', () => { retryStoppedSync(); });
+            el('importexport-sync-stopped-feedback')?.addEventListener('click', () => { document.getElementById('feedback-launcher')?.click(); });
+            document.addEventListener('sync:status', refreshSyncStopped);
         }
 
         const exportBtn = el('importexport-export-btn');

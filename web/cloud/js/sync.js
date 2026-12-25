@@ -64,8 +64,9 @@ function timedFetch(url, opts) {
 // Consecutive permanent-error flush opens before syncing pauses (med-0ol.7).
 // #613 stopped the tight loop but a doomed batch still re-POSTs once per open,
 // forever. After this many permanent 4xx failures, flushPending gives up and
-// sets syncWedged so it stops re-posting the un-acceptable batch; the user
-// recovers via resetLocalSync. Transient errors (5xx/offline) never count.
+// sets syncWedged so it stops re-posting the un-acceptable batch. The app says
+// so (cloud-boot syncStopped) and "Try again" sends the queue once more
+// (retryStoppedSync). Transient errors (5xx/offline) never count.
 const WRITE_ERROR_BUDGET = 3;
 
 // record_type_tag is the only wire field the server stores unencrypted
@@ -107,6 +108,9 @@ export function markUpdateRequired() {
   updateRequired = true;
   if (onUpdateRequired) onUpdateRequired();
 }
+// Told when syncWedged is set (startReconnectAutoDrain): mostly a write's own
+// inline push does that, which no drain reports.
+let onSyncStopped = null;
 function isUpdateRequiredStatus(status) {
   return status === 426;
 }
@@ -1998,18 +2002,21 @@ const FLUSH_MAX_ATTEMPTS = 5;
 // lock: nothing inside flushPendingUnlocked calls back into flushPending
 // (pullTail and maybeSnapshot don't).
 let flushChain = Promise.resolve();
-function flushPending(ctx) {
-  const run = flushChain.then(() => flushPendingUnlocked(ctx));
+function flushPending(ctx, opts) {
+  const run = flushChain.then(() => flushPendingUnlocked(ctx, opts));
   flushChain = run.catch(() => {});
   return run;
 }
 
-async function flushPendingUnlocked(ctx) {
+const WRITES_OK = { writeError: null, writeErrorStreak: 0, syncWedged: false };
+async function flushPendingUnlocked(ctx, { pastWedge = false } = {}) {
   // A wedged device stops re-posting the doomed batch (med-0ol.7): after
   // WRITE_ERROR_BUDGET consecutive permanent errors, syncing pauses until the
-  // user runs resetLocalSync. Writes still queue durably to 'pending' — nothing
-  // is lost — but we no longer re-POST a batch the server will keep refusing.
-  if ((await readMeta()).syncWedged) return false;
+  // user taps Try again (pastWedge, retryStoppedSync), restores or resets.
+  // Writes still queue durably to 'pending' — nothing is lost — but we no
+  // longer re-POST a batch the server will keep refusing.
+  const { syncWedged: wasWedged } = await readMeta();
+  if (wasWedged && !pastWedge) return false;
   // Writer gate hit earlier this page load: re-posting gets the same 426.
   if (updateRequired) return false;
   // The last pull could not store a change (bd med-w614): get past it first.
@@ -2050,6 +2057,7 @@ async function flushPendingUnlocked(ctx) {
       // snapshot would re-gzip+re-upload the entire (growing) store on every
       // 500-op boundary of a bulk import, the very amplification med-0ol.2 is about.
       if (flushedAny) await maybeSnapshot(ctx);
+      else if (wasWedged) await writeMetaIfEpoch(epoch, WRITES_OK); // what was refused is gone
       return true; // nothing left to flush — confirmed
     }
     const meta = await readMeta();
@@ -2094,6 +2102,7 @@ async function flushPendingUnlocked(ctx) {
       // Every remaining 'pending' row referenced a deleted record — nothing to
       // send (matches the pre-chunk behaviour: vacuously confirmed).
       if (flushedAny) await maybeSnapshot(ctx);
+      else if (wasWedged) await writeMetaIfEpoch(epoch, WRITES_OK);
       return true;
     }
     let res;
@@ -2134,19 +2143,22 @@ async function flushPendingUnlocked(ctx) {
         // on every open forever (med-0ol.7). Transient (5xx/offline) failures
         // fall through below and never touch the streak.
         const streak = (meta.writeErrorStreak ?? 0) + 1;
+        // One try, not a fresh budget: also when a first part of the queue landed.
+        const stopped = wasWedged || streak >= WRITE_ERROR_BUDGET;
         await writeMetaIfEpoch(epoch, {
           writeError: { status: res.status, at: Date.now() },
           writeErrorStreak: streak,
           // Explicit both ways: an old tab's 426 wedge may still be stored
           // (readMeta ignored it and reset the streak), and one strike of this
           // build's own must not inherit it (bd med-wi09.12 r5).
-          syncWedged: streak >= WRITE_ERROR_BUDGET,
+          syncWedged: stopped,
           // Quota exhausted: drop the compaction cooldown so pullOnOpen's
           // maybeSnapshot can reclaim retained oplog bytes before the streak
           // wedges syncing (med-356i).
           ...(res.status === 413 ? { lastSnapshotAt: null } : {}),
         });
         offline = false;
+        if (stopped && onSyncStopped) onSyncStopped();
         return false;
       }
       offline = true;
@@ -2160,13 +2172,14 @@ async function flushPendingUnlocked(ctx) {
     // the user freed space. Reset the permanent-error streak too — the server is
     // accepting writes again, so the budget starts fresh.
     // syncWedged too: a flush only gets here past a wedge when that wedge was an
-    // old tab's 426 (readMeta ignores it), and the server now takes the queue.
+    // old tab's 426 (readMeta ignores it) or on Try again, and the server now
+    // takes the queue.
     // A reset or wiping drop landed mid-POST (bd med-w4nq): it already wiped
     // these pending rows, and the ops sit in the server tail the re-bootstrap
     // pulls, so drop the ack and the cursor (nothing lost, nothing re-sent).
     // lastSyncedAt only if peers can read the batch; else the re-pull below sets it.
     const contiguous = assigned[0] === meta.localLastSeq + 1;
-    if (!(await writeMetaIfEpoch(epoch, { ...(contiguous ? { lastSyncedAt: Date.now() } : {}), writeError: null, writeErrorStreak: 0, syncWedged: false }))) return false;
+    if (!(await writeMetaIfEpoch(epoch, { ...(contiguous ? { lastSyncedAt: Date.now() } : {}), ...WRITES_OK }))) return false;
     if (contiguous) {
       // Assigned contiguously from our cursor — predicted seqs equal assigned
       // seqs, so every op's AAD is correct and other devices can decrypt them.
@@ -2265,6 +2278,17 @@ async function rowsOnlyInSnapshot(ctx) {
   const rows = await readSnapshot(ctx, body).catch(() => []); // unreadable: nothing to add
   const here = new Set((await readAllRecords()).map((r) => r.recordId));
   return rows.filter((r) => !here.has(r.recordId));
+}
+
+// "Try again" on a stopped sync (bd med-ggsf): the ordinary flush, once, past
+// the pause. Refused again, the queue and the pause stay as they were. The drain
+// after it brings what else is due (pull, compaction, a waiting import, the
+// strip for an expired sign-in); it sends nothing while the pause stays.
+export async function retryStoppedSync(ctx) {
+  await flushPending(ctx, { pastWedge: true });
+  const status = await getSyncStatus(ctx);
+  if (!status.offline) requestDrain(ctx);
+  return status;
 }
 
 // med-deq.2 — session-expiry recovery. Re-runs the passkey login (unlock.js
@@ -2386,7 +2410,7 @@ export async function requestFreshDrain(ctx) {
 // Installed by startReconnectAutoDrain: runs after every requestDrain settles.
 let onDrainSettled = null;
 
-export function startReconnectAutoDrain(ctx, { onAuthExpired, onUpdateRequired: onUpdate, onSettled, onSkewChange: onSkew } = {}) {
+export function startReconnectAutoDrain(ctx, { onAuthExpired, onUpdateRequired: onUpdate, onSettled, onSkewChange: onSkew, onSyncStopped: onStopped } = {}) {
   if (typeof window === 'undefined' || typeof document === 'undefined') return () => {};
   let debounce = null;
   const surface = onAuthExpired ? () => onAuthExpired() : null;
@@ -2398,6 +2422,8 @@ export function startReconnectAutoDrain(ctx, { onAuthExpired, onUpdateRequired: 
   onUpdateRequired = surfaceUpdate;
   const skewMoved = onSkew ? () => onSkew() : null;
   onSkewChange = skewMoved;
+  const stopped = onStopped ? () => onStopped() : null;
+  onSyncStopped = stopped;
   // A return coalesced with an 'online' inside the debounce still marks the drain.
   let resume = false;
   const trigger = (fromVisible = false) => {
@@ -2422,6 +2448,7 @@ export function startReconnectAutoDrain(ctx, { onAuthExpired, onUpdateRequired: 
     if (onDrainSettled === settled) onDrainSettled = null;
     if (onUpdateRequired === surfaceUpdate) onUpdateRequired = null;
     if (onSkewChange === skewMoved) onSkewChange = null;
+    if (onSyncStopped === stopped) onSyncStopped = null;
     clearTimeout(debounce);
     window.removeEventListener('online', trigger);
     document.removeEventListener('visibilitychange', onVisible);
@@ -3223,7 +3250,7 @@ export async function describeSyncStatus(ctx) {
   // A reload is the fix under the writer gate; the reset hint would discard
   // the very writes the reload re-posts, so it is never shown alongside.
   if (status.updateRequired) parts.push('Update required — reload to keep syncing');
-  else if (status.wedged) parts.push('Sync paused after repeated failures — reset local sync to recover');
+  else if (status.wedged) parts.push('Sync has stopped — open Backup & import in the app');
   // A skewed clock silently reorders edits across devices. Say so: the merge
   // guards below keep the common case correct, but the user should fix the clock.
   if (Math.abs(status.clockSkewMs) > CLOCK_SKEW_WARN_MS) {

@@ -2212,3 +2212,64 @@ describe('W3 Start here', () => {
         expect(onAddMedication).toHaveBeenCalledTimes(1);
     });
 });
+
+// Kit SP1 (bd med-ggsf). CloudVault.syncStopped: null, 'full' or 'refused'.
+describe('"Sync has stopped"', () => {
+    const NOW = new Date('2026-07-02T08:00:00');
+    let env;
+    let cause;
+    const note = () => env.document.querySelector('[data-section="sync-stopped"]');
+    const shown = () => !!note() && !note().classList.contains('hidden');
+    const paint = () => env.render(baseState(), env.document.getElementById('today-content'), { now: NOW });
+    const flush = () => new Promise((r) => setTimeout(r, 0));
+    async function setup(first, { local = false } = {}) {
+        env = loadRenderEnv();
+        cause = first;
+        if (local) env.document.documentElement.classList.add('wg-local-vault');
+        env.window.MedTrackerCloudReady = Promise.resolve();
+        env.window.CloudVault = { syncStopped: vi.fn(async () => cause) };
+        paint();
+        expect(shown()).toBe(false);
+        await flush();
+    }
+    const moveTo = async (next) => {
+        cause = next;
+        env.document.dispatchEvent(new env.window.CustomEvent('sync:status'));
+        await flush();
+    };
+    afterEach(() => { if (env) env.cleanup(); env = null; });
+
+    it('the same words for every cause, above Next up, no close button; it comes and goes with the stop', async () => {
+        await setup(null);
+        expect(shown()).toBe(false);
+        for (const why of ['full', 'refused']) {
+            await moveTo(why);
+            expect(shown()).toBe(true);
+            expect(note().querySelector('.wg-note__body > span').textContent).toBe('Sync has stopped. What you log now is only on this device. Your other devices and Telegram may remind you of doses you’ve already taken here.');
+        }
+        expect(note().getAttribute('role')).toBe('status');
+        const nextUp = env.document.querySelector('[data-section="next-up"]');
+        expect(note().compareDocumentPosition(nextUp) & env.window.Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect([...note().querySelectorAll('button')].map((b) => b.textContent)).toEqual(['What to do']);
+        paint();
+        expect(shown()).toBe(true); // at once
+        await moveTo(null);
+        expect(shown()).toBe(false);
+    });
+
+    it('What to do opens Backup & import', async () => {
+        await setup('full');
+        env.window.switchTab = vi.fn();
+        env.window.SettingsView = { openSettingsPage: vi.fn() };
+        note().querySelector('button').click();
+        await flush();
+        expect(env.window.switchTab).toHaveBeenCalledWith('settings');
+        expect(env.window.SettingsView.openSettingsPage).toHaveBeenCalledWith('backup');
+    });
+
+    it('without an account it is not even asked', async () => {
+        await setup('full', { local: true });
+        expect(note()).toBeNull();
+        expect(env.window.CloudVault.syncStopped).not.toHaveBeenCalled();
+    });
+});

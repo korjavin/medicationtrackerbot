@@ -23,6 +23,8 @@ const SRC = readFileSync(
 ).replace(/\bimport\(/g, '__imp(');
 
 async function runBoot({ hash = '', modules, setupWindow, console = { error() {}, warn() {} } }) {
+  // A page's document and CustomEvent are of one realm.
+  if (globalThis.document?.defaultView) vi.stubGlobal('CustomEvent', document.defaultView.CustomEvent);
   const location = { hash, href: '' };
   const window = {};
   if (setupWindow) setupWindow(window);
@@ -761,6 +763,64 @@ describe('cloud-boot warm-unlock redirect gate (med-eas.16)', () => {
     await drainOpts.onSettled();
     expect(mounted).toEqual([true]);
     expect(calls).toBe(3);
+  });
+
+  // bd med-ggsf: what Today and Backup & import are told about a stopped sync.
+  it('syncStopped names only the lasting stop; Try again answers with what stopped it, and sends the reminders on success', async () => {
+    const ok = { wedged: false, writeError: null, offline: false, authExpired: false, updateRequired: false, storeFailed: null };
+    const full = { ...ok, wedged: true, writeError: { status: 413 } };
+    let status = ok;
+    let drainOpts;
+    const recompute = vi.fn();
+    const moved = vi.fn();
+    const dom = new JSDOM('<!doctype html><body></body>');
+    vi.stubGlobal('document', dom.window.document);
+    dom.window.document.addEventListener('sync:status', moved);
+    try {
+      const { window } = await runBoot({
+        modules: {
+          'unlock.js': { warmUnlock: async () => ({ accountId: 'a', kData: {}, kMac: {} }) },
+          'apishim.js': { installApiShim: () => () => Promise.resolve(null) },
+          'sync.js': {
+            pullOnOpen: async () => {},
+            startReconnectAutoDrain: (_ctx, opts) => { drainOpts = opts; return () => {}; },
+            getSyncStatus: async () => status,
+            retryStoppedSync: async () => status,
+          },
+          'reminders.js': { scheduleReminderRecompute: recompute, recomputeAndPush: async () => {} },
+          'mcp-responder.js': { refreshResponder: () => {} },
+        },
+      });
+      await vi.waitFor(() => expect(moved).toHaveBeenCalled()); // boot
+      moved.mockClear();
+      drainOpts.onSyncStopped();
+      expect(moved).toHaveBeenCalledTimes(1);
+      for (const [now, cause] of [
+        [ok, null], [full, 'full'], [{ ...full, writeError: { status: 400 } }, 'refused'],
+        [{ ...ok, offline: true, writeError: { status: 413 }, snapshotError: { status: 413 } }, null],
+        [{ ...full, authExpired: true }, null], [{ ...full, updateRequired: true }, null],
+      ]) {
+        status = now;
+        expect(await window.CloudVault.syncStopped()).toBe(cause);
+      }
+      await new Promise((r) => setTimeout(r, 0));
+      recompute.mockClear();
+      for (const [now, answer] of [
+        [full, 'full'], [{ ...full, writeError: { status: 400 } }, 'refused'],
+        [{ ...full, offline: true }, 'offline'], [{ ...full, storeFailed: 'QuotaExceededError' }, 'device-full'],
+        [{ ...full, authExpired: true }, null],
+      ]) {
+        status = now;
+        expect(await window.CloudVault.retrySync()).toBe(answer);
+      }
+      await new Promise((r) => setTimeout(r, 0));
+      expect(recompute).not.toHaveBeenCalled();
+      status = ok;
+      expect(await window.CloudVault.retrySync()).toBeNull();
+      await vi.waitFor(() => expect(recompute).toHaveBeenCalledTimes(1));
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('a 426-gated sync mounts the "Update required" banner whose Reload loads the current build (med-wi09.5)', async () => {
