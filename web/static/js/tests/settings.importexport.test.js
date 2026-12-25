@@ -935,6 +935,30 @@ describe('Settings → Import/Export section', () => {
                 expect(env.window.safeToast.mock.calls).toEqual([['Your restored backup is now in your account', 'success']]);
             });
 
+            it('Try again whose result can\'t be read claims nothing', async () => {
+                allowConsoleNoise();
+                await refusedRestore({});
+                node('-retry').click();
+                await vi.waitFor(() => expect(env.window.CloudVault.retrySync).toHaveBeenCalled());
+                env.window.CloudVault.restoreRefused = async () => { throw new Error('storage'); };
+                answer(null);
+                await vi.waitFor(() => expect(env.window.safeToast.mock.calls).toEqual([['storage', 'error']]));
+            });
+
+            it('an older read that ends late does not paint over a newer one', async () => {
+                await refusedRestore({});
+                let late;
+                env.window.CloudVault.restoreRefused = () => new Promise((resolve) => { late = resolve; });
+                env.document.dispatchEvent(new env.window.CustomEvent('sync:status'));
+                await vi.waitFor(() => expect(late).toBeTypeOf('function'));
+                env.window.CloudVault.restoreRefused = async () => ({ paused: true });
+                env.document.dispatchEvent(new env.window.CustomEvent('sync:status'));
+                await vi.waitFor(() => expect(node('-title').textContent).toMatch(/^Sync has stopped because/));
+                late({ paused: false });
+                await new Promise((resolve) => { setTimeout(resolve, 20); });
+                expect(node('-title').textContent).toMatch(/^Sync has stopped because/);
+            });
+
             it('Try again that ends in the pause shows its words, and no toast', async () => {
                 await refusedRestore({});
                 node('-retry').click();

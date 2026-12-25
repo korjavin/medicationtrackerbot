@@ -593,6 +593,7 @@
     // CloudVault.restoreRefused(): its records are only here while syncing goes
     // on, or while syncing is paused because of it (no Try again then).
     const AFTER_TRY_AGAIN = 'New entries since you restored it stay.';
+    let syncStoppedReads = 0; // only the latest read paints
     let syncRetrying = false;
     let syncRetryFailed = null; // what the last Try again ran into; goes with the note
 
@@ -643,9 +644,10 @@
     async function refreshSyncStopped() {
         const note = el('importexport-sync-stopped');
         if (!note) return;
+        const read = ++syncStoppedReads;
         const [cause, restore] = [await syncStoppedCause(), await restoreRefused()];
         const stopped = cause || restore || await syncStoppedCause({ behindStrip: true }) || await restoreRefused({ behindStrip: true });
-        if (note.ownerDocument.documentElement?.hasAttribute('data-provider-reload-committed')) return;
+        if (read !== syncStoppedReads || note.ownerDocument.documentElement?.hasAttribute('data-provider-reload-committed')) return;
         note.hidden = !cause && !restore;
         el('importexport-reset-sync-when').textContent = stopped // a reset is not the way out of that
             ? 'What’s only on this device is deleted.'
@@ -673,7 +675,8 @@
         try {
             const restore = await restoreRefused();
             syncRetryFailed = await window.CloudVault.retrySync();
-            if (restore && !(await restoreRefused({ behindStrip: true }))) safeToast('Your restored backup is now in your account', 'success');
+            // Asked directly: a failed read must not pass for "it is in".
+            if (restore && !(await window.CloudVault.restoreRefused({ behindStrip: true }))) safeToast('Your restored backup is now in your account', 'success');
             // null also when the queue still waits, behind other devices' writes or a strip.
             else if (!restore && !syncRetryFailed && !(await window.CloudVault.syncStopped({ behindStrip: true }))) safeToast('Syncing again', 'success');
         } catch (e) {

@@ -2273,6 +2273,16 @@ describe('"Sync has stopped"', () => {
         expect(words()).toBe('Sync has stopped. What you log here doesn’t reach your other devices, and what you log there doesn’t show here. Telegram may remind you of doses you’ve already taken here. Doses you confirmed in Telegram, from a notification or on another device may still look due here, so check before you take one.');
         paint();
         expect(words()).toMatch(/what you log there doesn’t show here/); // at once
+        // An older read that ends late does not paint over a newer one.
+        let late;
+        env.window.CloudVault.restoreRefused = () => new Promise((resolve) => { late = resolve; });
+        env.document.dispatchEvent(new env.window.CustomEvent('sync:status'));
+        await vi.waitFor(() => expect(late).toBeTypeOf('function'));
+        env.window.CloudVault.restoreRefused = async () => restore;
+        await moveTo('refused');
+        late(null);
+        await moveTo('refused');
+        expect(words()).toMatch(/what you log there doesn’t show here/);
         restore = null;
         await moveTo(null);
         expect(shown()).toBe(false);

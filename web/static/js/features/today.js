@@ -1824,11 +1824,15 @@
     // when syncing works again. Both are asked once per page (cloud only) and
     // again on cloud-boot's 'sync:status'; the answer outlives a redraw.
     let syncStopped; // undefined: not read yet
+    let syncStoppedReads = 0; // only the latest read paints
 
     async function readSyncStopped() {
+        const read = ++syncStoppedReads;
         await window.MedTrackerCloudReady;
         const restore = await window.CloudVault?.restoreRefused?.();
-        syncStopped = restore?.paused ? 'both-ways' : (await window.CloudVault?.syncStopped?.()) || (restore ? 'restore' : null);
+        const cause = await window.CloudVault?.syncStopped?.();
+        if (read !== syncStoppedReads) return;
+        syncStopped = restore?.paused ? 'both-ways' : cause || (restore ? 'restore' : null);
         const note = doc().querySelector('[data-section="sync-stopped"]');
         if (note) paintSyncStopped(note);
     }

@@ -213,8 +213,8 @@ const NO_IMPORT_GEN = 'none';
 // syncing goes on beside it, until the account's saved state is past this
 // device's cursor. Nothing can be pulled then without loading that over the
 // refused records, so syncing pauses both ways (bootstrap, block):
-// restoreBlocked: { gen, cursor, wedged }, the syncGen and localLastSeq at that
-// moment and whether syncing had stopped already. It counts only while both are
+// restoreBlocked: { gen, cursor }, the syncGen and localLastSeq at that moment.
+// It counts only while both are
 // unchanged: a reset, a new import, or an older tab that loaded the account
 // anyway ends it. readMeta answers it as syncWedged too, so whatever stops on
 // that stops here; syncWedged is stored with it for tabs of an older build.
@@ -246,9 +246,10 @@ function inGen(meta, epoch, fn) {
   if (!held.ok) return held;
   if (epoch === undefined) { fn(); return held; }
   const imported = meta.get(IMPORT_GEN_KEY);
+  const rejected = meta.get('importRejected');
   const req = meta.get(SYNC_GEN_KEY);
   req.onsuccess = () => {
-    if ((req.result ?? 0) === epoch.gen && (!('importGen' in epoch) || (imported.result ?? NO_IMPORT_GEN) === (epoch.importGen ?? NO_IMPORT_GEN))) fn();
+    if ((req.result ?? 0) === epoch.gen && (!('importRejected' in epoch) || !!rejected.result === epoch.importRejected) && (!('importGen' in epoch) || (imported.result ?? NO_IMPORT_GEN) === (epoch.importGen ?? NO_IMPORT_GEN))) fn();
     else held.ok = false;
   };
   return held;
@@ -365,8 +366,8 @@ async function readMeta() {
     const refusedGone = refusedAt?.importGen === importId && refusedAt.gen !== (syncGen ?? 0);
     const refused = !refusedGone && importRefused({ importRejected, snapshotError, snapshotErrorSeq });
     const restoreBlocked = isBlock(block, syncGen, localLastSeq);
-    // Stored by a block that is over, and by nothing else: no stop.
-    const blockOver = !!block && !restoreBlocked && !block.wedged;
+    // Stored by a block that is over, not by the refusals that stop syncing.
+    const blockOver = !!block && !restoreBlocked && !((writeErrorStreak ?? 0) >= WRITE_ERROR_BUDGET);
     return {
       localLastSeq: localLastSeq ?? null,
       lastSnapshotSeq: lastSnapshotSeq ?? 0,
@@ -381,6 +382,7 @@ async function readMeta() {
       syncWedged: restoreBlocked || (!gateWedge && !blockOver && (syncWedged ?? false)),
       lastSnapshotAt: lastSnapshotAt ?? null,
       importBumpSeq: importBumpSeq ?? null,
+      importRejected: !!importRejected, // as stored; importRefused is the answer
       importRefused: refused,
       restoreBlocked,
       importMerged: importMerged != null && importMerged === importId,
@@ -1355,9 +1357,11 @@ async function bootstrap(ctx, { reduceAcked = true, epoch, seen, overtaken = fal
   const refused = meta.importRefused;
   const own = meta.forceSnapshotPending || refused;
   if (own && !giveUp && (!overtaken || meta.restoreBlocked)) return null;
-  epoch = { ...epoch, importGen: (seen ?? meta).importGen };
+  // importRejected: another tab's upload of this import can be refused, or land,
+  // during the fetch. Then neither the replace nor the block below may go on.
+  epoch = { ...epoch, importGen: (seen ?? meta).importGen, importRejected: meta.importRejected };
   const block = async () => {
-    if (await writeMetaIfEpoch(epoch, { restoreBlocked: { gen: epoch.gen, cursor: meta.localLastSeq, wedged: meta.syncWedged }, syncWedged: true }) && onSyncStopped) onSyncStopped();
+    if (await writeMetaIfEpoch(epoch, { restoreBlocked: { gen: epoch.gen, cursor: meta.localLastSeq }, syncWedged: true }) && onSyncStopped) onSyncStopped();
     return null;
   };
   await getKData(ctx); // no keys: fail before the fetch
@@ -1385,7 +1389,7 @@ async function bootstrap(ctx, { reduceAcked = true, epoch, seen, overtaken = fal
   authExpired = false;
   // The pull was just told of a saved state and now there is none: nothing to
   // load over the import. Cursor 0 would send that pull round in a loop.
-  if (own && snapRes.status === 204) return null;
+  if (own && snapRes.status === 204) return refused && !giveUp ? block() : null;
   // The cursor can move back (a heal, or another tab got further meanwhile), so
   // it starts a new generation: a pull or push still in flight, in any tab, must
   // not put its own cursor back over the replaced store.
@@ -1409,7 +1413,8 @@ async function bootstrap(ctx, { reduceAcked = true, epoch, seen, overtaken = fal
     } else {
       // Under an import nothing moves: with the cursor at the floor, the
       // next upload would publish a store that lacks what this snapshot holds.
-      if (own && !giveUp) return refused ? block() : null;
+      // Nor does a refused one pause: it may be this very import.
+      if (own && !giveUp) return null;
       // Unreadable snapshot (tampered ct or key mismatch): mark the store and
       // still advance the cursor past the compaction floor. Otherwise pullTail
       // sees snapshot_seq > localLastSeq(0), re-bootstraps, fails again, and
@@ -2230,7 +2235,6 @@ async function flushPendingUnlocked(ctx, { pastWedge = false } = {}) {
           // (readMeta ignored it and reset the streak), and one strike of this
           // build's own must not inherit it (bd med-wi09.12 r5).
           syncWedged: stopped,
-          ...(stopped ? { restoreBlocked: null } : {}), // a stop of its own: an old block no longer explains it
           // Quota exhausted: drop the compaction cooldown so pullOnOpen's
           // maybeSnapshot can reclaim retained oplog bytes before the streak
           // wedges syncing (med-356i).

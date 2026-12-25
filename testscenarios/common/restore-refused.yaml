@@ -8,14 +8,14 @@ steps:
   - Restore the file on A with "Replace"
   - Look at Today and at Backup & import on A, and log an entry on A and on B
   - Tap "Try again" on A while the account still has no room
-  - Use B until it has saved the account's state anew, then open A
+  - With the app closed on A, restore a small backup on B, then open A
   - Save a backup on A, give the account more room and restore that file on A
   - Open the app on B
 invariants:
   - After the refusal the restored records are on A, both notes on A say they are only there, and new entries still go both ways
   - A refused "Try again" says so and nothing is lost; one that works says the backup is in the account and removes both notes
   - Opening A never replaces the restored records with the account's
-  - Once B has saved a newer state, A says that sync has stopped in both directions and offers no "Try again"
+  - After the restore on B, A says that sync has stopped in both directions and offers no "Try again"
   - The backup saved on A then holds the restored records and what was logged on A since
   - Restoring that file works the first time, and B then shows those records
   - The reset dialog says that the restored records on this device will be gone and offers a backup first
