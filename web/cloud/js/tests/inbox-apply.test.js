@@ -3014,6 +3014,28 @@ describe('inbox-apply.js — the assistant says Done only when it saved (med-w6g
         });
     });
 
+    // A planned medicine meets both refusals: the time still ahead (bd med-ls9g),
+    // then "it has planned doses" (bd med-xdze). Uncertain is the careful answer
+    // where another operation than the refused one saved the dose.
+    it.each(both.flatMap((v) => {
+        const log = (day, more = {}) => turn(write('medications.log_past', { medication_id: 'med-a', taken_at: `${day} 23:00`, ...more }));
+        const done = v === 'generic' ? DONE_TEXT : `Noted\n\n${SAVED_LINE}`;
+        return [
+            [v, 'still ahead, then planned, nothing more', [log('today'), log('yesterday')], NOT_SAVED_TEXT, []],
+            [v, 'still ahead with extra, then the day before with extra', [log('today', { extra: true }), log('yesterday', { extra: true })], done, ['extra']],
+            [v, 'planned, then the planned dose taken', [log('yesterday'), turn(take(DOSE_A))], done, [DOSE_A]],
+            [v, 'still ahead, then planned, then the planned dose taken', [log('today'), log('yesterday'), turn(take(DOSE_A))], UNSURE_TEXT, [DOSE_A]],
+            [v, 'still ahead, then the day before as an extra dose', [log('today'), log('yesterday', { extra: true })], UNSURE_TEXT, ['extra']],
+        ];
+    }))('both refusals of a planned medicine in one message (%s): %s', async (verbosity, _name, script, text, stored) => {
+        const medication = seed().medication.map((m) => ({ ...m, schedule: '{"type":"daily","times":["00:00"]}' }));
+        const t = setup([...script, say('Noted')], { verbosity, seedMore: { medication, settings: [{ recordId: 'settings', deleted: false, timezone: 'America/Halifax' }] } });
+        await t.send();
+        expectReply(t.editReply, text);
+        const taken = (await t.records.list('intake')).filter((r) => r.medication_id === 'med-a' && r.status === 'TAKEN');
+        expect(taken.map((r) => (r.recordId.startsWith('intake-manual-') ? 'extra' : r.recordId))).toEqual(stored);
+    });
+
     // The record says the opposite of the message: never "already recorded".
     it.each(both.flatMap((v) => [
         [v, 'took it, recorded as skipped', 'SKIPPED', [turn(take(DOSE_A))]],
@@ -3991,7 +4013,7 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
 
         it('the refusal tells the model to keep the time the person named', async () => {
             const router = createInboxRouter({ accountId: 'a' }, { records: await planned(), now: () => DRAIN_MS, timeZone: 'UTC' });
-            await expect(router('/api/medications/log-past', 'POST', { medication_id: 'med-a', taken_at: SLOT_ISO })).rejects.toThrow('and the same taken_at');
+            await expect(router.domains.intake.refuseUnclearDose('medications.log_past', { medication_id: 'med-a', taken_at: SLOT_ISO })).rejects.toThrow('and the same taken_at');
         });
 
         // The ways to "Not saved": a failed call, a failed model, an empty answer

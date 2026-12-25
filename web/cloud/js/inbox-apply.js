@@ -19,8 +19,8 @@
 //     vault we ask the relay to edit its "⏳ Queued" placeholder into a
 //     confirmation WE composed — the relay forwards that string verbatim, the
 //     same contract it already has for outbound reminder text.
-import { createIntakeDomain, dosesAtInstant } from '../../domain/medintake.js';
-import { localDateTimeParts, scheduleYieldsDoses } from '../../domain/medschedule.js';
+import { createIntakeDomain, dosesAtInstant, PLANNED_MEDICINE } from '../../domain/medintake.js';
+import { localDateTimeParts } from '../../domain/medschedule.js';
 import { loadLineage, settledInLineage } from '../../domain/lineage.js';
 import { createBPDomain } from '../../domain/bp.js';
 import { createWeightDomain } from '../../domain/weight.js';
@@ -765,7 +765,7 @@ function takenAfter(calls, c) {
   };
 }
 
-// takenInstead: a log_past refused by refusePlannedDose is made good by other
+// takenInstead: a log_past refused by the domain (refuseUnclearDose) is made good by other
 // calls: later rounds took, for that medicine, as many doses (planned ones, or
 // extra ones with `extra`) as were refused from this round on. The same time
 // refused again in a later round is one dose; twice in one round it is two.
@@ -1436,34 +1436,16 @@ export function createInboxRouter(ctx, { records, now, timeZone }) {
     }
     return res;
   };
-  const router = createApiRouter(ctx, {
+  return createApiRouter(ctx, {
     records: {
       ...records, put: writing(put), del: writing(records.del),
       ...(records.update ? { update: writing(records.update) } : {}),
     },
     now, timeZone, origin: ORIGIN_EXTERNAL, via: 'telegram', canFloor: async () => false,
   });
-  const guarded = async (path, method, body, ...rest) => {
-    if (method === 'POST' && path.split('?')[0] === '/api/medications/log-past') await refusePlannedDose(records, body);
-    return router(path, method, body, ...rest);
-  };
-  return Object.assign(guarded, router); // the router's own methods (floorTimeZone, …)
 }
 
-// refusePlannedDose: log_past always adds a row, so for a medicine with planned
-// doses it could store a dose a second time that is taken already or still will
-// be (bd med-r30u). The assistant has to say that it means an extra one; the
-// app's own Log sheet and other MCP clients don't come through here. The model
-// reads the message, so it names both ways on: no guessing, no repeated call.
 const LOG_PAST = 'medications.log_past';
-const PLANNED_MEDICINE = 'planned_medicine';
-async function refusePlannedDose(records, body) {
-  const { medication_id: id, extra } = body || {};
-  if (String(extra) === 'true') return;
-  const med = (await records.list('medication')).find((m) => !m.deleted && String(m.recordId) === String(id));
-  if (!med || !scheduleYieldsDoses(med.schedule)) return;
-  throw Object.assign(new Error('Nothing was stored: this medicine has planned doses. For a planned dose, find it with medications.doses.list and call medications.doses.act with action "take" and the same taken_at, also when it is listed as taken. Only if the user clearly says it was an extra dose, or no planned dose fits, call medications.log_past again with "extra": true. Do not repeat this call unchanged.'), { code: PLANNED_MEDICINE });
-}
 
 // reconcileChains (a phone notification's Take / Snooze, bd med-inf4.5): called
 // as reconcileChains({ intake, reminders }, [slotMs]) after the slot action,
