@@ -1223,7 +1223,8 @@ Claude Desktop ──stdio── cmd/mcpshim ──wss:// ciphertext ──► c
 - **Times in an answer** (bd med-detv): the dispatcher rewrites every moment in a result, warning or
   dose refusal as the same moment on the person's clock with the offset of its own day
   (`2026-12-25T08:05:00+01:00`; in UTC it stays `Z`), for voice, Telegram and MCP alike: a model reads
-  `07:05Z` out as "five past seven". Fields that mean a calendar day (`DAY_FIELDS`) stay as they are; the
+  `07:05Z` out as "five past seven". Fields that mean a calendar day (`DAY_FIELDS`) stay as they are, and so do
+  times kept as a number of milliseconds (`source_start_ms`, a reminder's `snoozed_until`); the
   app's own pages and what is stored are untouched, and a time sent back in that form is passed on in UTC.
   The zone's name (`tz`, `timeZone`) is left out of the answer; only `medications.tz_plan.current` names zones.
 - **The `mcp_call` envelope** (canonical definition: `createDispatcher` in `web/cloud/js/mcp-responder.js`): `operation_id` (with

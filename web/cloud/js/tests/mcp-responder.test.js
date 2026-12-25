@@ -516,6 +516,10 @@ describe('mcp-responder dispatch', () => {
         const records = createInMemoryRecordsPort();
         const vault = JSON.parse(readFileSync(fileURLToPath(new URL('../../../../tests/fixtures/vault-v1.json', import.meta.url)), 'utf8'));
         for (const row of vaultToRecords(vault)) await records.put(row.recordType, row);
+        // The vault's last watch workout is a year old, and no dose is near.
+        const [watch] = await records.list('miband');
+        await records.put('miband', { ...watch, recordId: 'recent', clientTs: 1, source_start_ms: now() - 7200000, source_end_ms: now() - 3600000 });
+        await records.put('medication', { recordId: '901', clientTs: 1, deleted: false, name: 'Evening', dosage: '1', schedule: '{"type":"daily","times":["20:00"]}', created_at: '2026-07-01T06:00:00.000Z' });
         const router = createApiRouter(null, { records, now, timeZone: 'UTC' });
         let raw;
         const spy = Object.assign(async (...args) => { raw = structuredClone(await router(...args)); return raw; }, router);
@@ -566,8 +570,15 @@ describe('mcp-responder dispatch', () => {
         expect(wrong).toEqual([]);
         expect(zoned).toEqual(expect.arrayContaining(['medications.doses.list', 'trackers.list']));
         expect(named).toEqual(['medications.tz_plan.current']);
-        // Not a walk over empty lists.
-        expect([...local]).toEqual(expect.arrayContaining(['medications.list', 'medications.doses.list', 'medications.history', 'health.bp.list', 'health.weight.list', 'health.sleep.list', 'food.log.list', 'health.brief', 'workouts.sessions.list', 'trackers.list']));
+        // Not a walk over empty lists: an operation that showed no moment is
+        // named here on purpose, because it has none or no row in this vault.
+        expect(CATALOG.filter((o) => o.risk === 'read' && !local.has(o.id)).map((o) => o.id).sort()).toEqual([
+          'food.days.list', 'food.products.search', 'food.stats.read', 'food.targets.read', 'health.bp.goal.read',
+          'health.bp.reminder.status', 'health.bp.stats', 'health.overview', 'health.weight.reminder.status',
+          'medications.inventory.low', 'trackers.history', 'workouts.exercises.list', 'workouts.exercises.unique',
+          'workouts.locations.export', 'workouts.plans.export', 'workouts.progression_preview', 'workouts.sessions.next',
+          'workouts.stats.read',
+        ]);
       });
     });
 
