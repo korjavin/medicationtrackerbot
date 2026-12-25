@@ -68,10 +68,12 @@ export function repairSize(b) {
 /**
  * A write batch, whole and with nothing left over: does it only delete, and only under the engine's own prefix (IndexedDB's
  * notes for undoing a save, 00 00 00 00 32)? Then it is a clean-up: it confirms nothing, and the engine does it again. null: no batch.
+ * L2r (med-4kmt.28): so is the one put that says an undo is over, alone in its entry: key 00 00 00 00 32 01 and the save's number
+ * (one varint), value 10 01. A commit's mark has an empty value; with undo writes in the same entry it is none.
  */
 function cleanUp(p) {
   if (p.length < 12) return null;
-  let i = 12; let ops = 0; let only = true;
+  let i = 12; let ops = 0; let only = true; let undone = false;
   const bytes = () => {
     let n = 0;
     for (let shift = 0; ; shift += 7) {
@@ -86,11 +88,16 @@ function cleanUp(p) {
     const tag = p[i++];
     if (tag > 1) return null;
     const key = bytes();
-    if (!key || (tag === 1 && !bytes())) return null;
-    only &&= tag === 0 && key.length >= 5 && key.readUInt32BE(0) === 0 && key[4] === 0x32;
+    const value = tag === 1 ? bytes() : null;
+    if (!key || (tag === 1 && !value)) return null;
+    const own = key.length >= 5 && key.readUInt32BE(0) === 0 && key[4] === 0x32;
+    only &&= tag === 0 && own;
+    undone = own && key[5] === 1 && oneVarint(key.subarray(6)) && value?.length === 2 && value[0] === 0x10 && value[1] === 1;
   }
-  return ops === p.readUInt32LE(8) ? only : null;
+  return ops === p.readUInt32LE(8) ? only || (ops === 1 && undone) : null;
 }
+/** One varint and nothing more: at most 10 bytes, only the last without the high bit. */
+const oneVarint = (x) => x.length > 0 && x.length <= 10 && x.every((y, i) => (y < 128) === (i === x.length - 1));
 
 /** Where the piece at `q` ends, 0 if there is none: type 1 to 4, all of it before `to`, its check number right. A piece cut short is none. */
 function pieceEnd(b, q, to = b.length) {
@@ -99,7 +106,7 @@ function pieceEnd(b, q, to = b.length) {
   return end <= to && mask(crc32c(b, q + 6, end)) === b.readUInt32LE(q) ? end : 0;
 }
 
-/** Every whole entry of type 1 from the piece at `at` on, found byte by byte (med-4kmt.24, L1): where it starts and ends, and whether it is a clean-up. */
+/** Every whole entry of type 1 from the piece at `at` on, found byte by byte (med-4kmt.24, L1): where it starts and ends, whether it is a clean-up, and that by L2r (the only clean-up that puts). */
 export function entriesBehind(b, at) {
   const found = [];
   for (let q = at; q + 7 <= b.length;) {
@@ -107,17 +114,27 @@ export function entriesBehind(b, at) {
     // The content first: it costs a few bytes, the check number the whole length.
     const only = b[q + 6] === 1 && end <= b.length ? cleanUp(b.subarray(q + 7, end)) : null;
     if (only === null || !pieceEnd(b, q)) { q++; continue; }
-    found.push({ start: q, end, cleanUp: only });
+    found.push({ start: q, end, cleanUp: only, undone: only && end > q + 19 && b[q + 19] === 1 });
     q = end;
   }
   return found;
+}
+
+/** Whether a whole piece that is none of the entries `found` stands behind the one at `at`: a part of a split entry, perhaps a confirmed save. */
+function pieceBehind(b, at, found) {
+  for (let q = at + 1, i = 0; q + 7 <= b.length;) {
+    if (q === found[i]?.start) q = found[i++].end;
+    else if (pieceEnd(b, q)) return true;
+    else q++;
+  }
+  return false;
 }
 
 const GRID = 4096; // a full phone refuses a write at a multiple of this
 /**
  * What the shell does with the newest log (med-4kmt.24): { kind, keep, why, cleanUps }.
  * repaired: the engine would report damage, but only its own clean-ups stand behind a half entry: cut to `keep`, the rest kept.
- * behind: the engine would open it, but without a whole entry that is no clean-up: set aside, like bad.
+ * behind: the engine would open it, but without a whole entry that is no clean-up, or perhaps without a split one: set aside, like bad.
  * bad with `why`: whole entries behind it, but not the one shape that is repaired. Else parseLog's answer.
  */
 export function decide(b, manifestBad = false) {
@@ -125,7 +142,9 @@ export function decide(b, manifestBad = false) {
   const kind = r.bad ? 'bad' : r.tail;
   const found = kind === 'clean' ? [] : entriesBehind(b, r.at);
   const as = (k, why = null, keep = b.length) => ({ kind: k, keep, why, cleanUps: found.length });
-  if (kind === 'unfinished') return found.some((e) => !e.cleanUp) ? as('behind') : as(kind, null, r.good);
+  // The mark that an undo is over is a clean-up here only if no part of a split entry stands there too. With deletes alone
+  // such a part is not seen (a named limit, med-4kmt.31).
+  if (kind === 'unfinished') return found.some((e) => !e.cleanUp) || (found.some((e) => e.undone) && pieceBehind(b, r.at, found)) ? as('behind') : as(kind, null, r.good);
   if (kind === 'clean' || !found.length) return as(kind);
   const toTheEnd = (from) => from.every((e, i) => e.end === (from[i + 1]?.start ?? b.length));
   const p = found[0].start;
@@ -162,6 +181,9 @@ export const batch = (...ops) => {
 };
 /** The key of one of the engine's notes for undoing save number `scope`. */
 export const noteKey = (scope, n) => Buffer.from([0, 0, 0, 0, 0x32, 2, scope & 127, 0, 0, 0, 0, 0, 0, 0, n >> 8, n & 255]);
+/** The engine's mark for save number `scope` (128 to 16383: two bytes), and its value once that save is undone. */
+export const markKey = (scope) => Buffer.from([0, 0, 0, 0, 0x32, 1, (scope & 127) | 128, scope >> 7]);
+export const UNDONE = Buffer.from([0x10, 1]);
 
 // Self-check: node leveldb-log.mjs
 if (process.argv[1]?.endsWith('leveldb-log.mjs')) {
@@ -202,6 +224,25 @@ if (process.argv[1]?.endsWith('leveldb-log.mjs')) {
   assert.deepEqual(seen(batch([Buffer.from([0, 0, 0, 0])])), [false]);
   assert.deepEqual(seen(Buffer.concat([batch([noteKey(1, 1)]), Buffer.from([0])])), []);
   assert.deepEqual(seen(Buffer.from('hello world, no batch')), []);
+  // L2r: the engine's "this save is undone", alone in its entry and exactly so.
+  const mark = markKey(1887);
+  assert.deepEqual(mark, Buffer.from([0, 0, 0, 0, 0x32, 1, 0xdf, 0x0e])); // the kept folder's
+  assert.deepEqual(seen(batch([mark, UNDONE])), [true]);
+  assert.deepEqual(seen(batch([mark.subarray(0, 6), UNDONE])), [false]); // no number
+  assert.deepEqual(seen(batch([mark.subarray(0, 7), UNDONE])), [false]); // half a number
+  assert.deepEqual(seen(batch([Buffer.concat([mark, Buffer.from([0])]), UNDONE])), [false]);
+  for (const v of [[], [0x10], [0x10, 0], [0x10, 1, 0], [0x0a, 1]]) assert.deepEqual(seen(batch([mark, Buffer.from(v)])), [false], `${v}`);
+  assert.deepEqual(seen(batch([noteKey(1, 1), UNDONE])), [false]);
+  assert.deepEqual(seen(batch([mark, UNDONE], [mark])), [false]);
+  assert.deepEqual(seen(batch([Buffer.from([0, 1, 1, 1, 5]), Buffer.from('v')], [mark, UNDONE])), [false]);
+  // Behind an unfinished end it is none next to any whole piece of a split entry, in front of it or behind it.
+  const half = rec('x'.repeat(5000)).subarray(0, 100); const undone = full(batch([mark, UNDONE])); const gone = full(batch([mark]));
+  const kindOf = (...x) => decide(Buffer.concat([two, half, ...x])).kind;
+  assert.deepEqual([kindOf(undone), kindOf(gone, undone, gone), kindOf(full(batch()), undone)], ['unfinished', 'unfinished', 'unfinished']);
+  for (const type of [2, 3, 4]) {
+    assert.deepEqual([kindOf(rec('part', type), undone), kindOf(undone, rec('part', type)), kindOf(undone, rec('', type), gone)], ['behind', 'behind', 'behind'], `type ${type}`);
+    assert.equal(kindOf(rec('part', type), gone), 'unfinished'); // deletes alone: as before
+  }
   // Real logs, node leveldb-log.mjs <file>...: cut at every byte of the last 200 records' span (at most 60 KB).
   const { readFileSync } = await import('node:fs');
   for (const f of process.argv.slice(2)) {

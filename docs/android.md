@@ -2038,6 +2038,12 @@ batch with nothing left over).
 - **A clean-up** only deletes, and only keys that start with `00 00 00 00 32`, the engine's notes for
   undoing a save. An entry without any operation is one too. It confirms nothing to the page, and
   the engine does it again at its next start.
+- **So is the engine's mark that an undo is over** (bd med-4kmt.28), when it is alone in its entry: one put, key `00 00 00 00 32 01`
+  and the save's number (one varint, nothing more), value exactly `10 01`. Losing it costs nothing: the save was refused, and
+  the engine undoes it again. A commit writes the same key with an empty value: that confirms a save and is no
+  clean-up. Nor is the mark in one entry with the undo's own writes (after saves over 1 MB): the folder is still set aside.
+  Behind an unfinished end it counts only if no other piece with a right check number stands there (a first, middle or last
+  one, also alone): that can be part of a confirmed save, so the folder is set aside.
 - **Repaired:** the log is bad, the MANIFEST is not, the half entry has its whole header (a type
   and a length that LevelDB writes) and is cut short, no other piece with a right check number stands in front of the
   first whole entry, that entry starts at a multiple of 4,096, and from there clean-ups
@@ -2051,9 +2057,11 @@ batch with nothing left over).
   is tried once more. After that a bad log is set aside unrepaired, and behind an unfinished end the start goes on as if nothing stood there, with `look error <class>` in the line: our
   own error says nothing bad about the file.
 - **On a phone without any room** the end can't be kept; the log is cut all the same, which needs no room.
+- **Only clean-ups behind an unfinished end** (the half entry claims more bytes than the file still has): nothing is repaired. It
+  is an ordinary unfinished end: cut without keeping it where the WebView's version needs that, otherwise left to the engine.
 - **Behind:** the end is only unfinished, so the engine would open the database, but a whole entry
-  that is no clean-up stands behind the half one: perhaps a confirmed save, which would be missing
-  without a word. The folder is set aside like a bad one.
+  that is no clean-up stands behind the half one, or the mark together with a part of a split entry: perhaps a confirmed
+  save, which would be missing without a word. The folder is set aside like a bad one.
 - **Everything else** is as before: a bad log is set aside, an unfinished end cut where the WebView's version needs it. The look, the repair
   and setting aside run on every version.
 - **Diagnostics:** `repaired bytes=<n> cleanups=<n> size=<n>` (`repaired unkept …` without the kept end), `behind size=<n> aside …`, and `bad size=<n>
@@ -2064,11 +2072,13 @@ batch with nothing left over).
 
 Limits: when the look fails twice behind an unfinished end and a confirmed save did stand there, that save is missing without
 a word. An entry in two pieces, as at a border between two blocks, is no whole entry for the look. Behind a bad end the
-folder is set aside then; behind an unfinished one the entry goes with the end, as today, even if it is a confirmed save. The clean-up of a large restore is
+folder is set aside then; behind an unfinished one with only deletes the entry goes with the end, as in 1.0, even if it is a confirmed save (bd med-4kmt.31). The clean-up of a large restore is
 usually split. On a phone that stays full, the start after a repair can end set aside too, when the
 engine's undo lands behind a refused clean-up; nothing is lost then. Each repair leaves a file until an
 erase, unless it could not be kept: all of the log from the half entry on, about 0.5 KB in the cases seen, more
-where the refused entry or the clean-ups are larger. It is evidence, not a way back.
+where the refused entry or the clean-ups are larger. It is evidence, not a way back. The log is shortened in place, without a
+copy of the folder: if the engine still finds damage somewhere else afterwards, such as in a table file, which the look doesn't read, it
+deletes the database, and only the kept end is left.
 
 ## A damaged database is set aside (bd med-4kmt.22)
 
@@ -2108,8 +2118,8 @@ The person sees the loss screen, and in 1.0 it stays after there is room again, 
 new": nothing opens the folder yet, and 1.0 has no log of its own to rebuild from (later versions with a
 usable one do: [cloud-mode.md](cloud-mode.md), *Rebuild*). Seen once in 75 tries on WebView 161, never in 180 on 113 and 124; every confirmed save was in the
 folder. It survives "Start new" and goes only with an erase (Settings, or "Join and erase"), with
-the app's data cleared in Android's settings, or with uninstalling. Planned for the first update: repair this shape
-(bd med-4kmt.28) and bring the folder back (bd med-4kmt.23).
+the app's data cleared in Android's settings, or with uninstalling. After 1.0 a phone that gets into this shape opens with its
+records (bd med-4kmt.28, above). A folder that 1.0 has already set aside stays aside until bd med-4kmt.23 brings it back.
 
 Limits: each further damage adds a folder of a few MB until an erase, also on a full phone,
 where the engine's deletion used to make room for a restore. A restore that such a phone refuses can

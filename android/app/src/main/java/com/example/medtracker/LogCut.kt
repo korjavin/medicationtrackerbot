@@ -324,7 +324,7 @@ internal object LogCut {
         if (log && s.end == End.UNFINISHED) {
             // A look that fails says nothing bad about the file: on as if nothing stood behind.
             val behind = try {
-                lookBehind(file, s).entries.any { !it.cleanUp }
+                lookBehind(file, s).perhapsASave()
             } catch (e: Throwable) {
                 failed = " look error ${e.javaClass.simpleName}"
                 false
@@ -351,8 +351,11 @@ internal object LogCut {
             try { ch.force(true); "" } catch (e: Throwable) { " unsynced ${e.javaClass.simpleName}" }
         }
 
-    /** A whole entry behind a half one (or in place of its second part), [start] and [end] counted from the half one's start. */
-    class Entry(val start: Int, val end: Int, val cleanUp: Boolean)
+    /**
+     * A whole entry behind a half one (or in place of its second part), [start] and [end] counted from the half one's start.
+     * [undone]: a clean-up by L2r, the only one that puts.
+     */
+    class Entry(val start: Int, val end: Int, val cleanUp: Boolean, val undone: Boolean)
 
     /** What stands behind the piece at which the reading of [file] ended. */
     private class Look(val file: File, val scan: Scan) {
@@ -361,6 +364,24 @@ internal object LogCut {
             ByteArray(Math.toIntExact(size - scan.at)).also { f.seek(scan.at); f.readFully(it) }
         }
         val entries = entriesBehind(tail)
+
+        /**
+         * Behind an unfinished end: a whole entry that is no clean-up. The mark that an undo is over is one here only if no
+         * part of a split entry stands there too. With deletes alone such a part is not seen (a named limit, bd med-4kmt.31).
+         */
+        fun perhapsASave() = entries.any { !it.cleanUp } || (entries.any { it.undone } && pieceBehind())
+
+        /** Whether a whole piece that is none of [entries] stands there: a part of a split entry, perhaps a confirmed save. */
+        private fun pieceBehind(): Boolean {
+            var q = 1
+            var i = 0
+            while (q + HEADER <= tail.size) {
+                if (q == entries.getOrNull(i)?.start) q = entries[i++].end
+                else if (pieceEnd(tail, q, tail.size) != null) return true
+                else q++
+            }
+            return false
+        }
 
         /** decide in leveldb-log.mjs: why this is not the one shape that is repaired, in a word for the line; null: it is. */
         fun almost(manifestBad: Boolean): String? {
@@ -410,7 +431,8 @@ internal object LogCut {
             // The content first: it costs a few bytes, the check number the whole length.
             val only = if (b[q + 6] == 1.toByte() && end <= b.size) cleanUp(buf, q + HEADER, end) else null
             if (only == null || pieceEnd(b, q, b.size) == null) { q++; continue }
-            found += Entry(q, end, only)
+            val op = q + HEADER + 12 // behind the batch's own header: 1 is a put
+            found += Entry(q, end, only, undone = only && op < end && b[op] == 1.toByte())
             q = end
         }
         return found
@@ -420,6 +442,9 @@ internal object LogCut {
      * A write batch, whole and with nothing left over: does it only delete, and only under the engine's own prefix
      * (IndexedDB's notes for undoing a save, 00 00 00 00 32)? Then it is a clean-up: it confirms nothing, and the
      * engine does it again at its next start. Null: no batch.
+     * L2r (bd med-4kmt.28): so is the one put that says an undo is over, alone in its entry: key 00 00 00 00 32 01 and
+     * the save's number (one varint), value 10 01. A commit's mark has an empty value; with undo writes in the same
+     * entry it is none.
      */
     private fun cleanUp(b: ByteBuffer, from: Int, end: Int): Boolean? {
         if (end - from < 12) return null
@@ -441,17 +466,28 @@ internal object LogCut {
         }
         var ops = 0
         var only = true
+        var undone = false
         while (i < end) {
             val tag = b.get(i++).toInt()
             if (tag != 0 && tag != 1) return null
             val key = bytes()
             if (key < 0) return null
-            only = only && tag == 0 && i - key >= 5 && b.getInt(key) == 0 && b.get(key + 4) == 0x32.toByte()
-            if (tag == 1 && bytes() < 0) return null
+            val keyEnd = i
+            val own = keyEnd - key >= 5 && b.getInt(key) == 0 && b.get(key + 4) == 0x32.toByte()
+            only = only && tag == 0 && own
+            if (tag == 1) {
+                val value = bytes()
+                if (value < 0) return null
+                undone = own && keyEnd - key > 6 && b.get(key + 5) == 1.toByte() && oneVarint(b, key + 6, keyEnd) &&
+                    i - value == 2 && b.get(value) == 0x10.toByte() && b.get(value + 1) == 1.toByte()
+            }
             ops++
         }
-        return if (ops == b.getInt(from + 8)) only else null
+        return if (ops == b.getInt(from + 8)) only || (ops == 1 && undone) else null
     }
+
+    /** One varint and nothing more: at most 10 bytes, only the last without the high bit. */
+    private fun oneVarint(b: ByteBuffer, from: Int, to: Int) = to - from in 1..10 && (from until to).all { (b.get(it) >= 0) == (it == to - 1) }
 
     enum class End(val kind: String) { CLEAN("clean"), UNFINISHED("unfinished"), BAD("bad") }
 

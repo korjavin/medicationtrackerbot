@@ -1,7 +1,7 @@
 // A damaged database is set aside before the engine can delete it (bd med-4kmt.22, docs/android.md → The cut of the
 // database log; testscenarios/android/damaged-records-kept.yaml). Dispatch alone, on API 34 (WebView 113) and 35 (124).
 // 1. The shapes that only look damaged (leveldb-log-cases.mjs): nothing is set aside and the engine opens every record.
-//    A write refused on a full phone with only the engine's clean-ups behind it (bd med-4kmt.24): repaired, every record there.
+//    A write refused on a full phone with only the engine's clean-ups behind it (bd med-4kmt.24, its mark "undone" too: med-4kmt.28): repaired, every record there.
 //    With a save behind an unfinished end: set aside.
 // 2. The move forced to fail: the start as before it, and its line.
 // 3. A full phone, 12 tries with 3.5 MB and with no room: the damaged folder is complete in no_backup before any WebView,
@@ -119,7 +119,7 @@ export default async function badLog(ctx) {
   /** From the page, as Copy diagnostics has it: on a full phone the line may only be in memory. */
   const line = async (file) => ((await call(page, 'diag.read')).result ?? '').split('\n').filter((l) => l.includes(`shell ${file} cut `)).at(-1)?.replace(/^\S+ /, '') ?? 'no line';
 
-  for (const file of ['log', 'manifest']) for (const name of ['hand-type-9-short', 'hand-length-over-block', 'hand-type-5', 'hand-A-type-5-then-half', 'hand-empty-first-then-full', 'hand-type-6']) {
+  for (const file of ['log', 'manifest']) for (const name of ['hand-type-9-short', 'hand-length-over-block', 'hand-type-5', 'hand-A-type-5-then-half', 'hand-empty-first-then-full', 'hand-type-6', 'behind-undone']) {
     await ctx.step(`${file} ${name}: opened with every record, nothing set aside`, async () => {
       const p = await place(file, name);
       expect(!p.bad, `the rule says bad: ${p.bad?.why}`);
@@ -135,7 +135,7 @@ export default async function badLog(ctx) {
     });
   }
 
-  for (const name of ['refused-clean-ups', 'refused-empty-clean-up', 'refused-bare-header', 'refused-over-two-blocks', 'refused-second-part-1']) {
+  for (const name of ['refused-clean-ups', 'refused-empty-clean-up', 'refused-bare-header', 'refused-over-two-blocks', 'refused-second-part-1', 'refused-undone', 'refused-undone-last']) {
     await ctx.step(`log ${name}: repaired, opened with every record, the end kept`, async () => {
       const p = await place('log', name);
       expect(p.kind === 'repaired', `the rule says ${p.kind} ${p.why}`);
@@ -150,10 +150,10 @@ export default async function badLog(ctx) {
       expect((await shell(`stat -c %s ${ASIDE}/wg-aside-1.end`)) === String(p.size - p.keep), 'the kept end has another size');
     });
   }
-  await ctx.step('a save behind an unfinished end: set aside', async () => {
-    const p = await place('log', 'behind-save');
+  for (const name of ['behind-save', 'behind-undone-split-save', 'behind-undone-last-piece']) await ctx.step(`${name}, a save behind an unfinished end: set aside`, async () => {
+    const p = await place('log', name);
     expect(p.kind === 'behind', `the rule says ${p.kind}`);
-    page = await phone.openTo('lost', 'behind-save');
+    page = await phone.openTo('lost', name);
     expect(/ cut behind size=\d+ aside bytes=\d+ ms=/.test(await line('log')), await line('log'));
     expect((await aside()).join() === 'wg-aside-1.leveldb', `set aside: ${await aside()}`);
   });
