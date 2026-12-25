@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The test version's changes to the main manifest (bd med-3p2h.11, build.gradle.kts testApp): it is
+     installed next to the real app, so its name differs from the first letter on (launchers cut the
+     end), and it must not get between the real app and its links or readings. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <!-- No writing to Health Connect: the real app would import the test version's readings. -->
+    <uses-permission android:name="android.permission.health.WRITE_BLOOD_PRESSURE" tools:node="remove" />
+    <uses-permission android:name="android.permission.health.WRITE_HEART_RATE" tools:node="remove" />
+    <uses-permission android:name="android.permission.health.WRITE_EXERCISE" tools:node="remove" />
+    <uses-permission android:name="android.permission.health.WRITE_WEIGHT" tools:node="remove" />
+    <application
+        android:label="TEST Med Tracker"
+        tools:replace="android:label">
+        <receiver
+            android:name=".TodayWidget"
+            android:label="TEST Today"
+            tools:replace="android:label" />
+        <!-- Invite and add-device links (medtracker://) stay the real app's; this one has no sign-in. -->
+        <activity
+            android:name=".InviteLinkActivity"
+            tools:node="remove" />
+    </application>
+</manifest>

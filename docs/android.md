@@ -2987,6 +2987,34 @@ uninstall one before installing the other (the vault is on the server and
 unlocks again with the passkey, but local-mode data would be lost). Updating
 means installing the newer release over the old one.
 
+## Test version next to the real app
+
+Every other build has the real package: it replaces the installed app, or demands an uninstall,
+which deletes what is kept only on the phone. For trying something new, Actions → **Android test app**
+(`android-test-app.yml`, bd med-3p2h.11) → Run workflow → pick the branch builds one that
+is installed **next to** the app; the run's artifact `medtracker-test-app` holds the APK (7 days).
+
+- It is the release build with `ANDROID_TEST_APP=1` (`app/build.gradle.kts`): package `<real>.test`,
+  name *TEST Med Tracker*, widget *TEST Today*, and `src/testapp/AndroidManifest.xml` over the main
+  manifest. Signed with the stable debug key, so a newer test version installs over an older one.
+  A dispatch without that key fails.
+- The workflow has no Play step, no release secret and no write permission.
+- **Only without an account.** Not in it: sign-in and passkeys (bound to the real package), invite
+  and add-device links (they stay the real app's), push, the free trial, and writing to Health
+  Connect (the real app would import those readings). Reading from Health Connect works.
+- Its records, reminders, widget and permissions are its own. Texts inside it still say
+  "Med Tracker"; Android shows the TEST name on its icon and notifications. A medicine entered in both
+  apps reminds twice.
+- `android/check-test-app.sh` checks the built APK in every run; QA scenario `test-app` installs it
+  next to the app on the emulator.
+
+For the person who tests:
+
+1. Open the `.apk` file on the phone. If Android asks, allow installing from this source.
+2. Tap *Install*. Your own app stays as it is; the new one is called **TEST Med Tracker**.
+3. Open it and add a medicine or two there. It starts empty and has no sign-in.
+4. Done testing? Uninstall **TEST Med Tracker**, not Med Tracker. Only what you entered in it is deleted.
+
 ## Known limitations
 
 - **OEM background killers.** Xiaomi, Huawei, Oppo, Samsung and others may kill
