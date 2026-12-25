@@ -1472,6 +1472,18 @@ describe('ledger v2 — doses regenerated from the cut (bd med-wi09.12)', () => 
             expect(await seen()).toEqual([]);
         });
 
+        it('confirming by medicine and time passes a cancelled row and takes the visible one of the same slot', async () => {
+            const step = `${SLOT}-tz_step`;
+            const undone = (recordId, at) => pending(recordId, day(20, 8), { status: 'UNTAKEN', rev: 2, via: 'app', acted_at: iso(at) });
+            const records = createInMemoryRecordsPort({ ...seed(), intake: [undone(SLOT, day(20, 9)), undone(step, day(20, 10, 30))] });
+            await save(records, day(20, 10), { archived: true });
+            await save(records, day(20, 11), { archived: false });
+            const domain = doseAt(records, day(20, 12));
+            expect((await domain.occurrences({ fromMs: day(20, 0), toMs: day(20, 12) })).map((o) => [o.occId, o.state])).toEqual([[step, 'due']]);
+            expect(await domain.confirmSchedule({ scheduledAt: iso(day(20, 8)), medicationIds: [7] })).toEqual({ status: 'confirmed' });
+            expect((await records.listRaw('intake')).map((i) => [i.recordId, i.status])).toEqual([[SLOT, 'UNTAKEN'], [step, 'TAKEN']]);
+        });
+
         it('a snooze another device made after the archive is no action: the dose stays cancelled', async () => {
             const here = createInMemoryRecordsPort(seed());
             const there = createInMemoryRecordsPort(seed());

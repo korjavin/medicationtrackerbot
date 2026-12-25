@@ -1412,10 +1412,14 @@ export function createIntakeDomain({ records, now, timeZone, via = 'app', onBoun
     // One read: each med's write touches only its own slot.
     const intakes = await loadIntakes();
     for (const medId of medicationIds) {
-      const row = intakes.find((i) => !isUndoneManual(i) && String(i.medication_id) === String(medId)
-        && Date.parse(i.scheduled_at) === scheduledAtMs);
-      // A stored open row the projection hides is no dose to take (as in act).
-      await take(medId, Number.isFinite(scheduledAtMs) ? await getIntake(row ? row.recordId : slotId(medId, scheduledAtMs)) : null);
+      const ids = intakes.filter((i) => !isUndoneManual(i) && String(i.medication_id) === String(medId)
+        && Date.parse(i.scheduled_at) === scheduledAtMs).map((i) => i.recordId);
+      if (!ids.length && Number.isFinite(scheduledAtMs)) ids.push(slotId(medId, scheduledAtMs));
+      // A stored open row the projection hides is no dose to take (as in act);
+      // another row of the same slot (`-tz_step`) may still be one.
+      let intake = null;
+      for (const id of ids) intake = intake || await getIntake(id);
+      await take(medId, intake);
     }
     await stock.mirrorMany(touched);
 
