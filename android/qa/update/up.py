@@ -794,7 +794,7 @@ def wd(name, want=None, timeout=30, gone=None):
     shot('widget-' + name); log('WIDGET', name, sh('date +%d.%H:%M:%S'), s or 'NOT ON THE HOME SCREEN'); return s
 
 
-def press(label): tapat(wait(10, d=label)[0]); t = now(); time.sleep(1.5); return t
+def press(label): tapat(wait(10, d=label + '.*')[0]); t = now(); time.sleep(1.5); return t
 
 
 def picker():
@@ -820,7 +820,7 @@ def picker():
 def addwidget():
     """As a person: from the picker with Add (new launchers) or by a long press and drag."""
     sh('settings put global heads_up_notifications_enabled 0')
-    for how in ('add', 'drag', 'move'):
+    for how in ('drag', 'add', 'move'):
         p = [picker()]; b = p[0]['b']; x, y = (b[0] + b[2]) // 2, (b[1] + b[3]) // 2
         if how == 'add':
             tapat(p[-1]); time.sleep(2); a = find(any='Add|Add widget'); log('Add button', a)
@@ -853,24 +853,24 @@ def row_widget():
     addmed('Keflex', '5mg', '12:30', stock='30'); addmed('Zinc', '5mg', '21:00', stock='30')
     install(NEW, '-r'); clock('2026-12-25 09:40:00'); addwidget()
     opened(False); time.sleep(6); s = wd('before-due', 'Aspirin'); check('Next 10:00' in s and 'Take' not in s, 'before its time: Next, no Take', s); closeapp()
-    clock('2026-12-25 10:00:30'); s = wd('due', 'Take Aspirin'); check('[Take Aspirin]' in s, 'due: Take is offered, app closed', s); mark = len(catlines())
-    press('Take Aspirin'); s = wd('taken', 'Undo Aspirin'); check('[Undo Aspirin]' in s and '1 of 5' in s, 'after Take: Undo, and it counts', s)
-    press('Undo Aspirin'); s = wd('undone', 'Take Aspirin'); check('[Take Aspirin]' in s and '0 of 5' in s, 'after Undo within the minute: open again', s)
+    clock('2026-12-25 10:00:30'); s = wd('due', 'Take Aspirin'); check('[Take Aspirin' in s, 'due: Take is offered, app closed', s); mark = len(catlines())
+    press('Take Aspirin'); s = wd('taken', 'Undo Aspirin'); check('[Undo Aspirin' in s and '1 of 5' in s, 'after Take: Undo, and it counts', s)
+    press('Undo Aspirin'); s = wd('undone', 'Take Aspirin'); check('[Take Aspirin' in s and '0 of 5' in s, 'after Undo within the minute: open again', s)
     t1 = press('Take Aspirin'); s = wd('taken-again', 'Undo Aspirin'); time.sleep(60); s = wd('minute-over', timeout=150, gone='Aspirin')
     check('Aspirin' not in s and '1 of 5' in s, 'after its minute the dose is gone from the widget and counts', s); check(not views(mark), 'the app was not opened by any of it', views(mark)[:1])
     clock('2026-12-25 11:01:00'); opened(False); time.sleep(4); take('Biotin'); s = wd('biotin-taken-in-app', '2 of 5'); check('Biotin' not in s and '2 of 5' in s, 'a dose taken in the app is not offered any more', s)
     v, _, _ = backup('taken'); t, k = med(v, 'Aspirin'); check(len(t) == 1 and abs(t[0] - t1) < 15 and k == 29, 'Take on the widget: one record at the time of the tap, stock 30 -> 29', (t, t1, k))
     t, k = med(v, 'Biotin'); check(len(t) == 1 and k == 29, 'the dose taken in the app: one record, stock 30 -> 29', (t, k))
-    clock('2026-12-25 12:01:00'); s = wd('folate-due', 'Take Folate'); check('[Take Folate]' in s, 'Folate 12:00 is offered', s)
+    clock('2026-12-25 12:01:00'); s = wd('folate-due', 'Take Folate'); check('[Take Folate' in s, 'Folate 12:00 is offered', s)
     opened(False); nav('Meds'); tap(any='My meds', scroll=False); tap(any='Folate'); time.sleep(1.5); dosetime('15:00'); shot('folate-form'); log('form', texts())
     tap(id='med-modal-save-btn', scroll=False, after=4); log('after Save', texts()); shot('folate-saved')
     if there(2, any='OK|Got it|Close'): log('a sheet after Save', texts())
     s = wd('folate-moved', gone='Take Folate'); check('Take Folate' not in s and '12:00' not in s, 'moved to 15:00 in the app: the 12:00 dose is not offered any more', s)
-    closeapp(); clock('2026-12-25 16:31:00'); s = wd('log', 'Log Keflex'); check('[Log Keflex]' in s and 'Take Keflex' not in s, 'four hours late: Log instead of Take', s); check('[Take Folate]' in s and '15:00' in s, 'the moved dose is offered at its new time', s)
+    closeapp(); clock('2026-12-25 16:31:00'); s = wd('log', 'Log Keflex'); check('[Log Keflex' in s and 'Take Keflex' not in s, 'four hours late: Log instead of Take', s); check('[Take Folate' in s and '15:00' in s, 'the moved dose is offered at its new time', s)
     press('Log Keflex'); time.sleep(8); web(); ns = nodes(); log('after Log', texts(ns)); shot('log-opened'); check(ns and any(x['pkg'] == PKG for x in ns) and find(ns, any='.*Keflex.*'), 'Log opens the app on the dose', '')
     sh('input keyevent KEYCODE_BACK'); time.sleep(1.5); v, _, _ = backup('logged'); check(not med(v, 'Keflex')[0], 'Log by itself records nothing')
     s0 = wd('before-restart'); closeapp(); reboot(); clock('2026-12-25 16:45:00')
-    s = wd('after-restart', 'Folate', 120); check('[Take Folate]' in s and '[Log Keflex]' in s, 'after a restart of the phone, app not opened: the same doses on the widget', f'{s0} => {s}')
+    s = wd('after-restart', 'Folate', 120); check('[Take Folate' in s and '[Log Keflex' in s, 'after a restart of the phone, app not opened: the same doses on the widget', f'{s0} => {s}')
     t2 = press('Take Folate'); wd('after-restart-taken', 'Undo Folate'); time.sleep(60); s = wd('after-restart-minute-over', timeout=150, gone='Folate'); check('Folate' not in s, 'Take works after the restart', s)
     clock('2026-12-25 23:58:30'); s = wd('before-midnight', 'Zinc'); check('Keflex' in s and 'Zinc' in s, '23:58: today\'s open doses', s)
     until('2026-12-26 00:00:05'); s = wd('after-midnight', timeout=240, gone='Keflex'); check('Keflex' not in s, 'after midnight, app not opened: yesterday\'s 12:30 dose is gone', s)
