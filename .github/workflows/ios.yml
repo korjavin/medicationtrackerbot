@@ -96,6 +96,7 @@ env:
      "zone-screen": ["ZoneProbeTests/testOpenScreen", "ZoneProbeTests/testOpenScreenEast"],
      "zone-clock": ["ZoneProbeTests/testClockChangedMedicine", "ZoneProbeTests/testClockMovedDose"],
         "zone-ended": ["ZoneProbeTests/testBerlinToNewYorkEndedTakeOnReminder"],
+     "zone-moved": ["ZoneProbeTests/testClockMovedDose"],
      "zone-changed": ["ZoneProbeTests/testChangedBerlinToNewYork", "ZoneProbeTests/testChangedNewYorkToBerlin"],
      "release-checks": ["FlowQAReleaseChecksTests"],
      "food-swipe": ["FlowQAFoodSwipeTests"],

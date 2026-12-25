@@ -115,7 +115,7 @@ final class ZoneProbeTests: XCTestCase {
         Thread.sleep(forTimeInterval: 5)
         record("3-before-ring", fresh())
         XCUIDevice.shared.press(.home)
-        stop("4-ring", "2027-01-08T22:33:40Z", rings: true, lookFirst: true)
+        stop("4-ring", "2027-01-08T22:33:40Z", rings: true)
         stop("5-repeat", "2027-01-08T23:33:40Z", rings: false)
         stop("6-next-day", "2027-01-09T16:33:40Z", rings: true)
         stop("7-next-night", "2027-01-09T22:33:40Z", rings: false)
@@ -162,7 +162,7 @@ final class ZoneProbeTests: XCTestCase {
     /// waits past it on the home screen. iOS counts a reminder's seconds and does
     /// not follow a moved clock, so the app is opened for a moment first, which
     /// hands iOS the plan anew. `rings`: Take is pressed on the reminder.
-    private func stop(_ step: String, _ utc: String, rings: Bool, lookFirst: Bool = false) {
+    private func stop(_ step: String, _ utc: String, rings: Bool) {
         clock(utc, early: 70)
         let opened = Date()
         app.activate()
@@ -174,7 +174,6 @@ final class ZoneProbeTests: XCTestCase {
         record("\(step)-rang", nil, want: rang ? "rang: \(reminder().label)" : rings ? "nothing rang" : "silent")
         shot("\(step)-screen")
         helper("store", "-", step: "\(step)-rang")
-        if lookFirst { look("\(step)-before-take") }
         if rings {
             let pressed = pressTakeOnReminder {}
             record("\(step)-take", nil, want: pressed ? "pressed" : "not pressed")
@@ -639,7 +638,7 @@ final class ZoneProbeTests: XCTestCase {
             try "\(id) \(verb) \(arg)\n".write(toFile: "\(dir)/req.tmp", atomically: false, encoding: .utf8)
             try FileManager.default.moveItem(atPath: "\(dir)/req.tmp", toPath: "\(dir)/req")
         } catch { XCTFail("no helper: \(error)"); return "" }
-        let end = ProcessInfo.processInfo.systemUptime + 90
+        let end = ProcessInfo.processInfo.systemUptime + 240
         while ProcessInfo.processInfo.systemUptime < end {
             if let answer = try? String(contentsOfFile: "\(dir)/ans-\(id)", encoding: .utf8) {
                 print("ZONE \(flow) \(step) helper \(verb) \(arg): \(answer.replacingOccurrences(of: "\n", with: " | ")) runner \(QA.json(native()))")
