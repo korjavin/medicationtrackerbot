@@ -223,8 +223,11 @@ describe('inbox.js — one mailbox key per account', () => {
         expect(await b.ensure()).toBeNull();
         expect([server.snapshots.length, mailbox.puts]).toEqual([had, 0]);
 
-        // 2000 changes later it counts as lost: one saved state, then a new key.
-        await writeWeights(b, 1500, 510);
+        // 2000 changes after it, not 1999, it counts as lost: one saved state, then a new key.
+        await writeWeights(b, 1489, 510);
+        await b.pull();
+        expect(server.snapshots).toHaveLength(had);
+        await writeWeights(b, 1, 1999);
         await b.pull();
         expect(server.snapshots).toHaveLength(had + 1);
         await b.pull();
