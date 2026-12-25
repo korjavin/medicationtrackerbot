@@ -16,6 +16,6 @@ invariants:
   - An ended one saved again gets no new pending dose
 covered_by:
   web: web/static/js/tests/cloud.shim-contract.meds.test.js  # doses, reminders, timeline, the form; Scheduled through the last day: features.medication-utils.test.js
-  android: android/qa/scenarios/course-last-day.mjs#courseLastDay  # the last day with one dose, its reminder and Take, Edit and Save, a running older course; first day, two doses and an ended course are shared web code: web/static/js/tests/cloud.shim-contract.meds.test.js
+  android: manual  # partial: android/qa/scenarios/course-last-day.mjs (emulator) covers the last day with one dose, its reminder and Take, Edit and Save, and a running older course; the rest is shared web code: web/static/js/tests/cloud.shim-contract.meds.test.js; by hand: the first day, two doses a day, an ended course
   ios: web/static/js/tests/cloud.shim-contract.meds.test.js  # shared web code, no native part
 source: [med-69lj]

@@ -51,6 +51,7 @@ export default async function voiceDose(ctx) {
   let page;
   let slot; // today's 11:00 in Berlin, epoch s
   let tag;
+  const started = { device: await deviceNow(), host: Date.now() };
   const was = { zone: await shell('getprop persist.sys.timezone'), autoTime: await shell('settings get global auto_time'), autoZone: await shell('settings get global auto_time_zone') };
   try {
     await shell('settings put global auto_time 0');
@@ -180,7 +181,7 @@ export default async function voiceDose(ctx) {
     });
   } finally {
     await shell(`cmd alarm set-timezone ${was.zone || 'GMT'}`).catch(() => '');
-    await shell(`date @${Math.floor(Date.now() / 1000)}`).catch(() => ''); // the runner's clock
+    await shell(`date @${started.device + Math.round((Date.now() - started.host) / 1000)}`).catch(() => '');
     await shell(`settings put global auto_time ${was.autoTime === '0' ? 0 : 1}`);
     await shell(`settings put global auto_time_zone ${was.autoZone === '0' ? 0 : 1}`);
   }
