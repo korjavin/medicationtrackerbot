@@ -1764,15 +1764,24 @@ async function loadMeds() {
     }
 }
 
+// What Save sends for a date field (bd med-69lj): the picked day; the stored
+// value itself where the day was left alone, so an unchanged Save plans no
+// other dose. Except the 00:00Z older versions wrote, for a day not past yet:
+// that goes out as the day, and the course gets its whole last day.
+async function _medDateToSend(inputId) {
+    const { value, dataset: { stored = '' } } = document.getElementById(inputId);
+    if (!value || value !== stored.split('T')[0]) return value || null;
+    if (!/T00:00:00(\.000)?Z$/.test(stored)) return stored;
+    const settings = await apiCall('/api/settings').catch(() => null);
+    return value >= _tlDatePart(Date.now(), settings?.timezone || undefined) ? value : stored;
+}
+
 async function saveMedication() {
     const name = document.getElementById('med-name').value;
     const dosage = document.getElementById('med-dosage').value;
     const type = document.getElementById('schedule-type').value;
     const archived = document.getElementById('med-archived').checked;
     const supplement = document.getElementById('med-supplement').checked;
-
-    const startDateRaw = document.getElementById('med-start-date').value;
-    const endDateRaw = document.getElementById('med-end-date').value;
 
     // Inventory tracking
     const trackInventory = document.getElementById('med-track-inventory').checked;
@@ -1816,8 +1825,6 @@ async function saveMedication() {
         schedule: JSON.stringify(schedule),
         archived,
         supplement,
-        start_date: startDateRaw || null,
-        end_date: endDateRaw || null,
         inventory_count: inventoryCount,
         pack_size: trackInventory ? (parseInt(document.getElementById('med-pack-size').value, 10) || null) : null,
         tz_shift_policy: tzShiftPolicy
@@ -1829,6 +1836,8 @@ async function saveMedication() {
 
     const btn = document.getElementById('med-modal-save-btn');
     await withSubmit(btn, async () => {
+        payload.start_date = await _medDateToSend('med-start-date');
+        payload.end_date = await _medDateToSend('med-end-date');
         // Optimistic: project the new/edited medication into the cached
         // `medications` array so the Meds Schedule list repaints before the
         // POST resolves. Edit replaces the matching row; create appends a

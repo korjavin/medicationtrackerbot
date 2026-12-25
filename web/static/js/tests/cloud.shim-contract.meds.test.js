@@ -4773,8 +4773,10 @@ describe('a course\'s first and last day are planned in full', () => {
         const NOW = Date.parse('2099-12-28T17:00:00Z'); // My meds goes by the real clock: a course far ahead has not ended
         const settle = () => new Promise((r) => { setTimeout(r, 20); });
         let env;
-        const open = (timeZone) => {
-            env = loadCloudShimFrontendEnv({ now: () => NOW, timeZone });
+        let clock;
+        const open = (timeZone, at = NOW) => {
+            clock = at;
+            env = loadCloudShimFrontendEnv({ now: () => clock, timeZone });
             installApiCache(env.window);
             env.window.safeAlert = vi.fn();
             return env;
@@ -4825,6 +4827,78 @@ describe('a course\'s first and last day are planned in full', () => {
             await settle();
             expect(await stored()).toEqual([`2099-12-30T00:00${offset}`, `2099-12-31T23:59${offset}`]);
             expect(await doses(timeZone)).toEqual(LAST_DAYS);
+        });
+
+        // Opens `stored` in the editor and saves; what changed in the dose rows.
+        const resave = async (timeZone, now, { start = null, end }, edit = () => {}, pinned = null) => {
+            const { window, document } = open(timeZone, Date.parse('2026-12-28T05:00:00Z')); // when it is added
+            if (pinned) await env.records.put('settings', { recordId: 'settings', clientTs: now, deleted: false, timezone: pinned });
+            vi.spyOn(window.Date, 'now').mockReturnValue(now); // the page's own clock
+            const { id } = await window.apiCall('/api/medications', 'POST', { name: 'Amoxicillin', dosage: '', schedule: DAILY, start_date: start, end_date: end });
+            clock = now;
+            const rows = async () => {
+                const got = await window.apiCall(`/api/doses?from=${new Date(now - 4 * 86400000).toISOString()}&to=${new Date(now + 3 * 86400000).toISOString()}`);
+                return (got.items || got.doses || got).map((r) => `${local(Date.parse(r.plannedAt), timeZone)} ${r.state}`).sort();
+            };
+            const before = await rows();
+            await window.loadMeds();
+            window.showEditModal(id);
+            edit(document);
+            await window.saveMedication();
+            await settle();
+            const after = await rows();
+            return { before, after, added: after.filter((r) => !before.includes(r)), removed: before.filter((r) => !after.includes(r)) };
+        };
+
+        it.each(ZONES)('an old course that has ended: Save with nothing changed keeps its bytes and adds no due dose (%s)', async (timeZone) => {
+            const course = { start: '2026-12-29T00:00:00.000Z', end: '2026-12-31T00:00:00.000Z' };
+            const got = await resave(timeZone, Date.parse('2027-01-01T17:00:00Z'), course);
+            expect(await stored()).toEqual([course.start, course.end]);
+            expect(got.before.length).toBeGreaterThan(0);
+            expect(got.after).toEqual(got.before);
+        });
+
+        it('an end an assistant wrote as a moment stays that moment', async () => {
+            const got = await resave('America/New_York', Date.parse('2026-12-30T17:00:00Z'), { end: '2027-01-01T04:59:59Z' });
+            expect(await stored()).toEqual([null, '2027-01-01T04:59:59Z']);
+            expect(got.before).toContain('12-31 21:00 upcoming');
+            expect(got.after).toEqual(got.before);
+        });
+
+        it.each(ZONES)('an old course still running gets its whole last day, its past start stays (%s)', async (timeZone, offset) => {
+            const got = await resave(timeZone, Date.parse('2026-12-30T17:00:00Z'), { start: '2026-12-29T00:00:00.000Z', end: '2026-12-31T00:00:00.000Z' });
+            expect(await stored()).toEqual(['2026-12-29T00:00:00.000Z', `2026-12-31T23:59${offset}`]);
+            expect(got.removed).toEqual([]);
+            expect(got.added.filter((r) => !r.endsWith('upcoming'))).toEqual([]);
+            expect(got.after.slice(-2)).toEqual(['12-31 08:00 upcoming', '12-31 21:00 upcoming']);
+        });
+
+        it.each(ZONES)('on its last day an old course gets the rest of that day too (%s)', async (timeZone, offset) => {
+            const got = await resave(timeZone, Date.parse('2026-12-31T17:00:00Z'), { start: '2026-12-29T00:00:00.000Z', end: '2026-12-31T00:00:00Z' });
+            expect((await stored())[1]).toBe(`2026-12-31T23:59${offset}`);
+            expect(got.removed).toEqual([]);
+            // West of UTC the old end was already the evening before (19:00), so that evening's dose comes back too.
+            expect(got.added).toEqual([...(offset === '-05:00' ? ['12-30 21:00 due'] : []), '12-31 08:00 due', '12-31 21:00 upcoming']);
+        });
+
+        it('an old start still ahead becomes the picked day', async () => {
+            await resave('America/New_York', Date.parse('2026-12-30T17:00:00Z'), { start: '2026-12-31T00:00:00Z', end: '2027-01-02T00:00:00.000Z' });
+            expect(await stored()).toEqual(['2026-12-31T00:00-05:00', '2027-01-02T23:59-05:00']);
+        });
+
+        it('"today" is the tracked zone\'s, not the device\'s', async () => {
+            // 31 Dec in New York and Berlin, 1 Jan already in Auckland: the course has ended.
+            const end = '2026-12-31T00:00:00.000Z';
+            await resave('America/New_York', Date.parse('2026-12-31T17:00:00Z'), { end }, () => {}, 'Pacific/Auckland');
+            expect(await stored()).toEqual([null, end]);
+        });
+
+        it.each(ZONES)('a day picked anew is the whole day, whatever was stored (%s)', async (timeZone, offset) => {
+            await resave(timeZone, Date.parse('2026-12-30T17:00:00Z'), { start: '2026-12-29T00:00:00.000Z', end: '2027-01-01T04:59:59Z' }, (document) => {
+                document.getElementById('med-start-date').value = '2026-12-28';
+                document.getElementById('med-end-date').value = '2027-01-02';
+            });
+            expect(await stored()).toEqual([`2026-12-28T00:00${offset}`, `2027-01-02T23:59${offset}`]);
         });
     });
 });

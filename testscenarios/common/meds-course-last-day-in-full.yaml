@@ -7,12 +7,13 @@ steps:
   - Meds, add a medicine, daily 08:00 and 21:00, with a start and an end day in the next week; Save
   - Look at the timeline, the reminders and My meds for both days
   - Open Edit, change nothing, Save; look again
-  - Do the same with a course saved by an older version
+  - Do the same with a course saved by an older version, one still running and one already ended
 invariants:
   - Both days have both doses, with their reminders; the day before the start and the day after the end have none
   - My meds shows the two picked days, and the course stays under Scheduled through its last day
   - Edit and Save with nothing changed moves neither day
-  - A course saved by an older version gets its whole last day once it is saved again
+  - A running course saved by an older version gets its whole last day once it is saved again
+  - An ended one saved again gets no new pending dose
 covered_by:
   web: web/static/js/tests/cloud.shim-contract.meds.test.js
   android: web/static/js/tests/cloud.shim-contract.meds.test.js  # shared web code, no native part
