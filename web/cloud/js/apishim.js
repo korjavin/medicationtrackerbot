@@ -458,7 +458,7 @@ export function createApiRouter(ctx, {
     // domains above, nothing of its own. Rebuilt here so it follows the
     // resolved zone like they do.
     brief = createBriefDomain({
-      bp, weight, vitals, notes, medications, intake, food, workout, trackers, settings, now,
+      bp, weight, vitals, notes, medications, intake, food, workout, trackers, settings, now, timeZone,
     });
   }
   buildDomains(deviceTimeZone);
