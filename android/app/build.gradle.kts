@@ -43,7 +43,7 @@ android {
         minSdk = 31
         targetSdk = 36
         versionCode = versionCodeEnv
-        versionName = "0.1.$versionCodeEnv"
+        versionName = "1.1"
         if (testApp) {
             applicationIdSuffix = ".test"
             versionNameSuffix = "-test"
