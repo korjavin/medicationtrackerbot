@@ -667,9 +667,12 @@ export async function replaceAllRecords(input, { reduceAcked = false, epoch, arm
         const won = MERGE_POLICY[r.recordType](snap, r);
         // A workout's snapshot row that wins without the later stamp is lifted
         // too: an old page keeps the other one (bd med-ds3k).
-        const lift = r.recordType === 'workoutsession' && won === snap && r.clientTs >= snap.clientTs && !sameBody(snap, r);
+        // One that is above the snapshot already keeps its stamp, or every load
+        // of the same snapshot would lift it again. A delete stays plain LWW.
+        const workout = r.recordType === 'workoutsession';
+        const lift = workout && won === snap && !snap.deleted && r.clientTs >= snap.clientTs && !sameBody(snap, r);
         if (lift || (won !== snap && !sameBody(snap, won))) {
-          overlay.push({ ...won, clientTs: repairStamp(snap, r, r.recordType) });
+          overlay.push({ ...won, clientTs: workout && won.clientTs > snap.clientTs ? won.clientTs : repairStamp(snap, r, r.recordType) });
           repairs.push(r);
         }
       }

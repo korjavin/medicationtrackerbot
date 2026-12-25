@@ -318,6 +318,31 @@ describe('what a person does on purpose still counts', () => {
     for (const d of [b, old]) expect(await d.session()).toMatchObject({ status: 'completed', clientTs: T + 201 });
   });
 
+  it('loading one old snapshot again and again does not lift the finish further', async () => {
+    const { ctx, a, b, id, finish } = await setup();
+    await b.at(200, (w) => w.startSession(id));
+    const open = await b.session();
+    await finish(100);
+    await a.sync1();
+    for (let i = 0; i < 3; i += 1) {
+      a.use();
+      await a.sync.replaceAllRecords([open], { reduceAcked: true });
+      await a.sync.flushConfirmed(ctx);
+      expect(await a.session()).toMatchObject({ status: 'completed', clientTs: T + 201 });
+    }
+  });
+
+  it('a deleted workout in a snapshot keeps its stamp against a live row of the same one', async () => {
+    const { a, finish } = await setup();
+    await finish(100);
+    await a.sync1();
+    const { recordId, clientTs } = await a.session();
+    const gone = { recordId, recordType: 'workoutsession', clientTs, deleted: true };
+    a.use();
+    await a.sync.replaceAllRecords([gone], { reduceAcked: true });
+    expect(await a.session()).toEqual(gone);
+  });
+
   // Named limit: the sets of a workout deleted this way stay stored.
   it.each([
     ['later', 200, true],
