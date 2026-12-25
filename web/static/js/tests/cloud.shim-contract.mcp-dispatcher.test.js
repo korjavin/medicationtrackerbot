@@ -168,7 +168,7 @@ describe.each(['voice', 'MCP'])('an assistant logs a dose of a planned medicine 
             expect(await stored()).toMatchObject({ ...before, clientTs: nowMs, dosage: '20mg' });
         });
 
-        it.each([[{ type: 'daily', times: ['08:00'] }], [['08:00']], [0]])('a new medicine with a schedule that is not a string is refused: %j', async (schedule) => {
+        it.each([[{ type: 'daily', times: ['08:00'] }], [['08:00']], [0], [null]])('a new medicine with a schedule that is not a string is refused: %j', async (schedule) => {
             const medicines = await env.records.list('medication');
             const { error } = await call('medications.create', { name: 'Metformin', dosage: '1g', schedule });
             expect(error?.message).toContain('Nothing was saved: schedule must be a JSON-encoded string');

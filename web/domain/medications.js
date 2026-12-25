@@ -101,7 +101,7 @@ function courseEdge(v, time, timeZone) {
 // The operation's schema only warns: an object would be stored as "[object
 // Object]", a medicine without a plan (bd med-6479).
 function assertScheduleText(schedule) {
-  if (typeof (schedule ?? '') !== 'string') throw Object.assign(new Error('Nothing was saved: schedule must be a JSON-encoded string'), { code: 'bad_request', status: 400 });
+  if (schedule !== undefined && typeof schedule !== 'string') throw Object.assign(new Error('Nothing was saved: schedule must be a JSON-encoded string'), { code: 'bad_request', status: 400 });
 }
 
 // Ported from handleCreate/handleUpdateMedication's inline tz_shift_policy
@@ -340,7 +340,7 @@ export function createMedicationsDomain({
   }
 
   async function create(input) {
-    assertScheduleText(input && input.schedule);
+    assertScheduleText(input?.schedule);
     const name = (input && input.name ? String(input.name) : '').trim();
     const dosage = input && input.dosage ? String(input.dosage) : '';
     const schedule = input && input.schedule ? String(input.schedule) : '';
@@ -403,7 +403,7 @@ export function createMedicationsDomain({
     const existing = all.find((m) => String(m.recordId) === String(id) && !m.deleted);
     if (!existing) throw notFound('medication not found');
 
-    assertScheduleText(input.schedule);
+    assertScheduleText(input.schedule ?? undefined); // null: left out
     const name = String(input.name || '').trim() || existing.name || '';
     const dosage = String(input.dosage ?? existing.dosage ?? '');
     const schedule = String(input.schedule || existing.schedule || '');
