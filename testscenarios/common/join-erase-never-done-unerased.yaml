@@ -1,6 +1,6 @@
 id: join-erase-never-done-unerased
 title: Join and erase never reports done when nothing was erased
-platforms: [ios]
+platforms: [android, ios]
 preconditions:
   - The app without an account, with records in it
   - Another device with an account, showing its code under Add a device
@@ -13,8 +13,11 @@ invariants:
   - '"Erase didn''t finish" stays or comes back until the old records are really erased, Not now is tapped or the app is closed'
   - A Try again less than 10 minutes after a failed one tries to erase again, if that one failed before its own 10 minutes were over
   - Once the old records are erased, no reminder for them comes any more
+  - "Once the old records are erased, their reminders already shown are gone too; on iOS they can stay if the app is killed right after the wipe and before its cleanup"
+  - The late cleanup keeps records set aside since the join by leaving the account (the leave stash)
   - More than 10 minutes after the last try nothing is erased any more, and the app says so instead of closing the message
   - Records that were not erased are still there without the account
 covered_by:
-  ios: manual  # partial: ios/UITests/FlowQAJoinEraseTests.swift (time ran out: the message, Try again, the records kept), ios/Tests/main.swift (the 10 minutes counted from a failed try); by hand: an erase that really fails, then succeeds on Try again
-source: [med-4kmt.26]
+  android: manual  # partial: AppRestartTest aFailedJoinEraseCanBeTriedAgainForTenMoreMinutes, anExpiredJoinEraseWipesNothingAndSaysSoEachTime, aJoinEraseKeepsALeaveStashWrittenSinceTheJoin; android/qa/scenarios/invite-link.mjs (time ran out: the shell's answer, the records kept); web/cloud/js/tests/cloud-boot.test.js (the message); by hand: an erase that really fails, then succeeds on Try again
+  ios: manual  # partial: ios/UITests/FlowQAJoinEraseTests.swift (time ran out: the message, Try again, the records kept), ios/Tests/main.swift (the 10 minutes counted from a failed try); by hand: an erase that really fails, then succeeds on Try again; a leave stash written since the join survives the late cleanup (no automated test, PR #1925)
+source: [med-4kmt.25, med-4kmt.26]

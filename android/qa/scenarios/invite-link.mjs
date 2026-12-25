@@ -283,7 +283,7 @@ export default async function inviteLink(ctx) {
     return p;
   });
 
-  // bd med-4kmt.25 (testscenarios/android/join-erase-never-done-unerased.yaml): the app stopped, the erase's
+  // bd med-4kmt.25 (testscenarios/common/join-erase-never-done-unerased.yaml): the app stopped, the erase's
   // time moved, the account opened again. Out of time: an error at each try, nothing wiped, the flag as it was.
   page = await ctx.step('an erase that expired: "erase expired" at each try, the records kept', async () => {
     const xml = () => shell(`run-as ${pkg} cat shared_prefs/shell.xml`);
