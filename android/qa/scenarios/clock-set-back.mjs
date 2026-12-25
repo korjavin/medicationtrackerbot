@@ -213,7 +213,8 @@ export default async function clockSetBack(ctx) {
     await setClock(last - 45);
     await home();
     await ctx.waitFor({ text: 'Take' }, 30_000);
-    await setClock(last - 15);
+    await setClock(last - 20);
+    await sleep(5000); // the widget draws itself again for the new time: a tap during that finds the old button
     await mark(`${name}-undo`);
     await device.tap({ text: 'Take' });
     await ctx.waitFor({ text: 'Undo' }, 15_000);
