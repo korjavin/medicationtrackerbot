@@ -5,12 +5,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { device, fixtureAccount, syncServer, uploadStore } from './helpers/two-devices.js';
 
-afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.resetModules(); });
+afterEach(() => { vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); vi.resetModules(); });
 
 const EVERY_DAY = '[0,1,2,3,4,5,6]';
-// An hour ago: a repair stamped with the clock would beat everything here.
-let T;
-beforeEach(() => { T = Date.now() - 3600e3; });
+// An hour before the clock: a repair stamped with the clock would beat everything
+// here. Fixed at noon: a device acts 2 h later, and near midnight that was the
+// next day's workout (bd med-tlx8).
+const T = Date.UTC(2026, 5, 15, 12);
+beforeEach(() => { vi.useFakeTimers({ now: T + 3600e3, toFake: ['Date'] }); });
 
 // A device whose person acts through the workout domain at a set time, offline
 // until synced: sync() is the only thing that pushes or pulls.
