@@ -586,6 +586,9 @@ describe('handleDeepLinks – push-action query params', () => {
 
     it('without an account: no check, no wait and no line about other devices', async () => {
       delete env.window.MedTrackerCloud;
+      // As on the phone: local-boot.js marks the document and has its own boot.
+      env.window.document.documentElement.classList.add('wg-local-vault');
+      env.window.MedTrackerCloudReady = new Promise(() => {});
       doses = { 1: taken(TODAY), 2: { state: 'due' } };
       tap('1,2');
       expect(shown('med-confirm-modal')).toBe(false);

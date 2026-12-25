@@ -859,10 +859,11 @@ const REMINDER_PULL_WAIT_MS = 3000;
 // false offline, on a failed or paused sync, or at the limit. null without an
 // account: there is nothing to ask.
 function pullForReminder() {
-    const cloud = window.MedTrackerCloud;
-    if (!cloud) return null;
-    // Tapped while the app still starts: pullFresh comes with the end of the boot.
-    const pull = cloud.pullFresh ? cloud.pullFresh() : Promise.resolve(window.MedTrackerCloudReady).then(() => cloud.pullFresh?.());
+    const boot = window.MedTrackerCloudReady;
+    if (document.documentElement.classList.contains('wg-local-vault') || !(window.MedTrackerCloud || boot)) return null;
+    // Tapped while the app still starts: the account, then pullFresh, come with the boot.
+    const pullFresh = () => window.MedTrackerCloud?.pullFresh?.();
+    const pull = window.MedTrackerCloud?.pullFresh ? pullFresh() : Promise.resolve(boot).then(pullFresh);
     return Promise.race([
         Promise.resolve(pull).then((current) => current === true, () => false),
         new Promise((resolve) => setTimeout(resolve, REMINDER_PULL_WAIT_MS, false)),

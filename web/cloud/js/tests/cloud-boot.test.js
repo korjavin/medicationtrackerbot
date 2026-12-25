@@ -3445,7 +3445,8 @@ describe('a reminder tap for a dose answered on another device (med-mjlb)', () =
     await other.sync.pullOnOpen(ctx);
   }
   // The app opened on `phone` by a tap on the reminder; each pull takes pullMs.
-  async function open(phone, { pullMs = 800, ids = '1' } = {}) {
+  // unlockMs: the shell hands the tap over while the vault still opens that long.
+  async function open(phone, { pullMs = 800, ids = '1', unlockMs = 0 } = {}) {
     const answer = server.fetch;
     const slow = async (u, init) => {
       if (String(u).includes('/api/sync/ops') && init?.method !== 'POST') await new Promise((r) => setTimeout(r, pullMs));
@@ -3456,7 +3457,7 @@ describe('a reminder tap for a dose answered on another device (med-mjlb)', () =
     env = loadFrontendEnv({ url: `https://acct.example.test${link(ids)}` });
     const { window } = env;
     const modules = {
-      'unlock.js': { warmUnlock: async () => ctx },
+      'unlock.js': { warmUnlock: async () => { if (unlockMs) await new Promise((r) => setTimeout(r, unlockMs)); return ctx; } },
       'apishim.js': { ...shim, installApiShim: (c, opts) => shim.installApiShim(c, { ...opts, win: window, rxnorm: null, registerEgress: async () => null }) },
       'sync.js': sync,
       '/domain/vault.js': realVault,
@@ -3467,6 +3468,7 @@ describe('a reminder tap for a dose answered on another device (med-mjlb)', () =
     };
     // eslint-disable-next-line no-new-func
     new Function('window', 'document', 'location', 'navigator', '__imp', SRC)(window, window.document, window.location, window.navigator, __imp);
+    if (unlockMs) window.handleDeepLinks();
     await window.MedTrackerCloudReady;
     return { window, sync, use, sheet: window.document.getElementById('med-confirm-modal') };
   }
@@ -3487,6 +3489,22 @@ describe('a reminder tap for a dose answered on another device (med-mjlb)', () =
     expect(offered(sheet)).toEqual([]);
     expect(isOpen(sheet)).toBe(true);
   });
+
+  it('tapped before the account is open in the page: checked all the same, no Take', async () => {
+    const phone = await phoneWithDueDoses();
+    await elsewhere(['take', 1]);
+    const { sheet } = await open(phone, { unlockMs: 200 });
+    await vi.waitFor(() => expect(sheet.querySelector('.med-confirm-check, .wg-med-confirm-modal__answer')).not.toBeNull(), { timeout: 6000 });
+    expect(offered(sheet)).toEqual([]);
+    await settled(sheet, answered);
+  });
+
+  it('the account opens later than the wait: the dose is offered with the line, never bare', async () => {
+    const phone = await phoneWithDueDoses();
+    await elsewhere(['take', 1]);
+    const { sheet } = await open(phone, { unlockMs: 4500 });
+    await settled(sheet, /Couldn't check your other devices\. This dose may already be logged there\./);
+  }, 15000);
 
   it('taken elsewhere while this app was in the background: the same answer on a warm tap', async () => {
     const phone = await phoneWithDueDoses();
