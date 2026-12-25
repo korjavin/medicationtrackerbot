@@ -6,6 +6,7 @@ import { openMCPFrame, sealMCPFrame, utf8 } from '../crypto.js';
 import { createInboxRouter } from '../inbox-apply.js';
 import { createApiRouter } from '../apishim.js';
 import { createInMemoryRecordsPort } from '../../../static/js/tests/helpers/cloud-shim-harness.js';
+import { planDoses } from '../../../domain/medschedule.js';
 import { allowConsoleNoise } from '../../../static/js/tests/helpers/setup.js';
 import {
   CATALOG, clearNonceRing, createDispatcher, createNonceRing, createResponder,
@@ -486,7 +487,70 @@ describe('mcp-responder dispatch', () => {
         operation_id: 'medications.update', mode: 'write', intent: 'set the end', path_params: { id: med.id },
         params: { name: 'Ibuprofen', dosage: '1', schedule: '{"type":"daily","times":["08:00"]}', end_date: '2026-12-31T12:00' },
       });
-      expect((await records.list('medication'))[0].end_date).toBe('2026-12-31T11:00:00.000Z');
+      expect((await records.list('medication'))[0].end_date).toBe('2026-12-31T12:00+01:00');
+    });
+
+    // The edit form shows the date part and saves it; the plan reads the instant.
+    describe('a medicine\'s start and end keep the said day', () => {
+      const MED = { name: 'Ibuprofen', dosage: '1', schedule: '{"type":"daily","times":["08:00","21:00"]}' };
+      const store = async (account, at, dates) => {
+        const { records, call } = await setup({ account, device: 'UTC', at });
+        await call('medications.create', { ...MED, ...dates });
+        return (await records.list('medication'))[0];
+      };
+
+      it.each([
+        ['Europe/Berlin', '2026-12-31T00:00', '2026-12-31T00:00+01:00'],
+        ['America/New_York', '2026-12-31T00:00', '2026-12-31T00:00-05:00'],
+        ['Europe/Berlin', '2026-12-31T23:59', '2026-12-31T23:59+01:00'],
+        ['America/New_York', '2026-12-31 23:59:59', '2026-12-31T23:59:59-05:00'],
+        ['Asia/Kolkata', '2026-12-31T23:59', '2026-12-31T23:59+05:30'],
+        ['UTC', '2026-12-31T23:59', '2026-12-31T23:59+00:00'],
+        // The offset is that date's, not today's: summer, and the spring gap.
+        ['Europe/Berlin', '2026-07-31T23:59', '2026-07-31T23:59+02:00'],
+        ['Europe/Berlin', '2027-03-28T02:30', '2027-03-28T02:30+01:00'],
+      ])('%s: %s is stored as %s', async (account, said, want) => {
+        const med = await store(account, '2026-12-24T18:00:00Z', { start_date: said, end_date: said });
+        expect(med).toMatchObject({ start_date: want, end_date: want });
+      });
+
+      // 22:00 on the 24th in New York, already the 25th in UTC.
+      it.each([
+        ['today 23:59', '2026-12-24T23:59-05:00'],
+        ['tomorrow 00:00', '2026-12-25T00:00-05:00'],
+        ['today', '2026-12-24'],
+        ['now', '2026-12-24'],
+        ['tomorrow', '2026-12-25'],
+        ['yesterday', '2026-12-23'],
+        ['2026-12-31', '2026-12-31'],
+        ['2026-12-31T23:59:59Z', '2026-12-31T23:59:59Z'],
+        ['2026-12-31T23:59+09:00', '2026-12-31T23:59+09:00'],
+      ])('late in New York "%s" is stored as %s', async (said, want) => {
+        const med = await store('America/New_York', '2026-12-25T03:00:00Z', { start_date: said, end_date: said });
+        expect(med).toMatchObject({ start_date: want, end_date: want });
+      });
+
+      it.each(['Europe/Berlin', 'America/New_York'])('the plan has every dose of the first and the last day, and none outside: %s', async (timeZone) => {
+        const med = await store(timeZone, '2026-12-24T18:00:00Z', { start_date: '2026-12-29T00:00', end_date: '2026-12-31T23:59' });
+        const doses = new Set();
+        for (let now = Date.parse('2026-12-27T00:00Z'); now < Date.parse('2027-01-03T00:00Z'); now += 86400000) {
+          for (const d of planDoses({ medications: [med], timeZone, now, window: 86400000 })) {
+            doses.add(new Date(d.scheduledAtMs).toLocaleString('sv', { timeZone }).slice(5, 16));
+          }
+        }
+        expect([...doses].sort()).toEqual(['12-29 08:00', '12-29 21:00', '12-30 08:00', '12-30 21:00', '12-31 08:00', '12-31 21:00']);
+      });
+
+      it('tells the model so, on these two fields only, and in the refusal', async () => {
+        for (const id of ['medications.create', 'medications.update']) {
+          const { start_date: start, end_date: end } = CATALOG.find((o) => o.id === id).body_schema.properties;
+          expect(start.description).toContain('Pass the first day as said, without Z or offset: "2026-12-31T00:00".');
+          expect(end.description).toContain('A bare day ends the course before that day\'s doses.');
+          expect(`${start.description}${end.description}`).not.toContain('The app applies their time zone');
+        }
+        await expect(store('Europe/Berlin', '2026-12-24T18:00:00Z', { end_date: 'next Friday' }))
+          .rejects.toThrow(/cannot read end_date="next Friday"\. Pass the last day with its end/);
+      });
     });
 
     it('the Telegram assistant\'s router knows the account\'s zone too', async () => {
@@ -530,7 +594,7 @@ describe('mcp-responder dispatch', () => {
       const { records, dispatcher, call } = await setup({ account: 'Europe/Berlin', device: 'UTC', at: '2026-12-24T18:00:00Z' });
       const med = { name: 'Ibuprofen', dosage: '1', schedule: '{"type":"daily","times":["08:00"]}' };
       const { id } = (await call('medications.create', { ...med, end_date: '2026-12-31T12:00' })).result;
-      expect((await records.list('medication'))[0].end_date).toBe('2026-12-31T11:00:00.000Z');
+      expect((await records.list('medication'))[0].end_date).toBe('2026-12-31T12:00+01:00');
       await dispatcher.handle('mcp_call', {
         operation_id: 'medications.update', mode: 'write', intent: 'no end', path_params: { id }, params: { ...med, end_date: '' },
       });

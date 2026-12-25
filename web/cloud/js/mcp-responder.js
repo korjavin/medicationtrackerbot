@@ -49,6 +49,15 @@ function withCloudParams(op) {
 const LOCAL_TIME_HINT = 'Pass a clock time the user says as said, without Z or offset: "today 12:00", "yesterday 23:30" '
   + 'or "2026-12-24T12:00". The app applies their time zone; never convert it yourself. Use Z only for a time you work '
   + 'out from current_time ("an hour ago").';
+
+// A medicine's start and end hold a day as well as a moment: the edit form reads
+// their date part, the dose plan the instant. A bare day is 00:00 UTC, so as an
+// end it drops that day's doses. Every other time field is a moment.
+const COURSE_HINTS = {
+  start_date: 'Pass the first day as said, without Z or offset: "2026-12-31T00:00".',
+  end_date: 'Pass the last day with its end, without Z or offset: "2026-12-31T23:59". A bare day ends the course before that day\'s doses.',
+};
+const timeHint = (name) => COURSE_HINTS[name] || LOCAL_TIME_HINT;
 const DATE_TIME_KEYWORDS = ['rfc3339', 'iso8601', 'iso 8601', 'timestamp'];
 
 function withLocalTimeHint(schema) {
@@ -57,7 +66,7 @@ function withLocalTimeHint(schema) {
   for (const [name, prop] of Object.entries(schema.properties)) {
     if (prop.items) properties[name] = { ...prop, items: withLocalTimeHint(prop.items) };
     else if (isDateField(name, prop) && !isDateOnly(prop)) {
-      properties[name] = { ...prop, description: `${prop.description ? `${prop.description.replace(/\.$/, '')}. ` : ''}${LOCAL_TIME_HINT}` };
+      properties[name] = { ...prop, description: `${prop.description ? `${prop.description.replace(/\.$/, '')}. ` : ''}${timeHint(name)}` };
     } else properties[name] = prop;
   }
   return { ...schema, properties };
@@ -517,14 +526,21 @@ function isRealDay(day) {
 // A time or bare date to pass on as sent.
 const isReadable = (raw) => INSTANT_OR_DAY.test(raw) && isRealDay(raw.slice(0, 10)) && !Number.isNaN(Date.parse(raw));
 
-function resolveZoneless(value, nowMs, timeZone) {
+// keepDay: the said day and time with that date's offset, for COURSE_HINTS; else
+// the same instant in UTC.
+function resolveZoneless(value, nowMs, timeZone, keepDay) {
   const day = DAY_AND_TIME.exec(value);
   const said = day
     ? `${resolveToken(RELATIVE_DATE_DAYS[day[1].toLowerCase()], true, nowMs, timeZone)}T${day[2].padStart(5, '0')}`
     : value;
   const m = ZONELESS_TIME.exec(said);
   const wallMs = m && isRealDay(m[1]) ? Date.parse(`${m[1]}T${m[2]}Z`) : NaN;
-  return Number.isNaN(wallMs) ? undefined : new Date(localWallToUtcMs(wallMs, timeZone)).toISOString();
+  if (Number.isNaN(wallMs)) return undefined;
+  const utcMs = localWallToUtcMs(wallMs, timeZone);
+  if (!keepDay) return new Date(utcMs).toISOString();
+  const offset = Math.round((wallMs - utcMs) / 60000);
+  const hhmm = new Date(Math.abs(offset) * 60000).toISOString().slice(11, 16);
+  return `${m[1]}T${m[2]}${offset < 0 ? '-' : '+'}${hhmm}`;
 }
 
 // normalizeRelativeDates returns a repaired copy of the merged input plus one
@@ -558,15 +574,16 @@ export function normalizeRelativeDates(op, input, nowMs, timeZone) {
     if (!prop || !isDateField(name, prop)) continue;
     if (typeof raw !== 'string') continue;
     const value = raw.trim();
+    const course = Boolean(COURSE_HINTS[name]);
     const days = RELATIVE_DATE_DAYS[value.toLowerCase()];
     if (days !== undefined) {
-      out[name] = resolveToken(days, isDateOnly(prop), nowMs, timeZone);
+      out[name] = resolveToken(days, course || isDateOnly(prop), nowMs, timeZone);
       notes.push(`resolved relative date ${name}="${raw}" to "${out[name]}" using the device clock`);
       continue;
     }
-    const iso = isDateOnly(prop) ? undefined : resolveZoneless(value, nowMs, timeZone);
+    const iso = isDateOnly(prop) ? undefined : resolveZoneless(value, nowMs, timeZone, course);
     if (iso === undefined) {
-      if (value && !isDateOnly(prop) && !isReadable(raw)) unread.push(`${name}="${raw}"`);
+      if (value && !isDateOnly(prop) && !isReadable(raw)) unread.push({ text: `${name}="${raw}"`, hint: timeHint(name) });
       continue;
     }
     out[name] = said[name] = iso;
@@ -676,7 +693,8 @@ export function createDispatcher({ router, now = Date.now }) {
         // Same for a time nobody can read ("today 1pm"): the BP and weight rows
         // would keep the words, a meal would silently get the present time.
         if (unread.length) {
-          throw new MCPError(-32602, `write op "${op.id}" rejected, nothing was stored: cannot read ${unread.join(', ')}. ${LOCAL_TIME_HINT}`);
+          throw new MCPError(-32602, `write op "${op.id}" rejected, nothing was stored: cannot read ${unread.map((u) => u.text).join(', ')}. `
+            + [...new Set(unread.map((u) => u.hint))].join(' '));
         }
         const missing = requiredMissing(op, input);
         if (missing.length) {
