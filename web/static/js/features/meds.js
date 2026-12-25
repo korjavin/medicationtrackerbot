@@ -186,10 +186,13 @@ function _myMedsWhen(med, schedule) {
     if (type === 'as_needed') return 'When needed';
     const warning = med.schedule_warning;
     const readable = (list, ok) => (Array.isArray(list) ? list : []).filter((v) => !warning || ok(v));
-    const times = readable(schedule && schedule.times, (t) => /^([01]\d|2[0-3]):[0-5]\d$/.test(t)).join(', ');
+    const times = readable(schedule && schedule.times, (t) => typeof t === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(t)).join(', ');
     if (warning === 'no_reminders' || (warning && !times)) return 'Set when you take it';
-    const days = readable(schedule && schedule.days, (d) => MEDS_WEEKDAYS[d] && typeof d === 'number');
-    if (type !== 'weekly') return warning && (type !== 'daily' || new Set(schedule.days || []).size % 7) ? `Every day ${times}` : times;
+    const days = readable(schedule && schedule.days, (d) => typeof d === 'number' && MEDS_WEEKDAYS[d]);
+    if (type !== 'weekly') {
+        const plain = type === 'daily' && (!schedule.days || (days.length === schedule.days.length && new Set(days).size % 7 === 0));
+        return !warning || plain ? times : `Every day ${times}`;
+    }
     const names = days.length === 1 ? MEDS_WEEKDAYS_LONG[days[0]] : days.map((d) => MEDS_WEEKDAYS[d]).join(', ');
     return [names, times].filter(Boolean).join(' ');
 }

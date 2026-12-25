@@ -5172,11 +5172,11 @@ describe('a course\'s first and last day are planned in full', () => {
             const NOTHING = ['scheduled', 'Set when you take it · 30 left', ['No reminders']];
             const check = (text) => ['scheduled', `${text} · 30 left`, ['Check schedule']];
             const cases = [
-                ...['', '08:00, 20:00', '9:00', '09:00:00', 'null', '5', json('daily'), json('daily', []), json('daily', ['9:00', '9pm']), json('daily', '09:00'),
+                ...[null, json('daily', [{ toString: null }]), '', '08:00, 20:00', '9:00', '09:00:00', 'null', '5', json('daily'), json('daily', []), json('daily', ['9:00', '9pm']), json('daily', '09:00'),
                     json('weekly', ['09:00']), json('weekly', ['09:00'], ['Mon', '4', 7])].map((s) => [s, NOTHING]),
                 ...['25:00', json('daily', ['25:00']), json('daily', ['09:75'])].map((s) => [s, check('Set when you take it')]),
                 [json('daily', ['09:00', '9pm']), check('09:00')],
-                [json('daily', ['09:00'], [1, 4]), check('Every day 09:00')],
+                ...[[1, 4], ['Mon'], {}].map((days) => [json('daily', ['09:00'], days), check('Every day 09:00')]),
                 [json('monthly', ['09:00']), check('Every day 09:00')],
                 [json(undefined, ['09:00']), check('Every day 09:00')],
                 [json('weekly', ['09:00', '25:00'], [1, 'Thu']), check('Mondays 09:00')],
@@ -5186,7 +5186,7 @@ describe('a course\'s first and last day are planned in full', () => {
                 [json('weekly', ['09:00'], [1, 4]), ['scheduled', 'Mon, Thu 09:00 · 30 left · lasts 105 days', []]],
                 [json('as_needed', ['09:00']), ['as-needed', '30 left', []]],
             ];
-            await open(cases.map(([schedule]) => ({ schedule, ...(schedule.includes('as_needed') ? { created_at: day(-1) } : {}) })));
+            await open(cases.map(([schedule]) => ({ schedule, ...(schedule?.includes('as_needed') ? { created_at: day(-1) } : {}) })));
             expect(cases.map(([schedule], i) => [schedule, shown(i + 1)])).toEqual(cases);
         });
 
@@ -5229,7 +5229,7 @@ describe('a course\'s first and last day are planned in full', () => {
             expect(shown(1)).toEqual(['scheduled', '09:00 · 30 left · lasts 30 days', []]);
         });
 
-        it.each(['', '08:00, 20:00', '9:00', 'null', '5', json('daily', '09:00'), json('daily', [900])])('unreadable times: the editor opens it with no time, asks for one, and Save repairs it: %j', async (schedule) => {
+        it.each([null, '', '08:00, 20:00', '9:00', 'null', '5', json('daily', '09:00'), json('daily', [900]), json('daily', [{ toString: null }])])('unreadable times: the editor opens it with no time, asks for one, and Save repairs it: %j', async (schedule) => {
             await open([{ schedule }]);
             row(1).click();
             expect(times()).toEqual(['']);
@@ -5243,7 +5243,8 @@ describe('a course\'s first and last day are planned in full', () => {
         });
 
         it('unreadable days: the editor opens it as Weekly with none picked, asks for one, and Save repairs it', async () => {
-            await open([{ schedule: json('weekly', ['09:00'], ['Mon', null]) }]);
+            // "4" never rang on a Thursday, so Save must not start it there.
+            await open([{ schedule: json('weekly', ['09:00'], ['Mon', null, '4']) }]);
             row(1).click();
             expect([field('schedule-type').value, times()]).toEqual(['weekly', ['09:00']]);
             await save();

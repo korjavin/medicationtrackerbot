@@ -257,7 +257,7 @@ export function checkedSchedule(schedule) {
 // planned from it, 'check_schedule' when it rings but does not say so plainly;
 // null when it is fine, or as needed.
 export function scheduleWarning(schedule) {
-  if (checkedSchedule(schedule) === schedule || parseSchedule(schedule)?.type === 'as_needed') return null;
+  if ((schedule && checkedSchedule(schedule) === schedule) ||parseSchedule(schedule)?.type === 'as_needed') return null;
   return scheduleYieldsDoses(schedule) ? 'check_schedule' : 'no_reminders';
 }
 

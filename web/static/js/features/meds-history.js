@@ -90,11 +90,12 @@ function fillMedEditor(med) {
     const timeContainer = document.getElementById('time-inputs');
     timeContainer.replaceChildren();
     const times = Array.isArray(sched.times) && sched.times.length > 0 ? sched.times : [''];
-    times.forEach((t) => addTimeInput(String(t).replace(/^(\d\d:\d\d):.*/, '$1')));
+    times.forEach((t) => addTimeInput(typeof t === 'string' ? t.replace(/^(\d\d:\d\d):.*/, '$1') : ''));
     // "Reminders won't fire" under the times when notifications are off (med-ckm5.4).
     window.NotifyPermission?.renderNote(document.getElementById('med-notify-note'));
 
-    window.MedicationUtils.setPickedDays(document.querySelector('#days-container .wg-picks'), Array.isArray(sched.days) ? sched.days.filter((d) => d !== null) : []);
+    // Numbers only, as the planner reads them: a "4" never rang on a Thursday.
+    window.MedicationUtils.setPickedDays(document.querySelector('#days-container .wg-picks'), Array.isArray(sched.days) ? sched.days.filter((d) => typeof d === 'number') : []);
 
     setMedTzPolicy(m.tz_shift_policy || 'flexible');
 
