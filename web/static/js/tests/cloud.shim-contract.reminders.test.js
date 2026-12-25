@@ -423,11 +423,8 @@ describe('cloud shim horizon — a tombstoned dose slot', () => {
         expect(slots).toContain(TOMORROW_SLOT);
     });
 
-    // Archiving runs cancelPendingIntakesForMedication over every PENDING dose,
-    // and the med itself drops out of the forecast (`!m.archived`). This pins
-    // the SECOND half — it holds on either side of the tombstone change, which
-    // is the point: the archive path must stay silent even if the slot key ever
-    // stops matching.
+    // An archived med drops out of the forecast (`!m.archived`), with or
+    // without the tombstone an older client's archive left at the slot.
     it('drops every slot of an archived medication', async () => {
         const records = createInMemoryRecordsPort({ medication: [med({ archived: true })] });
         await records.del('intake', `intake-med-a-${TODAY_SLOT}`);

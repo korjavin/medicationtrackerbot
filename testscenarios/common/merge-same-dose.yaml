@@ -14,6 +14,7 @@ invariants:
   - A dose corrected from Taken to Skipped stays skipped when the phone it came from is merged again, and its pill stays in stock
   - Undone on one side, taken on the other, the later of the two actions stands, in both directions
   - A Take tapped in a reminder counts from the tap, not from when the app was opened
+  - The same answers hold when the medicine was archived on one side afterwards; there its open doses are not due
   - A dose nobody took is still due, upcoming or snoozed
   - A dose is there once and the stock went down once at most, a dose of an approved time zone plan included
   - A second Merge of the same data changes nothing, and a Merge back gives the other side the same answer
@@ -24,12 +25,9 @@ invariants:
 #   - a Skip tapped in a reminder counts from when the app applied it
 #   - in two time zones the same dose can be two planned times; an undo of one does not undo the other
 #     (med-kr5t)
-#   - a dose taken on the phone is lost when the account undid or snoozed it and archived the medicine
-#     (med-x1o9); a time zone plan dose only where the account got it from an import, and
-#     then also when the account holds the dose again under its own id
 #   - a time zone plan dose that an older app version already merged in twice stays twice, and a later Merge can add another planned row
 covered_by:
   web: web/static/js/tests/cloud.shim-contract.meds.test.js  # "a dose both sides hold keeps the later answer"
   android: web/static/js/tests/cloud.shim-contract.meds.test.js  # the same page code; the Merge flow itself: local-to-cloud
   ios: web/static/js/tests/cloud.shim-contract.meds.test.js  # the same page code; the Merge flow itself: local-to-cloud
-source: [med-yhhj, med-9j4d, med-i81p]
+source: [med-yhhj, med-9j4d, med-i81p, med-2ss1]
