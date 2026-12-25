@@ -47,8 +47,10 @@ function withCloudParams(op) {
 // the generated ops and the cloud ones. No "YYYY-MM-DD" in it: isDateOnly reads
 // descriptions.
 const LOCAL_TIME_HINT = 'Pass a clock time the user says as said, without Z or offset: "today 12:00", "yesterday 23:30" '
-  + 'or "2026-12-24T12:00". The app applies their time zone; never convert it yourself. Use Z only for a time you work '
-  + 'out from current_time ("an hour ago").';
+  + 'or "2026-12-24T12:00". The app applies their time zone; never convert it yourself. Only a time you work out '
+  + 'from current_time ("an hour ago") keeps the offset or Z that current_time has.';
+// In every mcp_help answer. Without it models give 13 hours for 20:05+02:00 to 09:05+01:00.
+const TIME_PASSED_HINT = 'To say how long ago something was, count with the offsets: they differ across a clock change.';
 
 // A medicine's start and end hold a day as well as a moment: the edit form reads
 // their date part, the dose plan the instant. medications.js stores a bare day
@@ -95,12 +97,13 @@ export const USAGE_PROTOCOL = 'Decision rule: (1) Discover — call mcp_help wit
 // currentTimeHint mirrors the removed bot-mode helper of the same name: a
 // tool-only agent has no other clock, and the wired writes take an explicit
 // timestamp (health.bp.create/health.weight.create require measured_at), so an
-// unstamped response invites a guessed year. Same layout as Go's, weekday
-// included.
-function currentTimeHint(nowMs) {
+// unstamped response invites a guessed year. In the person's own zone, like every
+// time in an answer: beside 00:10+01:00, a clock in UTC gets the time passed
+// counted an hour short (bd med-detv).
+function currentTimeHint(nowMs, timeZone) {
   const d = new Date(nowMs);
-  const weekday = d.toLocaleDateString('en-US', { weekday: 'long', timeZone: 'UTC' });
-  return `${d.toISOString().replace(/\.\d{3}Z$/, 'Z')} (${weekday}, UTC)`;
+  const weekday = d.toLocaleDateString('en-US', { weekday: 'long', timeZone });
+  return `${localMoment(d.toISOString().replace(/\.\d{3}Z$/, 'Z'), timeZone)} (${weekday})`;
 }
 
 // Prototype-free so a caller-supplied id like "toString"/"constructor" misses
@@ -514,7 +517,7 @@ const ZONELESS_TIME = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?
 // "yesterday 23:30": the model leaves the person's day to the app.
 const DAY_AND_TIME = /^(today|yesterday|tomorrow)[T ]\s*(?:at\s+)?(\d{1,2}:\d{2})$/i;
 
-// A timestamp with Z or an offset, or a bare date: passed on as sent.
+// A timestamp with Z or an offset, or a bare date.
 const INSTANT_OR_DAY = /^\d{4}-\d{2}-\d{2}(?:$|[T ].*(?:Z|[+-]\d{2}:?\d{2})$)/i;
 
 // Date.parse turns 30 February into 2 March.
@@ -523,7 +526,7 @@ function isRealDay(day) {
   return !Number.isNaN(ms) && new Date(ms).toISOString().startsWith(day);
 }
 
-// A time or bare date to pass on as sent.
+// A time or bare date to pass on.
 const isReadable = (raw) => INSTANT_OR_DAY.test(raw) && isRealDay(raw.slice(0, 10)) && !Number.isNaN(Date.parse(raw));
 
 // keepDay: the said day and time with that date's offset, for COURSE_HINTS; else
@@ -582,8 +585,10 @@ function fillSaidTime(opId, input, saidMs, timeZone) {
 
 // normalizeRelativeDates returns a repaired copy of the merged input plus one
 // note per resolved field: relative tokens, and times without an offset, which
-// are in the account's zone. Everything else (a timestamp with Z or an offset,
-// a bare date, a number, an unrecognized word) is left untouched — exactly as
+// are in the account's zone. A time with an offset, the form of an answer
+// (forAssistant), is passed on in UTC, the form that is stored, without a note.
+// Everything else (a timestamp with Z, a bare date, a number, an unrecognized
+// word) is left untouched — exactly as
 // Go leaves them for the warn-only schema check downstream. `said` is the input
 // with only the local times replaced: "now" would differ from call to call.
 // `unread` names the times nobody can read, for the refusal of a write.
@@ -624,12 +629,50 @@ export function normalizeRelativeDates(op, input, nowMs, timeZone) {
     const iso = isDateOnly(prop) ? undefined : resolveZoneless(value, nowMs, timeZone, course);
     if (iso === undefined) {
       if (value && !isDateOnly(prop) && !isReadable(raw)) unread.push({ text: `${name}="${raw}"`, hint: timeHint(name) });
+      else if (!course && isReadable(raw) && /:.*[+-]\d{2}:?\d{2}$/.test(raw)) out[name] = said[name] = new Date(raw).toISOString();
       continue;
     }
     out[name] = said[name] = iso;
     notes.push(`read ${name}="${raw}" as the user's local time: "${iso}"`);
   }
   return { input: out, said, notes, unread };
+}
+
+// --- Times in an answer: local, with their offset (bd med-detv) ----------
+// A model reads "07:05Z" out as "five past seven". So every moment in an answer
+// leaves as the same moment on the person's clock, with the offset of its own
+// day: "2026-12-25T08:05:00+01:00". In UTC it stays as it is.
+const MOMENT = /^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/;
+const UTC_IN_TEXT = /\b\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?Z/g;
+// Stored as a moment, but meant as a calendar day: an offset could turn it into
+// the day before. In health.brief `started_at` is a medicine's first day as
+// stored; without one brief.js gives the moment it was added, in local time.
+const DAY_FIELDS = new Set(['start_date', 'end_date', 'scheduled_date', 'goal_date']);
+const isDayField = (op, key) => DAY_FIELDS.has(key) || (op.id === 'health.brief' && key === 'started_at');
+
+function localMoment(iso, timeZone) {
+  const ms = Date.parse(iso);
+  if (Number.isNaN(ms)) return iso;
+  const min = Math.round(offsetMsAt(ms, timeZone) / 60000);
+  if (!min) return iso.endsWith('Z') ? iso : new Date(ms).toISOString();
+  const wall = new Date(ms + min * 60000).toISOString().slice(0, ms % 1000 ? 23 : 19);
+  return `${wall}${min < 0 ? '-' : '+'}${new Date(Math.abs(min) * 60000).toISOString().slice(11, 16)}`;
+}
+
+const localTimesInText = (text, timeZone) => text.replace(UTC_IN_TEXT, (iso) => localMoment(iso, timeZone));
+
+// The account's zone by name, which the app's pages read. An answer to an
+// assistant leaves it out: the offsets say enough (bd med-detv).
+const ZONE_FIELDS = new Set(['tz', 'timeZone']);
+
+// A copy: the router may hand out rows that the app's pages hold too.
+function forAssistant(op, value, timeZone) {
+  if (typeof value === 'string') return MOMENT.test(value) ? localMoment(value, timeZone) : value;
+  if (Array.isArray(value)) return value.map((v) => forAssistant(op, v, timeZone));
+  if (!isPlainObject(value)) return value;
+  return Object.fromEntries(Object.entries(value)
+    .filter(([key]) => !ZONE_FIELDS.has(key))
+    .map(([key, v]) => [key, isDayField(op, key) ? v : forAssistant(op, v, timeZone)]));
 }
 
 // createDispatcher builds the mcp_help/mcp_call handlers over an injected
@@ -679,8 +722,11 @@ export function createDispatcher({ router, now = Date.now, saidAt }) {
   async function handle(method, params) {
     if (method === 'mcp_help') {
       // Stamped here, where every mcp_help variant converges, so no branch
-      // can ship an unclocked response.
-      return { ...buildHelp(params), current_time: currentTimeHint(clock()), clock_times: LOCAL_TIME_HINT };
+      // can ship an unclocked response. The catalog needs no zone, so a failed
+      // read leaves the clock in UTC, which is still the right moment.
+      let timeZone = 'UTC';
+      try { timeZone = await accountTimeZone(); } catch { /* UTC */ }
+      return { ...buildHelp(params), current_time: currentTimeHint(clock(), timeZone), time_passed: TIME_PASSED_HINT, clock_times: LOCAL_TIME_HINT };
     }
     if (method === 'mcp_call') {
       // Full mcp_call envelope: operation_id is
@@ -756,14 +802,15 @@ export function createDispatcher({ router, now = Date.now, saidAt }) {
         }
         if (op.topic === 'medications') {
           await router.ensureTimeZone(); // openDue reads the person's day
-          ahead = await router.domains.intake.refuseUnclearDose(op.id, input, saidAt && saidAt());
+          ahead = await router.domains.intake.refuseUnclearDose(op.id, input, saidAt && saidAt())
+            .catch((e) => { throw Object.assign(e, { message: localTimesInText(e.message, timeZone) }); });
         }
         fillSaidTime(op.id, input, saidAt && saidAt(), timeZone);
       }
 
       const { query, body } = splitInput(op, input);
       const qs = serializeQuery(query);
-      const result = await dispatch(op, `${path}${qs ? `?${qs}` : ''}`, body);
+      const result = forAssistant(op, await dispatch(op, `${path}${qs ? `?${qs}` : ''}`, body), timeZone);
       // Bot mode's CallResponse (call.go:33-39) unconditionally. The shape must
       // not depend on the input: an agent that learned `health.bp.list` returns
       // its rows at `.result` must still find them there on the call that
@@ -776,7 +823,7 @@ export function createDispatcher({ router, now = Date.now, saidAt }) {
         const text = await router.domains.intake.earlyTakenText(ahead).catch(() => '');
         if (text) resp.result = { ...result, tell_user: text };
       }
-      if (warnings.length) resp.warnings = warnings;
+      if (warnings.length) resp.warnings = warnings.map((w) => localTimesInText(w, timeZone));
       return resp;
     }
     // Cloud MCP is a two-tool surface by design (med-csu.4). An agent that

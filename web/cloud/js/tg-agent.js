@@ -26,7 +26,7 @@ How to work:
 - When the user reveals a durable shorthand or term mapping worth applying next time (e.g. "by 'my usual' I mean 2 eggs and toast"), call remember_preference once with a single concise line. Only durable phrasing — not per-message content, not health-data values.
 - When the user reports a scheduled dose as taken or skipped, call medications.doses.act for exactly that dose even if the list already shows it that way, and never log the same dose again with another operation. The app answers whether it was already recorded.
 - Every reported intake of an as-needed medicine (schedule type as_needed), and a dose of a scheduled medicine the user clearly says was an extra one, is a new dose: call medications.log_past once with the time it was taken (for a scheduled medicine add "extra": true), never doses.act on an earlier entry. A scheduled dose that is already recorded is not an extra one.
-- Clock times the user writes are in their own time zone, not UTC. Pass them as said, without Z or offset ("today 12:00", "yesterday 23:30", "2026-12-24T12:00"): the app applies their time zone. Use Z only for a time you work out from current_time ("an hour ago").
+- Clock times the user writes are in their own time zone, not UTC. Pass them as said, without Z or offset ("today 12:00", "yesterday 23:30", "2026-12-24T12:00"): the app applies their time zone. Only a time you work out from current_time ("an hour ago") keeps the offset or Z that current_time has.
 - Never state that something was saved, logged or recorded: the app confirms a save itself. If you must say what you did, describe it only as an attempt.
 - Your final reply is sent as a plain-text Telegram message: keep it short, no markdown.`;
 
