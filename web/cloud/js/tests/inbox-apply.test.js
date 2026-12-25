@@ -2958,6 +2958,7 @@ describe('inbox-apply.js — the assistant says Done only when it saved (med-w6g
         const other = { ...prn, recordId: 'med-prn2', name: 'Aspirin' };
         const dose = (taken_at, medication_id = 'med-prn') => write('medications.log_past', { medication_id, taken_at });
         const retime = (...times) => write('medications.intake.update', { updates: times.map((taken_at, i) => ({ id: [DOSE_A, DOSE_B][i], status: 'TAKEN', taken_at })) });
+        const timed = (taken_at) => write('medications.doses.act', { occ_ids: [DOSE_A], action: 'take', taken_at });
         const AHEAD = 'today 23:00';
         const RIGHT = 'yesterday 23:00';
 
@@ -2968,6 +2969,9 @@ describe('inbox-apply.js — the assistant says Done only when it saved (med-w6g
             [v, 'two doses at the same time, both repeated', [turn(dose(AHEAD), dose(AHEAD)), turn(dose(RIGHT), dose(RIGHT))], 2],
             [v, 'two doses, each refused and then saved', [turn(dose(AHEAD)), turn(dose(RIGHT)), turn(dose(AHEAD)), turn(dose(RIGHT))], 2],
             [v, 'a reading', [turn(bp({ measured_at: AHEAD })), turn(bp({ measured_at: RIGHT }))], 0],
+            [v, 'a reading, sent again with "now"', [turn(bp({ measured_at: AHEAD })), turn(bp({ measured_at: 'now' }))], 0],
+            [v, 'a planned dose, sent again with "now"', [turn(timed(AHEAD)), turn(timed('now'))], 0],
+            [v, 'a planned dose, sent again without a time', [turn(timed(AHEAD)), turn(take(DOSE_A))], 0],
             [v, 'two planned doses in one call', [turn(retime(RIGHT, AHEAD)), turn(retime(RIGHT, RIGHT))], 0],
         ]))('and saved with the same clock time is saved (%s): %s', async (verbosity, _name, script, doses) => {
             const t = setup([...script, say('Noted')], { verbosity, seedMore: { medication: [...seed().medication, prn, other], settings: [{ recordId: 'settings', deleted: false, timezone: 'America/Halifax' }] } });
@@ -2982,6 +2986,9 @@ describe('inbox-apply.js — the assistant says Done only when it saved (med-w6g
             [v, 'another clock time saved', [turn(dose(AHEAD)), turn(dose('yesterday 08:00'))]],
             [v, 'the same time of another medicine saved', [turn(dose(AHEAD)), turn(dose(RIGHT, 'med-prn2'))]],
             [v, 'two refused, one repeated', [turn(dose(AHEAD), dose(AHEAD)), turn(dose(RIGHT))]],
+            [v, 'two refused, one sent again with "now"', [turn(dose(AHEAD), dose(AHEAD)), turn(dose('now'))]],
+            [v, 'refused next to another taken now', [turn(dose(AHEAD), dose('now'))]],
+            [v, 'another reading saved with "now"', [turn(bp({ measured_at: AHEAD })), turn(bp({ measured_at: 'now', systolic: 150 }))]],
             [v, 'two refused one after the other, one saved', [turn(dose(AHEAD)), turn(dose(AHEAD)), turn(dose(RIGHT))]],
             [v, 'refused next to one that lacks its intent, one saved', [turn(dose(AHEAD), { ...dose(RIGHT), intent: '' }), turn(dose(RIGHT))]],
             [v, 'refused, then one that lacks its intent, one saved', [turn(dose(AHEAD)), turn({ ...dose(RIGHT), intent: '' }), turn(dose(RIGHT))]],
