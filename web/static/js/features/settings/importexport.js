@@ -674,7 +674,7 @@
         syncRetryFailed = null;
         await refreshSyncStopped();
         try {
-            const restore = await restoreRefused();
+            const restore = await window.CloudVault.restoreRefused?.({ behindStrip: true }); // unreadable: claim nothing
             const result = await window.CloudVault.retrySync();
             // 'restored': seen in the account. A refusal that is merely gone is no proof.
             if (result !== 'restored') syncRetryFailed = result;

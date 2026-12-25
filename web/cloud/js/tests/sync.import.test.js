@@ -4,6 +4,7 @@
 // importAll itself and the notice: cloud-boot.test.js. For the person:
 // testscenarios/common/restore-beside-another-device.yaml.
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { IDBDatabase } from 'fake-indexeddb';
 import { openDb } from '../localdb.js';
 import { device, fixtureAccount, syncServer, uploadStore } from './helpers/two-devices.js';
 
@@ -865,6 +866,46 @@ describe('an import the server refused', () => {
       expect(await status(again, ctx)).toMatchObject({ importRejected: false, importPending: false, restoreBlocked: false });
       expect(await fresh()).toEqual(HERE);
     }, 30000);
+  });
+
+  it('Try again claims nothing for a store that was reset during the check', async () => {
+    const { server, ctx, a } = await refused('snapshot');
+    accept(server);
+    let checked = false;
+    vi.stubGlobal('fetch', async (url, init) => {
+      const res = await server.fetch(url, init);
+      if (!checked && init?.method !== 'POST' && String(url).endsWith('/snapshot')) {
+        checked = true;
+        await meta(a, { syncGen: 'reset-by-another-tab', importRejected: false, snapshotError: null, forceSnapshotPending: false });
+      }
+      return res;
+    });
+    expect(await a.sync.retryStoppedSync(ctx)).toMatchObject({ importLanded: false });
+    expect(checked).toBe(true);
+  });
+
+  // Another tab's upload of the same import is refused right after this one's
+  // (ignored) was answered and found no refusal to check for.
+  it('a refusal another tab notes just before this one notes its own result is not cleared', async () => {
+    const { server, ctx, a, b } = await setup();
+    aroundUpload(server, {
+      before: async () => { expect(await restore(b, ctx, 'bp-other')).toBe('synced'); a.use(); },
+      after: async () => {
+        const { syncGen, importGen } = await meta(a);
+        const real = IDBDatabase.prototype.transaction;
+        const spy = vi.spyOn(IDBDatabase.prototype, 'transaction').mockImplementation(function transaction(stores, mode, ...rest) {
+          if (mode === 'readwrite') {
+            spy.mockRestore();
+            const store = real.call(this, 'sync_meta', 'readwrite').objectStore('sync_meta');
+            for (const [key, value] of Object.entries({ importRejected: true, snapshotError: { status: 413, at: 1 }, importRefusedAt: { gen: syncGen, importGen } })) store.put(value, key);
+          }
+          return real.call(this, stores, mode, ...rest);
+        });
+      },
+    });
+    expect(await restore(a, ctx, 'bp-file')).toBe('rejected');
+    expect(await open(a, ctx)).toEqual(HERE);
+    expect(await status(a, ctx)).toMatchObject({ importRejected: true, restoreBlocked: true });
   });
 
   // The floor in the answer is then this upload's own seq, though it was ignored.

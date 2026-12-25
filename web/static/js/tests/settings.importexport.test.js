@@ -956,6 +956,14 @@ describe('Settings → Import/Export section', () => {
                 expect(node('-feedback').hidden).toBe(true);
             });
 
+            it('Try again claims nothing when the refusal can\'t be read', async () => {
+                allowConsoleNoise();
+                await refusedRestore({});
+                env.window.CloudVault.restoreRefused = async () => { throw new Error('storage'); };
+                node('-retry').click();
+                await vi.waitFor(() => expect(env.window.safeToast.mock.calls).toEqual([['storage', 'error']]));
+            });
+
             it('Try again claims nothing when the refusal is gone without proof', async () => {
                 await refusedRestore({});
                 node('-retry').click();

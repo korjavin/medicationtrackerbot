@@ -1726,24 +1726,23 @@ async function snapshotAt(ctx, snapshotSeq, epoch) {
   // snapshot at the same seq has the same floor, so the stored one is asked for:
   // the nonce is random per upload. Unproven, nothing is noted here, and the
   // pull after it decides by content (bootstrap).
-  if ((await readMeta()).refusedAsStored) {
+  const { refusedAsStored } = await readMeta();
+  if (refusedAsStored) {
     const stored = await timedFetch('/api/sync/snapshot').then((r) => (r.status === 200 ? r.json() : null)).catch(() => null);
     counted = stored?.nonce === sentNonce;
     if (!counted) return { ok: true, status: res.status, importGen, counted };
-    importProofs += 1;
   }
   // A successful snapshot means the store now fits the server cap, so clear any
   // stale "too large" error a prior oversized snapshot recorded. Covers both the
   // forced path and the threshold-gated maybeSnapshot (e.g. the store shrank, or
   // a peer re-bootstrap healed this device) — otherwise the banner sticks forever.
   // snapshotErrorSeq goes with it, so the backoff floor drops back to lastSnapshotSeq.
-  // importRejected clears only if no import replaced the store since the read
-  // (bd med-0vdh): a snapshot built before it does not carry it.
-  await withStore('sync_meta', 'readwrite', (store) => inGen(store, epoch, () => {
-    for (const [key, value] of Object.entries({ lastSnapshotSeq: snapshotSeq, lastSnapshotAt: Date.now(), snapshotError: null, snapshotErrorSeq: null })) store.put(value, key);
-    const cur = store.get(IMPORT_GEN_KEY);
-    cur.onsuccess = () => { if (cur.result === importGen) store.put(false, 'importRejected'); };
-  }));
+  // Not if an import replaced the store since the read (bd med-0vdh: a snapshot
+  // built before it does not carry it), nor if another tab noted or ended a
+  // refusal since the check above: null then too, and a later pull decides.
+  const noted = await writeMetaIfEpoch({ ...epoch, importGen, refusedAsStored }, { lastSnapshotSeq: snapshotSeq, lastSnapshotAt: Date.now(), snapshotError: null, snapshotErrorSeq: null, importRejected: false });
+  if (!noted) return null;
+  if (refusedAsStored) importProofs += 1;
   return { ok: true, status: res.status, importGen, counted };
 }
 
@@ -1991,7 +1990,7 @@ async function uploadImport(ctx) {
   // must not look like one that holds the import.
   if (!(await putRecordIfEpoch({ ...bump, id: meta.importGen, recordType: 'importbump' }, epoch))) return false;
   const snap = await snapshotAt(ctx, snapshotSeq, epoch);
-  if (!snap) return false; // reset mid-snapshot (bd med-0vdh): it wiped the import and its marker
+  if (!snap) return false; // a reset (bd med-0vdh), another import or another tab's refusal meanwhile
   if (!snap.ok) {
     if (isAuthExpiredStatus(snap.status)) return false; // snapshotAt already flagged authExpired
     if (isUpdateRequiredStatus(snap.status)) return false; // snapshotAt flagged it; marker stays set
