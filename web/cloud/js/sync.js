@@ -305,7 +305,7 @@ async function readMeta() {
   return withDb(async (db) => {
     const tx = db.transaction('sync_meta', 'readonly');
     const store = tx.objectStore('sync_meta');
-    const [localLastSeq, lastSnapshotSeq, lastSyncedAt, integrityErrors, forceSnapshotPending, snapshotError, snapshotErrorSeq, writeError, clockSkewMs, writeErrorStreak, syncWedged, lastSnapshotAt, importBumpSeq, importRejected, importGen, importHonest, importSent, importOvertaken] = await Promise.all([
+    const [localLastSeq, lastSnapshotSeq, lastSyncedAt, integrityErrors, forceSnapshotPending, snapshotError, snapshotErrorSeq, writeError, clockSkewMs, writeErrorStreak, syncWedged, lastSnapshotAt, importBumpSeq, importRejected, importGen, importHonest, importSent, importOvertaken, inboxKeyUnreadSeq] = await Promise.all([
       reqToPromise(store.get('localLastSeq')),
       reqToPromise(store.get('lastSnapshotSeq')),
       reqToPromise(store.get('lastSyncedAt')),
@@ -324,6 +324,7 @@ async function readMeta() {
       reqToPromise(store.get(IMPORT_HONEST_KEY)),
       reqToPromise(store.get('importSent')),
       reqToPromise(store.get('importOvertaken')),
+      reqToPromise(store.get('inboxKeyUnreadSeq')),
     ]);
     // A 426 error/streak/wedge in the shared sync_meta was written by a pre-v2
     // bundle's tab (this build never counts a 426: markUpdateRequired), which
@@ -351,6 +352,7 @@ async function readMeta() {
       importIsOld: !!forceSnapshotPending && importHonest !== (importGen ?? NO_IMPORT_GEN),
       importSent: importSent ?? null,
       importOvertaken: importOvertaken ?? false,
+      inboxKeyUnreadSeq: inboxKeyUnreadSeq ?? 0,
     };
   });
 }
@@ -891,8 +893,7 @@ async function deleteDeviceValue(key) {
 // its own ops: the server assigned them right after `from`, and the cursor is
 // still there (a re-bootstrap in another flight may have lowered it meanwhile).
 // Anything else must pull. Every caller must check first that
-// assigned[0] === from + 1; `moved` says whether the cursor went forward, and
-// `patch` is meta written with it.
+// assigned[0] === from + 1; `patch` is meta written with the cursor.
 function ackPushIfEpoch(epoch, from, assigned, { sent = new Map(), patch = {} } = {}) {
   if (assigned[0] !== from + 1) throw new Error('sync: ack of a push that is not next to the cursor');
   return withTx(['records', 'pending', 'sync_meta'], (tx) => {
@@ -910,7 +911,6 @@ function ackPushIfEpoch(epoch, from, assigned, { sent = new Map(), patch = {} } 
       const cursor = meta.get('localLastSeq');
       cursor.onsuccess = () => {
         if (cursor.result !== from) return;
-        held.moved = true;
         meta.put(assigned[assigned.length - 1], 'localLastSeq');
         for (const [key, value] of Object.entries(patch)) meta.put(value, key);
       };
@@ -1571,7 +1571,10 @@ async function pullTail(ctx) {
           // "integrity" warnings would fire on ordinary multi-device use, so
           // just skip the row and advance. Genuine tamper detection lives on the
           // snapshot decrypt path (bootstrap), which has no benign-failure case.
+          // A mailbox key is remembered: a device without one must not take the
+          // account for one without (inbox.js, bd med-rm4d).
           record = null;
+          if (recordType === 'inboxkey' && !(await writeMetaIfEpoch(epoch, { inboxKeyUnreadSeq: op.seq }))) return false;
         }
         const won = record && await applyIncoming(recordType, record, epoch);
         if (won === EPOCH_MOVED) return false;
@@ -1716,6 +1719,11 @@ async function maybeSnapshot(ctx) {
   if (meta.importBumpSeq !== null && meta.localLastSeq - meta.importBumpSeq < SNAPSHOT_FORCE_OPS) return;
   const floor = Math.max(meta.lastSnapshotSeq, meta.snapshotErrorSeq ?? 0);
   if (meta.localLastSeq - floor < SNAPSHOT_THRESHOLD) return;
+  // The account's mailbox key was in a change this device could not read: its
+  // store would become an account without one (bd med-rm4d). Bounded the same
+  // way, or an account whose key is lost for good would never get another.
+  if (meta.inboxKeyUnreadSeq > meta.lastSnapshotSeq && meta.localLastSeq - meta.inboxKeyUnreadSeq < SNAPSHOT_FORCE_OPS
+    && !(await getRecord('inboxkey'))) return;
   // A negative age (clock stepped back) counts as elapsed, never a stall.
   const sinceLast = meta.lastSnapshotAt === null ? Infinity : Date.now() - meta.lastSnapshotAt;
   if (sinceLast >= 0 && sinceLast < MIN_SNAPSHOT_INTERVAL_MS
@@ -1889,10 +1897,9 @@ async function uploadImport(ctx) {
   // wiping drop (bd med-w4nq): the wipe took the import and its marker with it,
   // and a cursor in the emptied store would skip the re-bootstrap.
   const ack = await ackPushIfEpoch(epoch, meta.localLastSeq, assigned, { patch: { importSent: snapshotSeq } });
+  // A flush of an entry made meanwhile may have pulled past the bump first. Then
+  // importSent is not noted, and importBumpSeq from that pull does its work.
   if (!ack.ok) return false;
-  // A flush of an entry made meanwhile pulled past the bump first, so
-  // importSent was not noted: go round once more rather than upload without it.
-  if (!ack.moved) return true;
   // The bump tombstone rides in the snapshot (and every later one, as a peer
   // that pulled the op already holds it): a peer bootstrapping from it whose
   // store lacks this bump knows the snapshot carries an import it never saw,
@@ -3200,6 +3207,8 @@ export async function getSyncStatus(ctx) {
     snapshotError: meta.snapshotError || null,
     writeError: meta.writeError || null,
     clockSkewMs: meta.clockSkewMs || 0,
+    // A change with a mailbox key that could not be read, until a saved state replaces it.
+    inboxKeyUnread: meta.inboxKeyUnreadSeq > meta.lastSnapshotSeq,
     wedged: meta.syncWedged,
   };
 }
