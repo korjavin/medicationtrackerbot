@@ -23,6 +23,8 @@ const SRC = readFileSync(
 ).replace(/\bimport\(/g, '__imp(');
 
 async function runBoot({ hash = '', modules, setupWindow, console = { error() {}, warn() {} } }) {
+  // A page's document and CustomEvent are of one realm.
+  if (globalThis.document?.defaultView) vi.stubGlobal('CustomEvent', document.defaultView.CustomEvent);
   const location = { hash, href: '' };
   const window = {};
   if (setupWindow) setupWindow(window);
@@ -763,6 +765,69 @@ describe('cloud-boot warm-unlock redirect gate (med-eas.16)', () => {
     expect(calls).toBe(3);
   });
 
+  // bd med-ggsf: what Today and Backup & import are told about a stopped sync.
+  it('syncStopped names only the lasting stop; Try again answers with what stopped it, and sends the reminders on success', async () => {
+    const ok = { wedged: false, writeError: null, offline: false, authExpired: false, updateRequired: false, storeFailed: null };
+    const full = { ...ok, wedged: true, writeError: { status: 413 } };
+    let status = ok;
+    let drainOpts;
+    const recompute = vi.fn();
+    const moved = vi.fn();
+    const dom = new JSDOM('<!doctype html><body></body>');
+    vi.stubGlobal('document', dom.window.document);
+    dom.window.document.addEventListener('sync:status', moved);
+    try {
+      const { window } = await runBoot({
+        modules: {
+          'unlock.js': { warmUnlock: async () => ({ accountId: 'a', kData: {}, kMac: {} }) },
+          'apishim.js': { installApiShim: () => () => Promise.resolve(null) },
+          'sync.js': {
+            pullOnOpen: async () => {},
+            startReconnectAutoDrain: (_ctx, opts) => { drainOpts = opts; return () => {}; },
+            getSyncStatus: async () => status,
+            retryStoppedSync: async () => status,
+            requestDrain: async () => {},
+          },
+          'reminders.js': { scheduleReminderRecompute: recompute, recomputeAndPush: async () => {} },
+          'mcp-responder.js': { refreshResponder: () => {} },
+        },
+      });
+      await vi.waitFor(() => expect(moved).toHaveBeenCalled()); // boot
+      moved.mockClear();
+      drainOpts.onSyncStopped();
+      expect(moved).toHaveBeenCalledTimes(1);
+      for (const [now, cause] of [
+        [ok, null], [full, 'full'], [{ ...full, writeError: { status: 400 } }, 'refused'],
+        [{ ...ok, offline: true, writeError: { status: 413 }, snapshotError: { status: 413 } }, null],
+        [{ ...full, authExpired: true }, null], [{ ...full, updateRequired: true }, null],
+      ]) {
+        status = now;
+        expect(await window.CloudVault.syncStopped()).toBe(cause);
+      }
+      status = { ...full, authExpired: true, updateRequired: true };
+      expect(await window.CloudVault.syncStopped({ behindStrip: true })).toBe('full');
+      status = ok;
+      expect(await window.CloudVault.syncStopped({ behindStrip: true })).toBeNull();
+      await new Promise((r) => setTimeout(r, 0));
+      recompute.mockClear();
+      for (const [now, answer] of [
+        [{ ...full, refused: true }, 'full'], [{ ...full, refused: true, writeError: { status: 400 } }, 'refused'], [full, null],
+        [{ ...full, offline: true }, 'offline'], [{ ...full, storeFailed: 'QuotaExceededError' }, 'device-full'],
+        [{ ...full, authExpired: true }, null],
+      ]) {
+        status = now;
+        expect(await window.CloudVault.retrySync()).toBe(answer);
+      }
+      await new Promise((r) => setTimeout(r, 0));
+      expect(recompute).not.toHaveBeenCalled();
+      status = ok;
+      expect(await window.CloudVault.retrySync()).toBeNull();
+      await vi.waitFor(() => expect(recompute).toHaveBeenCalledTimes(1));
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('a 426-gated sync mounts the "Update required" banner whose Reload loads the current build (med-wi09.5)', async () => {
     const dom = new JSDOM('<!doctype html><body></body>');
     vi.stubGlobal('document', dom.window.document);
@@ -1205,7 +1270,7 @@ describe('cloud-boot inbox wake (med-5fo)', () => {
 
   // Boot far enough to reach the post-unlock inbox block, with a fake SW
   // collecting every `message` listener. `inbox` overrides the inbox.js surface.
-  async function bootInbox(inbox = {}, setupWindow) {
+  async function bootInbox(inbox = {}, setupWindow, sync = {}) {
     const handlers = [];
     fakeServiceWorker(handlers);
     let pollersStarted = 0;
@@ -1233,6 +1298,7 @@ describe('cloud-boot inbox wake (med-5fo)', () => {
           requestDrain: (c, opts) => { syncDrains.push({ c, opts }); },
           getSyncStatus: async () => ({ authExpired: false }),
           readAllLiveRecords: async () => [],
+          ...sync,
         },
         'reminders.js': {
           scheduleReminderRecompute: () => { debounced += 1; },
@@ -1303,6 +1369,26 @@ describe('cloud-boot inbox wake (med-5fo)', () => {
     await flush();
     expect(drains).toBe(2);
     expect(acks).toEqual(['ack']); // no other SW message may ack or drain
+  });
+
+  // bd med-ggsf: a stopped sync leaves doses confirmed in Telegram waiting.
+  it('Try again pulls and collects the waiting Telegram messages, but not while sync stays stopped', async () => {
+    let win;
+    let wedged = true;
+    const drainInbox = vi.fn(async () => ({ applied: 0 }));
+    const requestDrain = vi.fn(async () => {});
+    await bootInbox({ drainInbox }, (w) => { win = w; }, {
+      retryStoppedSync: async () => ({ wedged, refused: wedged, writeError: wedged ? { status: 413 } : null }),
+      requestDrain,
+    });
+    drainInbox.mockClear();
+    requestDrain.mockClear();
+    for (const [answer, calls] of [['full', 0], [null, 1]]) {
+      expect(await win.CloudVault.retrySync()).toBe(answer);
+      await flush();
+      expect([requestDrain.mock.calls.length, drainInbox.mock.calls.length]).toEqual([calls, calls]);
+      wedged = false;
+    }
   });
 
   // bd med-9d1a — a warm notification body tap: the SW hands over the reminder

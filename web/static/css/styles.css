@@ -7466,6 +7466,12 @@ body:has(.wg-callbar--dock) .wg-toasts {
     gap: var(--wg-settings-section-gap);
 }
 
+/* The first thing on its page: as far below the page bar as the cards are
+   apart (.wg-content already gives 2px). */
+#importexport-sync-stopped {
+    margin-top: calc(var(--wg-settings-section-gap) - 2px);
+}
+
 /* Secret key field: a .wg-code shell around a bare password input, with
    reveal + copy icon buttons. The input carries no chrome of its own. */
 .wg-secret__input {

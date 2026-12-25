@@ -104,6 +104,7 @@
     --wg-pending-line: rgba(63, 163, 229, 0.36);
     --wg-r-lg: 16px;
     --wg-r-pill: 999px;
+    --wg-hit: 44px;
     --wg-sage: #56AC8A;
     --wg-sh-card: inset 0 1px 0 rgba(255, 255, 255, 0.07), inset 0 -1px 0 rgba(0, 0, 0, 0.2), 0 1px 0 rgba(0, 0, 0, 0.3);
     --wg-stale-bg: rgba(244, 251, 247, 0.05);

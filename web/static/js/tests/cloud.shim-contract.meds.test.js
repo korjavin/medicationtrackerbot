@@ -2290,12 +2290,6 @@ describe('stock ledger (bd med-wi09.13)', () => {
 // stores are written by the real domains and the file goes through the real
 // export and import, as cloud-boot.js importAll does; only the clock is fixed.
 describe('Merge across time zones shows no dose that was never planned (bd med-1kro)', () => {
-    // A medicine's id is its creation instant plus three random digits: with a
-    // clock that stands still, two stores drew the same one in 1 of 1000 runs, and
-    // the Merge then sees one medicine. Fixed digits: such a pair fails every time.
-    beforeEach(() => { vi.spyOn(Math, 'random').mockReturnValue(0.5); });
-    afterEach(() => { vi.restoreAllMocks(); });
-
     const H = 3600_000;
     const DAY = 24 * H;
     const at = (s) => Date.parse(s);
@@ -2316,9 +2310,19 @@ describe('Merge across time zones shows no dose that was never planned (bd med-1
     const load = (rows) => createInMemoryRecordsPort(Object.fromEntries(
         TYPES.map((type) => [type, rows.filter((r) => r.recordType === type)])));
     const meds = (records, zone, now) => createMedicationsDomain({ records, now: () => now, timeZone: zone, rxnorm: null });
-    const addMed = async (records, zone, from, name, times, policy = 'flexible') => (await meds(records, zone, at(from)).create({
-        name, dosage: '1', schedule: daily(...times), tz_shift_policy: policy,
-    })).id;
+    // A medicine's id is its creation instant plus three random digits: on a clock
+    // that stands still two stores drew the same id in 1 of 1000 runs, and the
+    // Merge saw one medicine. Fixed digits: a pair at one instant fails every time.
+    const addMed = async (records, zone, from, name, times, policy = 'flexible') => {
+        const digits = vi.spyOn(Math, 'random').mockReturnValue(0.5);
+        try {
+            return (await meds(records, zone, at(from)).create({
+                name, dosage: '1', schedule: daily(...times), tz_shift_policy: policy,
+            })).id;
+        } finally {
+            digits.mockRestore();
+        }
+    };
     const intake = (records, zone, now) => createIntakeDomain({ records, now: () => now, timeZone: zone });
     // Every dose that came due in the last 12 h is acted on at `now`, by the
     // projection's own ids.
