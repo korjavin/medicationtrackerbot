@@ -101,24 +101,36 @@ describe('a snapshot that carries an import', () => {
   it.each([
     ['whose bump was never seen', false],
     ['whose bump was pulled before it', true],
-  ])('%s: the unsent edit stays and is sent', async (_what, bumpFirst) => {
+    ['whose bump was pulled before it, unreadable at first', true, true],
+  ])('%s: the unsent edit stays and is sent', async (_what, bumpFirst, garbled) => {
     const server = syncServer(); const ctx = await fixtureAccount();
-    const a = await start(server, ctx); const b = await start(server, ctx);
+    let a = await start(server, ctx); const b = await start(server, ctx);
     await put(a, ctx, 'note', { recordId: 'note-1', v: 'unsent' }, 150);
     await put(b, ctx, 'note', { recordId: 'note-1', v: 'imported' }, 200);
     const pullOnly = async () => { server.appendStatus = () => 503; await sync1(a, ctx); server.appendStatus = null; };
     b.use();
-    if (bumpFirst) {
-      server.snapshotStatus = 503;
-      await uploadStore(b.sync, ctx);
-      expect(server.bumps).toBe(1);
-      await pullOnly();
-      server.snapshotStatus = 0;
-      b.use();
-      await b.sync.forceSnapshot(ctx);
-    } else await uploadStore(b.sync, ctx);
+    if (bumpFirst) { // a pulls after the bump is posted and before its snapshot is
+      vi.stubGlobal('fetch', async (url, init) => {
+        if (String(url).endsWith('/snapshot') && init?.method === 'POST') {
+          vi.stubGlobal('fetch', server.fetch);
+          await pullOnly();
+          expect(await row(a, '__vault_import_bump__')).toBeTruthy();
+          b.use();
+        }
+        return server.fetch(url, init);
+      });
+    }
+    await uploadStore(b.sync, ctx);
+    expect(server.bumps).toBe(1);
     expect(server.snapshots.length).toBe(1);
+    if (garbled) { // the store is marked, and loads it again after a page reload
+      server.snapshotGarbled = true;
+      await pullOnly();
+      server.snapshotGarbled = false;
+      a = await device(server, ctx, a.idb);
+    }
     await pullOnly();
+    expect(await row(a, '__vault_import_bump__')).toHaveProperty('id'); // the import is loaded
     expect(await row(a, 'note-1')).toMatchObject({ v: 'unsent', clientTs: T + 150 });
     expect(await queued(a)).toEqual(['note-1']);
     await sync1(a, ctx);

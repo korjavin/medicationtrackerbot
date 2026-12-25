@@ -660,7 +660,10 @@ export async function replaceAllRecords(input, { reduceAcked = false, newerWins 
     // full-vault import it never saw (its bump op is compacted away): replace.
     const bumpOf = (rows) => rows.find((r) => r.recordId === IMPORT_BUMP_RECORD_ID);
     const snapBump = bumpOf(records);
-    const unseenImport = !!snapBump && (bumpOf(here) || {}).clientTs !== snapBump.clientTs;
+    // A store that pulled the bump op alone lacks the `id` the import's own
+    // snapshot gives it (tryForceSnapshot): those rows were not loaded either.
+    const bump = bumpOf(here) || {};
+    const unseenImport = !!snapBump && (bump.clientTs !== snapBump.clientTs || (!!snapBump.id && bump.id !== snapBump.id));
     if (reduceAcked && !unseenImport) {
       for (const r of here) {
         const snap = snapshotById.get(r.recordId);
@@ -1438,8 +1441,8 @@ async function bootstrap(ctx, { reduceAcked = true, epoch, seen, overtaken = fal
   if (snapRes.status === 200) {
     const body = await snapRes.json();
     cursor = cursorAt(body.snapshot_seq);
-    // An import whose bump op this store already holds, but not its rows: the
-    // bump in the snapshot does not give it away (pullTail's importLanded).
+    // An import whose bump op this store already holds, but not its rows
+    // (pullTail's importLanded): one from an older build has no `id` to tell by.
     importUnseen = meta.importBumpSeq !== null && body.snapshot_seq >= meta.importBumpSeq && body.snapshot_seq > meta.lastSnapshotSeq;
     records = await readSnapshot(ctx, body).catch(() => null);
     if (records) {
