@@ -537,7 +537,10 @@ On the release build, before Submit (about 30 minutes):
   use the system sheet (the Face ID string is for local mode's lock only).
 - **Privacy manifest:** `ios/App/PrivacyInfo.xcprivacy` — no tracking, the
   `UserDefaults` required-reason API (`CA92.1`, the stored account host), and
-  the collected types below. Keep it in step with the label.
+  the collected types below. Keep it in step with the label. The file is
+  behind the label in two places: `NSPrivacyCollectedDataTypeDeviceID` must
+  become linked, and `NSPrivacyCollectedDataTypeOtherUsageData` (linked, not
+  tracking, App Functionality) is missing.
 
 ### Encryption export
 
@@ -562,30 +565,115 @@ leaves the device). Conservative: the vault is end-to-end encrypted, but
 several opt-in features send a request's plaintext through the operator's
 server or to its AI/voice providers, so the types they carry are declared.
 
-- **Tracking:** No. **Data used to track you:** none.
+Checked on 2026-12-25 against Apple's
+[App privacy details](https://developer.apple.com/app-store/app-privacy-details/);
+every quote in this section is from that page. Google's definitions differ, so
+don't copy answers from the Android
+[Data safety form](android.md#data-safety-form) or the other way round.
+
+- **Tracking:** No. **Data used to track you:** none. Apple: "“Tracking”
+  refers to linking data collected from your app about a particular end-user or
+  device, such as a user ID, device ID, or profile, with Third-Party Data for
+  targeted advertising or advertising measurement purposes, or sharing data
+  collected from your app about a particular end-user or device with a data
+  broker." The app does neither.
 - Every type is for **App Functionality** only (no analytics, no advertising,
-  no product personalisation). "Linked" = linked to the user:
+  no product personalisation). "Linked" = linked to the user; the reasons are
+  below the table:
 
   | ASC type | Linked | From (manifest ids) |
   |----------|--------|---------------------|
-  | Health & Fitness → Health | Yes | `vault` (incl. Apple Health imports), `trial-ai`, `trial-chat`, `trial-voice`, `voice-llm-relay`, `local-voice`, `mcp-hosted`, `telegram-relay` |
-  | Health & Fitness → Fitness | Yes | `vault`, `trial-ai`, `trial-voice`, `voice-llm-relay`, `local-trial`, `local-voice`, `mcp-hosted` |
+  | Health & Fitness → Health | Yes | `vault` (incl. Apple Health imports), `record-type-tag`, `trial-ai`, `trial-chat`, `trial-voice`, `voice-llm-relay`, `local-trial`, `local-voice`, `mcp-hosted`, `telegram-relay` |
+  | Health & Fitness → Fitness | Yes | `vault`, `record-type-tag`, `trial-ai`, `trial-chat`, `trial-voice`, `voice-llm-relay`, `local-trial`, `local-voice`, `mcp-hosted`, `telegram-relay` |
   | Contact Info → Email Address | Yes | `invite-request` (the in-app Request an invite form) |
   | Identifiers → User ID | Yes | `account-existence` (account subdomain), `telegram-relay` (chat id) |
-  | Identifiers → Device ID | **No** | `local-trial`, `local-food`, `local-voice`, `local-feedback` (anonymous install key, no account). `native-push` joins when iOS push is connected (bd med-erq1.7) and makes it linked |
+  | Identifiers → Device ID | Yes | `local-trial`, `local-food`, `local-voice`, `local-feedback` (the install key, no account). `native-push` joins when iOS push is connected (bd med-erq1.7) |
   | User Content → Photos or Videos | Yes | `trial-ai`, `trial-voice`, `local-trial`, `local-voice`; screenshots in `feedback`, `local-feedback` |
   | User Content → Audio Data | Yes | `trial-voice`, `local-voice`; voice notes in `feedback`, `local-feedback` |
   | Search History → Search History | Yes | `food-operator`, `local-food`, `rxnav` (food and drug names) |
   | User Content → Customer Support | Yes | `feedback`, `local-feedback` |
   | User Content → Other User Content | Yes | `trial-ai`, `trial-chat`, `local-trial` (meal text), `invite-request` (the optional note), `workout-share-link` |
-  | Diagnostics → Other Diagnostic Data | Yes | `feedback` (app log), `feedback-error-lines`; only when the user attaches them |
+  | Usage Data → Other Usage Data | Yes | `sync-metadata` (sync times and sizes), `record-type-tag`, `telegram-relay` (reminder times), and the trial counters of `trial-ai`, `local-trial`, `local-food`, `local-voice` |
+  | Diagnostics → Other Diagnostic Data | Yes | `feedback` and `local-feedback` (app log), `feedback-error-lines`; only when the user attaches them |
 
-- **Not declared:** contact info other than the invite-request email (no name or phone
-  is ever asked), location, contacts, browsing history, purchases. Sync IPs and
-  timings (`sync-metadata`) are server operations metadata, not used for any
-  of Apple's purposes. `local-records`, `local-mirror`, `local-notifications`
-  and `health-write-back` stay on the phone; `byo-*` and `food-byo` go to the
-  user's own provider: nothing is collected.
+**Why these answers** (don't "correct" one without reading Apple's sentence):
+
+- **Collected.** "“Collect” refers to transmitting data off the device in a way
+  that allows you and/or your third-party partners to access it for a period
+  longer than what is necessary to service the transmitted request in real
+  time." Synced records alone (`vault`) would not count, because the server
+  cannot read them. Health and Fitness stay Yes because ElevenLabs keeps the
+  call transcript for about a day, AI providers may keep prompts, and
+  `telegram-relay` stores reminder text readable.
+- **Feedback and its attachments are declared, though optional.** Apple's
+  exception for optional feedback forms needs every condition, one of them
+  that "the user’s name or account name is prominently displayed in the
+  submission form alongside the other data elements being submitted". Our form
+  shows neither, and "If a data type collected by your app meets some, but not
+  all, of the above criteria, it must be disclosed in App Store Connect."
+- **App log = Other Diagnostic Data:** "Any other data collected for the
+  purposes of measuring technical diagnostics related to the app". It holds
+  page start, visible/hidden, load and sign-in steps with timings and error
+  codes, import counts, app and iOS version and phone model; `feedback-error-lines`
+  holds fixed error texts with a time and code location. Neither has crash logs
+  ("Crash Data"). Apple's text leaves room: Performance Data is "Such as launch
+  time, hang rate, or energy use" and Product Interaction is "Such as app
+  launches, taps, clicks, …", and the log has page starts and timings. We keep
+  one type because the log is collected only to find a reported fault, not to
+  measure speed or use.
+- **App log is linked.** The server stores the account id, or without an
+  account the install's trial bucket id, beside each feedback message. The log
+  text itself leaves out the account name.
+- **App log purpose = App Functionality, not Analytics.** Apple's App
+  Functionality includes "minimize app crashes, improve scalability and
+  performance, or perform customer support". Its Analytics is "Using data to
+  evaluate user behavior, including to understand the effectiveness of existing
+  product features, plan new features, or measure audience size or
+  characteristics", which nobody does with the log. Google counts diagnosing
+  bugs as Analytics, so the Android form names both.
+- **Device ID is linked.** Apple asks whether data is linked to the user's
+  identity "(via their account, device, or other details)", and says it is
+  often linked "unless specific privacy protections are put in place before
+  collection to de-identify or anonymize it". The install key is a lasting
+  device-level id: trial counters and feedback are stored under its trial
+  bucket, and the bucket can outlast a reinstall. Apple's text leaves room
+  (we don't know who the person is), but the other types from the same
+  requests are declared linked, so this one is too.
+- **Other Usage Data is declared:** "Any other data about user activity in the
+  app". The server keeps the time and record type of each synced change, the
+  last sync, reminder times and trial counters, per account or install. They
+  run sync and limit the free trial, and Apple says: "if you collect data
+  solely for the purpose of app functionality, declare the data on your label
+  and indicate that it is only being used for that purpose." Not Product
+  Interaction: the server gets no taps or screens.
+- **Search History is the careful answer.** The app's server passes the term on
+  and does not store it, and Apple does not ask for data "immediately
+  discarded after servicing the request". But the term travels in the query
+  string, so an operator who turns on the proxy's access log would keep it.
+- **Free text:** "Mark "Other User Content" to represent generic free form text
+  fields and "Audio Data" for voice recordings."
+
+**Not declared:**
+
+- Contact info other than the invite-request email (no name or phone is ever
+  asked), contacts, browsing history, purchases.
+- **IP addresses and location.** The app's server uses the IP in memory for
+  rate limits and does not store or log it. Apple: "if an authentication token
+  or IP address is sent on a server call and not retained, […] you do not need
+  to disclose this in your answers in App Store Connect." If the operator turns
+  on the proxy's access log, this answer must be checked again. During a trial
+  voice call ElevenLabs sees the phone's IP too; we have not checked how long
+  it keeps it.
+- **Emails or Text Messages.** Apple asks for it when "You offer in-app private
+  messaging between users"; the app has none.
+- `device-platform-label` (`web`, `android` or `ios`, stored with an added
+  device). Apple's text leaves room: "Other Data Types" is "Any other data
+  types not mentioned". We leave it out because it names a kind of client, not
+  a person or a phone.
+- `local-records`, `local-log`, `local-mirror`, `local-notifications`,
+  `home-widget` and `health-write-back` stay on the phone: "Data that is
+  processed only on device is not “collected”". `byo-*` and `food-byo` go to
+  the user's own provider.
 
 A new manifest entry that carries a new kind of data means a new row here and
 in `PrivacyInfo.xcprivacy`.
@@ -635,7 +723,7 @@ WORKOUTS AND FOOD
 - AI needs the limited free trial or your own key. Without an account, food search and barcode lookup do too.
 
 PRIVATE BY DESIGN
-- No ads, and no advertising or analytics code.
+- No ads, no tracking and no analytics services.
 - With an account, records are encrypted on your device before they sync. Our server stores the encrypted copy and cannot read it. It can see which kinds of record you keep and when they sync.
 - An account opens with a passkey, not a password. If you lose all your devices and your Emergency Kit, nobody can recover the account.
 - Some features send data off your phone in a form others can read, such as AI, voice calls, Telegram, food search and medication name checks. The privacy policy lists each one.
@@ -1452,8 +1540,8 @@ Android's FCM (med-erq1.5, [android.md](android.md#native-push-fcm-bd-med-erq15)
   signs, registration fails (Diag `shell push register failed`) and
   `push.token` answers null. `UIBackgroundModes: remote-notification` is left
   out until then (bd med-w6gx.40): med-erq1.7 puts it back in
-  `ios/project.yml`, drops its check in `ios.yml`, and makes Device ID linked
-  in the privacy label. Without it a background push still shows its alert,
+  `ios/project.yml`, drops its check in `ios.yml`, and adds `native-push` to
+  the Device ID row of the privacy label (already linked). Without it a background push still shows its alert,
   but a live page gets no background wake.
 - **`push.token {}`** (account mode only; local mode answers `unsupported`)
   → `{platform: "ios", token}` (hex), or null without the notification grant
