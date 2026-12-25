@@ -24,7 +24,7 @@
 // only *read* here, to compute last_taken_at and to cancel pending intakes
 // on archive — this module never writes intake status.
 import {
-  checkedSchedule, getDaysOfStockRemaining, listLowOnStock, historyRecordId, localDateTimeParts, localWallToUtcMs, wallWithOffset,
+  checkedSchedule, getDaysOfStockRemaining, listLowOnStock, historyRecordId, localDateTimeParts, localWallToUtcMs, scheduleWarning, wallWithOffset,
 } from './medschedule.js';
 import { boundary, loadHistory } from './lineage.js';
 import {
@@ -170,6 +170,9 @@ function toResponse(record, intakes = [], sources = null) {
     created_at: record.created_at,
     tz_shift_policy: record.tz_shift_policy || 'flexible',
   };
+  // My meds marks such a row (bd med-8tj5); derived, never stored.
+  const warning = scheduleWarning(record.schedule);
+  if (warning) resp.schedule_warning = warning;
   if (record.rxcui) resp.rxcui = record.rxcui;
   if (record.normalized_name) resp.normalized_name = record.normalized_name;
   if (record.pack_size) resp.pack_size = record.pack_size;
@@ -353,7 +356,7 @@ export function createMedicationsDomain({
   async function create(body) {
     const input = sentFields(body);
     const schedule = scheduleToStore(input.schedule);
-    const name =(input && input.name ? String(input.name) : '').trim();
+    const name = (input && input.name ? String(input.name) : '').trim();
     const dosage = input && input.dosage ? String(input.dosage) : '';
     const tzShiftPolicy = normalizeTzPolicy(input && input.tz_shift_policy);
 

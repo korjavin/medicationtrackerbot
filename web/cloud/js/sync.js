@@ -11,7 +11,7 @@ import { mergeGamificationJournal } from '../../domain/gamification.js';
 import { mergeIntake, LEDGERCUT_RECORD_ID, LEDGERCUT_RECORD_TYPE } from '../../domain/medintake.js';
 import { mergeSleep, sameBody, isLiveSleepDayRow } from '../../domain/healthsource.js';
 import { mergeTzFloor } from '../../domain/settings.js';
-import { finishStands, mergeWorkoutSession, tiedSessions } from '../../domain/workoutsession.js';
+import { deleteTie, finishStands, mergeWorkoutSession, tiedSessions } from '../../domain/workoutsession.js';
 
 // Task 6: the NK (push notification key) is itself a vault record so every
 // enrolled device converges on the same one via the ordinary oplog, exactly
@@ -586,6 +586,10 @@ const FLOOR_MAX_CLIENT_TS = 1;
 // not only a pending one, so an older bundle's compacted snapshot cannot bury
 // a fuller row this device already pushed; a local winner is re-stamped and
 // queued as a repair. An import replace never sets it.
+// `newerWins` (bd med-m7ts, snapshot bootstrap only): an unsent edit loses to a
+// snapshot copy with a higher clientTs, as it would to that copy's op. Without
+// it, and under an import this store has not seen, it is laid over the new rows
+// and stays queued.
 // `epoch` (bootstrap only): replace nothing and return false when syncEpoch
 // moved on since the caller captured it (bd med-7jgk), or, with importGen in it,
 // when an import replaced the store since that was read (inGen).
@@ -607,7 +611,7 @@ const FLOOR_MAX_CLIENT_TS = 1;
 // `newLog` (local mode only; undefined = never look): to the app's own log these
 // rows are a new store, so the generation changes in the replace's own tx:
 // whenever the store had one, and with true also when it had none.
-export async function replaceAllRecords(input, { reduceAcked = false, epoch, armImport = false, afterLoss = false, newLog, meta = {}, incompleteAt = null, keepNotice = false } = {}) {
+export async function replaceAllRecords(input, { reduceAcked = false, newerWins = false, epoch, armImport = false, afterLoss = false, newLog, meta = {}, incompleteAt = null, keepNotice = false } = {}) {
   // Preserve optimistic copies of not-yet-flushed writes: a snapshot bootstrap
   // (or a compaction re-bootstrap from pullTail) clears the whole store, but
   // pending writes are unsynced local truth the snapshot doesn't contain yet —
@@ -620,12 +624,13 @@ export async function replaceAllRecords(input, { reduceAcked = false, epoch, arm
   // floor above 0, the reminder delivery pref's Generic default at clientTs 1
   // (med-5vy0, web/domain/reminders.js FLOOR_BODIES): it loses to any newer
   // snapshot row (an explicit pref), and still beats the Detailed floor at 0.
-  // ONLY floors are discardable: a real pending edit (a wall-clock clientTs,
-  // never <= FLOOR_MAX_CLIENT_TS) keeps today's behaviour
-  // exactly (overlay wins locally, stays queued) whatever the snapshot
-  // timestamp says, because clock skew / blind concurrent writes leave real
-  // timestamps unordered and a comparison alone can't prove an unsent user
-  // edit stale.
+  // A real pending edit (a wall-clock clientTs, never <= FLOOR_MAX_CLIENT_TS)
+  // follows the kind of replace (bd med-m7ts). Under another device's compaction
+  // (`newerWins`) the higher clientTs wins, as in applyIncoming: laid over a
+  // newer copy it stayed on this device alone, because its op, sent later, loses
+  // everywhere else. Under an import it is laid over the new rows and stays
+  // queued whatever its stamp: a file's stamps say nothing about what was typed
+  // here since.
   const replaced = await withRecordsLock(async () => {
     let records = input;
     let drop = new Set(); // leaves the queue in the replace's own tx, or not at all
@@ -650,12 +655,15 @@ export async function replaceAllRecords(input, { reduceAcked = false, epoch, arm
     const losingPending = queued.filter((p) => drop.has(p.recordId)).map((p) => p.recordId);
     const repairs = [];
     const pendingIds = new Set(pending.map((p) => p.recordId));
-    const here = reduceAcked ? await readAllRecords() : [];
+    const here = reduceAcked || newerWins ? await readAllRecords() : [];
     // A snapshot whose import bump this store does not hold carries a peer's
     // full-vault import it never saw (its bump op is compacted away): replace.
     const bumpOf = (rows) => rows.find((r) => r.recordId === IMPORT_BUMP_RECORD_ID);
     const snapBump = bumpOf(records);
-    const unseenImport = !!snapBump && (bumpOf(here) || {}).clientTs !== snapBump.clientTs;
+    // A store that pulled the bump op alone lacks the `id` the import's own
+    // snapshot gives it (tryForceSnapshot): those rows were not loaded either.
+    const bump = bumpOf(here) || {};
+    const unseenImport = !!snapBump && (bump.clientTs !== snapBump.clientTs || (!!snapBump.id && bump.id !== snapBump.id));
     if (reduceAcked && !unseenImport) {
       for (const r of here) {
         const snap = snapshotById.get(r.recordId);
@@ -686,15 +694,16 @@ export async function replaceAllRecords(input, { reduceAcked = false, epoch, arm
       const snap = snapshotById.get(r.recordId);
       // A semantic-merge type (intake, med-wi09.11) is reduced, not overlaid: a
       // pending row the reducer rules stale leaves the queue like a floored one.
-      // A workout only where a finish decides (bd med-ds3k): between two others
-      // an unsent edit stays, as below, since a stamp can't prove it stale.
-      const policy = snap && (r.recordType !== 'workoutsession' || finishStands(snap, r) || finishStands(r, snap))
+      // A workout only where a finish decides (bd med-ds3k) or a delete at the
+      // same stamp (bd med-m7ts, never re-stamped); any other pair is as below.
+      const tie = snap && r.recordType === 'workoutsession' && deleteTie(snap, r);
+      const policy = snap && (r.recordType !== 'workoutsession' || tie || finishStands(snap, r) || finishStands(r, snap))
         ? MERGE_POLICY[r.recordType] : null;
       if (policy) {
         const won = policy(snap, r);
         if (won === snap) return { lose: true, row: null };
         // A repair type's pending winner must also out-stamp the snapshot.
-        if (REPAIR_TYPES[r.recordType] && won.clientTs <= snap.clientTs) return { lose: false, row: { ...won, clientTs: repairStamp(snap, won, r.recordType) } };
+        if (!tie && REPAIR_TYPES[r.recordType] && won.clientTs <= snap.clientTs) return { lose: false, row: { ...won, clientTs: repairStamp(snap, won, r.recordType) } };
         return { lose: false, row: won };
       }
       // Same grow-only fold as applyIncoming (med-ooeh): the op that carried a
@@ -712,6 +721,11 @@ export async function replaceAllRecords(input, { reduceAcked = false, epoch, arm
       // a real edit, so it keeps that behavior until it flushes.
       if (snap && (r.clientTs <= FLOOR_MAX_CLIENT_TS || derived) && snap.clientTs > r.clientTs) {
         return { lose: true, row: merge ? merge(snap, r) : null };
+      }
+      // A user's edit below the snapshot copy (`newerWins`, bd med-m7ts). A
+      // journal stays queued: its op carries the fields it added to the others.
+      if (snap && newerWins && !unseenImport && snap.clientTs > r.clientTs) {
+        return merge ? { lose: false, row: merge(snap, r) } : { lose: true, row: null };
       }
       return { lose: false, row: merge ? merge(r, snap) : r };
     };
@@ -1290,8 +1304,10 @@ async function applyIncoming(recordType, record, epoch) {
       const lww = lwwWinner(existing, record);
       // At one stamp an old page keeps the row it has, so the winner is lifted
       // above it here too, not only where it arrives (bd med-ds3k).
-      const loser = recordType === 'workoutsession' && existing && tiedSessions(existing, record)
-        ? (merged === existing ? record : existing) : lww;
+      // A delete that wins at one stamp is not (bd med-m7ts).
+      const tied = recordType === 'workoutsession' && existing;
+      const loser = tied && deleteTie(existing, record) ? merged
+        : tied && tiedSessions(existing, record) ? (merged === existing ? record : existing) : lww;
       if (REPAIR_TYPES[recordType] && merged !== loser && !sameBody(merged, loser)) {
         return (await putRepair(recordType, merged, existing, record, epoch)) ? recordType : EPOCH_MOVED;
       }
@@ -1388,6 +1404,7 @@ async function bootstrap(ctx, { reduceAcked = true, epoch, seen, overtaken = fal
     return null;
   };
   await getKData(ctx); // no keys: fail before the fetch
+  const heldBump = await getRecord(IMPORT_BUMP_RECORD_ID); // before another tab can store the one in this snapshot
   let snapRes;
   try {
     snapRes = await timedFetch('/api/sync/snapshot');
@@ -1420,12 +1437,22 @@ async function bootstrap(ctx, { reduceAcked = true, epoch, seen, overtaken = fal
     localLastSeq: seq, lastSnapshotSeq: seq, importBumpSeq: null, integrityErrors: 0, [SYNC_GEN_KEY]: crypto.randomUUID(),
   });
   let records = null;
+  let importUnseen = false;
   let cursor = cursorAt(0); // 204
   if (snapRes.status === 200) {
     const body = await snapRes.json();
     cursor = cursorAt(body.snapshot_seq);
+    // An import whose bump op this store already holds, but not its rows
+    // (pullTail's importLanded): one from an older build has no `id` to tell by.
+    // Read after the fetch, as another tab may have pulled the bump meanwhile. In
+    // a marked store the snapshot at lastSnapshotSeq is the one it could not read.
+    const now = await readMeta();
+    importUnseen = now.importBumpSeq !== null && body.snapshot_seq >= now.importBumpSeq
+      && (body.snapshot_seq > now.lastSnapshotSeq || now.integrityErrors > 0);
     records = await readSnapshot(ctx, body).catch(() => null);
     if (records) {
+      const bump = records.find((r) => r.recordId === IMPORT_BUMP_RECORD_ID);
+      if (bump && bump.clientTs !== heldBump?.clientTs) importUnseen = true;
       if (own) {
         // This import is in it: it did land and only the answer was lost, so
         // there is nothing to tell. In doubt, tell.
@@ -1444,7 +1471,7 @@ async function bootstrap(ctx, { reduceAcked = true, epoch, seen, overtaken = fal
       // spins in a tight fetch loop that never resolves.
       cursor = {
         localLastSeq: Math.max(meta.localLastSeq ?? 0, body.snapshot_seq), lastSnapshotSeq: body.snapshot_seq,
-        importBumpSeq: null, integrityErrors: meta.integrityErrors || 1,
+        importBumpSeq: importUnseen ? now.importBumpSeq : null, integrityErrors: meta.integrityErrors || 1,
       };
       // What the mark does not say: the bulk is here, from before (readHorizonBasis).
       if (pulled && !meta.integrityErrors) cursor.wasWhole = true;
@@ -1452,7 +1479,7 @@ async function bootstrap(ctx, { reduceAcked = true, epoch, seen, overtaken = fal
     }
   }
   try {
-    const landed = records ? await replaceAllRecords(records, { reduceAcked: reduceAcked && !own, epoch, meta: cursor }) : await writeMetaIfEpoch(epoch, cursor);
+    const landed = records ? await replaceAllRecords(records, { reduceAcked: reduceAcked && !own, newerWins: !importUnseen, epoch, meta: cursor }) : await writeMetaIfEpoch(epoch, cursor);
     if (!landed) return null;
     if (refused && records && cursor.importOvertaken === undefined && !giveUp) importProofs += 1;
   } catch (err) {
@@ -1655,13 +1682,14 @@ async function pullTail(ctx) {
           record = null;
           if (recordType === 'inboxkey' && !(await writeMetaIfEpoch(epoch, { inboxKeyUnreadSeq: op.seq }))) return false;
         }
+        // Noted before its row is stored: a bump in the store that is not noted
+        // says that the import's rows are here too (bootstrap, bd med-m7ts).
+        if (recordType === 'importbump' && !(await writeMetaIfEpoch(epoch, { importBumpSeq: op.seq }))) return false;
         const won = record && await applyIncoming(recordType, record, epoch);
         if (won === EPOCH_MOVED) return false;
         if (won) applied.add(won);
         // A pre-wipe pull stops here (bd med-7jgk).
-        if (!(await writeMetaIfEpoch(epoch, recordType === 'importbump'
-          ? { localLastSeq: op.seq, importBumpSeq: op.seq }
-          : { localLastSeq: op.seq }))) return false;
+        if (!(await writeMetaIfEpoch(epoch, { localLastSeq: op.seq }))) return false;
       }
       // tailCaughtUpAt: only here, on the last page of a successful pull — the
       // one moment the mirror provably holds the whole account. hasCaughtUp()
