@@ -53,19 +53,18 @@
     }
 
     // Identity of the card mountCard would paint right now, '' for no card.
-    // The in-progress card is step-derived, so its key carries the remaining
-    // count: "K of N done", the next-dose line and the remaining list all move
-    // when a step falls into the past, with no change to the payload. A plan
-    // with nothing left keys to '' because it is finished in everything but
+    // Both cards are step-derived, so the key carries the remaining count:
+    // "K of N done", the next-dose line, the remaining list and the pending
+    // card's "already past" marks all move when a step falls into the past,
+    // with no change to the payload. An approved plan with nothing left keys to '' because it is finished in everything but
     // name — the shim's materialization sweep flips it to COMPLETED on its own
     // clock and nothing tells this module when, so a tab left open through the
     // final dose must not keep showing an empty in-progress card.
     function renderKey(plan, steps) {
         if (!renderable(plan)) return '';
-        const base = `${plan.id}:${plan.status}`;
-        if (!inProgress(plan)) return base;
         const left = remainingSteps(steps).length;
-        return left === 0 ? '' : `${base}:${left}`;
+        if (inProgress(plan) && left === 0) return '';
+        return `${plan.id}:${plan.status}:${left}`;
     }
 
     function stepTimeMs(step) {
@@ -91,7 +90,7 @@
 
     function formatStepTime(ms, tz) {
         const opts = {
-            hourCycle: 'h23', hour: '2-digit', minute: '2-digit', month: 'short', day: 'numeric'
+            hourCycle: 'h23', hour: '2-digit', minute: '2-digit', weekday: 'short', month: 'short', day: 'numeric'
         };
         try {
             return new Intl.DateTimeFormat('en-US', { ...opts, timeZone: tz }).format(new Date(ms));
@@ -100,6 +99,23 @@
             // dropping the line entirely.
             return new Intl.DateTimeFormat('en-US', opts).format(new Date(ms));
         }
+    }
+
+    // The planner's only remark that is not in the step's own fields
+    // (web/domain/tzplan.js stepsForMedication appends it to the note).
+    const REVIEW_REMARK = 'review manually: gap to first normal dose may be too short';
+
+    // One line of the steps list, built from the step's data: the stored note
+    // has times without a day, also in plans made before this (bd med-dyov).
+    function stepLine(step, plan, allSteps) {
+        const total = allSteps.filter((s) => String(s.medication_id) === String(step.medication_id)).length;
+        const ms = stepTimeMs(step);
+        const when = ms === null
+            ? 'time unknown'
+            : `${formatStepTime(ms, plan.new_tz)} new / ${formatStepTime(ms, plan.old_tz)} old`;
+        const past = ms !== null && ms <= Date.now() ? ' · already past' : '';
+        const remark = String(step.note || '').endsWith(REVIEW_REMARK) ? `; ${REVIEW_REMARK}` : '';
+        return `${step.med_name || 'Medication'}: step ${step.step_number}/${total} — ${when}${past}${remark}`;
     }
 
     function reloadTab() {
@@ -236,7 +252,7 @@
                 : `${remaining.length} ${stepNoun} left`));
             const ul = el('ul', 'wg-tz-plan-card__steps');
             for (const s of remaining) {
-                ul.appendChild(el('li', '', s.note || `step ${s.step_number} at ${s.scheduled_at}`));
+                ul.appendChild(el('li', '', stepLine(s, plan, allSteps)));
             }
             card.appendChild(ul);
         }

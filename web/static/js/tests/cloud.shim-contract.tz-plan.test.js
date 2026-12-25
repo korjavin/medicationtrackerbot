@@ -151,6 +151,77 @@ describe('cloud shim contract — TZ plan banner (features/tz-plan-banner.js ove
     });
 });
 
+describe('TZ plan banner — every step names its day on the new place\'s clock (bd med-dyov)', () => {
+    const NOW = Date.parse('2027-01-01T12:00:00Z'); // a Friday
+    let env;
+
+    afterEach(() => {
+        vi.restoreAllMocks();
+        env.cleanup();
+        env = null;
+    });
+
+    // Seeds one medicine's plan as an older version stored it: the note has
+    // times and no day. steps: [instant, note?]
+    async function mount(steps, overrides = {}, medName = 'Metformin') {
+        env = loadCloudShimFrontendEnv({
+            now: () => Date.now(),
+            seedRecords: {
+                tzplan: [seedPendingPlan({
+                    steps: steps.map(([at, note], i) => ({
+                        medicationId: 1,
+                        medName,
+                        stepNumber: i + 1,
+                        totalSteps: steps.length,
+                        scheduledAtMs: Date.parse(at),
+                        note: note || `${medName} (strict — gradual shift): step ${i + 1}/${steps.length} — 05:00 EST old / 19:00 GMT+9 new`,
+                    })),
+                    ...overrides,
+                })],
+            },
+        });
+        env.window.reloadCurrentTab = vi.fn();
+        vi.spyOn(Date, 'now').mockReturnValue(NOW);
+        vi.spyOn(env.window.Date, 'now').mockReturnValue(NOW);
+        await env.window.TZPlanBanner.refresh();
+        return env.window.TZPlanBanner.mountCard(env.document.createElement('div'));
+    }
+    const lines = (card) => [...card.querySelectorAll('.wg-tz-plan-card__steps li')].map((li) => li.textContent);
+
+    it('a plan stored with the old note: past step marked, Saturday step named, though it is still Friday in the old place', async () => {
+        const card = await mount([['2027-01-01T10:00:00Z'], ['2027-01-01T23:30:00Z']]);
+        expect(lines(card)).toEqual([
+            'Metformin: step 1/2 — Fri, Jan 1, 19:00 new / Fri, Jan 1, 05:00 old · already past',
+            'Metformin: step 2/2 — Sat, Jan 2, 08:30 new / Fri, Jan 1, 18:30 old',
+        ]);
+    });
+
+    it('across the date line the clock reads the same and only the day differs', async () => {
+        const card = await mount([['2027-01-02T18:00:00Z']], { old_tz: 'Pacific/Kiritimati', new_tz: 'Pacific/Honolulu' });
+        expect(lines(card)).toEqual(['Metformin: step 1/1 — Sat, Jan 2, 08:00 new / Sun, Jan 3, 08:00 old']);
+    });
+
+    it('a pending card open while a step passes is repainted with the mark', async () => {
+        await mount([['2027-01-01T12:30:00Z'], ['2027-01-01T23:30:00Z']]);
+        env.window.reloadCurrentTab.mockClear();
+        await env.window.TZPlanBanner.refresh();
+        expect(env.window.reloadCurrentTab).not.toHaveBeenCalled();
+
+        env.window.Date.now.mockReturnValue(NOW + 3600_000);
+        await env.window.TZPlanBanner.refresh();
+        expect(env.window.reloadCurrentTab).toHaveBeenCalledTimes(1);
+        const card = env.window.TZPlanBanner.mountCard(env.document.createElement('div'));
+        expect(lines(card).map((l) => l.endsWith('already past'))).toEqual([true, false]);
+    });
+
+    it('keeps the planner\'s "review manually" remark, and shows a medicine name as text', async () => {
+        const remark = 'review manually: gap to first normal dose may be too short';
+        const card = await mount([['2027-01-01T23:30:00Z', `x: step 1/1 — 18:30 EST old / 08:30 GMT+9 new; ${remark}`]], {}, '<img src=x>');
+        expect(lines(card)).toEqual([`<img src=x>: step 1/1 — Sat, Jan 2, 08:30 new / Fri, Jan 1, 18:30 old; ${remark}`]);
+        expect(card.querySelector('img')).toBeNull();
+    });
+});
+
 describe('cloud shim contract — POST /api/settings returns the planner result (bd med-gjsp)', () => {
     let env;
 
@@ -325,10 +396,12 @@ describe('TZ plan banner — approved plan in progress (bd med-gut.3)', () => {
             .toBe('2 transition doses left');
         const notes = [...card.querySelectorAll('.wg-tz-plan-card__steps li')]
             .map((li) => li.textContent);
+        const when = '\\w{3}, \\w{3} \\d{1,2}, \\d\\d:\\d\\d';
         expect(notes).toEqual([
-            'Lisinopril: step 1/1 — 08:00 EST old / 22:00 JST new',
-            'Metformin: step 2/2 — 09:00 EST old / 23:00 JST new'
+            expect.stringMatching(new RegExp(`^Lisinopril: step 1/1 — ${when} new / ${when} old$`)),
+            expect.stringMatching(new RegExp(`^Metformin: step 2/2 — ${when} new / ${when} old$`))
         ]);
+        expect(details[1]).toMatch(new RegExp(`^Next shifted dose: ${when} · Lisinopril$`));
     });
 
     it('stops rendering once the last step is past; the read itself flips the status', async () => {
