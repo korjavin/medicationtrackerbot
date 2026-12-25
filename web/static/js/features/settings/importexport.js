@@ -638,6 +638,8 @@
         await refreshSyncStopped();
         try {
             syncRetryFailed = await window.CloudVault.retrySync();
+            // null also when the queue still waits, behind other devices' writes or a strip.
+            if (!syncRetryFailed && !(await window.CloudVault.syncStopped({ behindStrip: true }))) safeToast('Syncing again', 'success');
         } catch (e) {
             console.error('Sync retry failed:', e);
             safeToast(e.message || 'Try again failed', 'error');

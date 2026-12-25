@@ -6325,6 +6325,42 @@ describe('Try again on a stopped sync', () => {
     expect(await b.ids(/^(bp|w)-/)).toHaveLength(523);
   }, 30000);
 
+  // Another tab saves an entry right after the retry has read its queue as sent.
+  it.each([
+    ['accepted: sent before sync goes on', false, null, { wedged: false, refused: false, pendingCount: 0 }],
+    ['refused: still stopped', false, 413, { wedged: true, refused: true, pendingCount: 1 }],
+    ['refused, and the queue held only a row without its record', true, 413, { wedged: true, refused: true }],
+  ])('an entry saved at the very end of the retry, %s', async (_what, orphan, answer, want) => {
+    const { server, ctx, a } = await stopped();
+    const tab = await openDb();
+    if (orphan) {
+      await new Promise((resolve) => {
+        const tx = tab.transaction('records', 'readwrite');
+        for (let i = 1; i <= 3; i += 1) tx.objectStore('records').delete(`bp-${i}`);
+        tx.oncomplete = resolve;
+      });
+    }
+    server.appendStatus = null;
+    const real = IDBDatabase.prototype.transaction;
+    let late = 0;
+    vi.spyOn(IDBDatabase.prototype, 'transaction').mockImplementation(function (names, ...rest) {
+      const tx = real.call(this, names, ...rest);
+      if (this !== tab && names === 'pending' && !late && posts(server) === (orphan ? 0 : 1)) {
+        late += 1;
+        const other = real.call(tab, ['records', 'pending'], 'readwrite'); // next in line after this read
+        other.objectStore('records').put({ ...bp('bp-late', 9000), recordType: 'bp' });
+        other.objectStore('pending').put({ recordId: 'bp-late', recordType: 'bp', token: 'late' });
+        server.appendStatus = answer && (() => answer);
+      }
+      return tx;
+    });
+    const status = await a.sync.retryStoppedSync(ctx);
+    expect(late).toBe(1);
+    expect(status).toMatchObject(want);
+    expect(server.tags().includes('bp:bp-late')).toBe(!answer);
+    tab.close();
+  });
+
   it('another device keeps writing in between: still stopped, but not said to be refused', async () => {
     const { server, ctx, a } = await stopped();
     server.appendStatus = null;
@@ -6348,12 +6384,16 @@ describe('Try again on a stopped sync', () => {
     expect(await a.sync.retryStoppedSync(ctx)).toMatchObject({ wedged: false, offline: false, pendingCount: 0 });
   });
 
-  it('nothing left to send: sync just goes on', async () => {
+  it.each([
+    ['on Try again', (a, ctx) => a.sync.retryStoppedSync(ctx)],
+    ['by itself at the next open', (a, ctx) => a.sync.pullOnOpen(ctx)],
+  ])('nothing left to send: sync just goes on, %s', async (_what, go) => {
     const { server, ctx, a } = await stopped();
     const db = await openDb();
     await new Promise((resolve) => { const tx = db.transaction('pending', 'readwrite'); tx.objectStore('pending').clear(); tx.oncomplete = resolve; });
     db.close();
-    expect(await a.sync.retryStoppedSync(ctx)).toMatchObject({ wedged: false, writeError: null });
+    await go(a, ctx);
+    expect(await a.sync.getSyncStatus(ctx)).toMatchObject({ wedged: false, writeError: null });
     expect(posts(server)).toBe(0);
   });
 

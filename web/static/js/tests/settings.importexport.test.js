@@ -767,6 +767,7 @@ describe('Settings → Import/Export section', () => {
                 'That didn’t work: the server refused them again. They’re still on this device.'],
         ])('%s: says why and what to do; a refused try says so and offers feedback', async (why, words, failed) => {
             await stopped(why);
+            env.window.safeToast = vi.fn();
             await vi.waitFor(() => expect(node('').hidden).toBe(false));
             expect(said()).toBe(words);
             expect(errorText()).toBe('');
@@ -786,8 +787,25 @@ describe('Settings → Import/Export section', () => {
             node('-retry').click(); // the old error goes while it sends
             await vi.waitFor(() => expect(node('-retry').textContent).toBe('Sending…'));
             expect(errorText()).toBe('');
+            expect(env.window.safeToast).not.toHaveBeenCalled();
             answer(null);
             await vi.waitFor(() => expect(node('').hidden).toBe(true));
+            expect(env.window.safeToast.mock.calls).toEqual([['Syncing again', 'success']]);
+        });
+
+        it('no "Syncing again" while entries still wait, also when a strip hides the note', async () => {
+            await stopped('refused');
+            env.window.safeToast = vi.fn();
+            env.window.CloudVault.retrySync = vi.fn(async () => null); // other devices kept writing
+            for (const shown of ['refused', null]) {
+                env.window.CloudVault.syncStopped = vi.fn(async (o) => (o?.behindStrip ? 'refused' : shown));
+                node('-retry').click();
+                await vi.waitFor(() => expect(env.window.CloudVault.syncStopped).toHaveBeenCalledWith({ behindStrip: true }));
+                await new Promise((resolve) => setTimeout(resolve, 0));
+                expect(node('').hidden).toBe(!shown);
+            }
+            expect(env.window.CloudVault.retrySync).toHaveBeenCalledTimes(2);
+            expect(env.window.safeToast).not.toHaveBeenCalled();
         });
 
         it('offline: no feedback; without a feedback recipient a refusal does not mention it', async () => {

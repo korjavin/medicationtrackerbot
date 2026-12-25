@@ -2009,14 +2009,37 @@ function flushPending(ctx, opts) {
 }
 
 const WRITES_OK = { writeError: null, writeErrorStreak: 0, syncWedged: false };
+// Ends the pause (bd med-ggsf) unless the queue holds a row that is not in
+// `seen`: one transaction, so an entry saved in the meantime, by another tab
+// too, is sent first. False = there is such a row, or the store was reset.
+async function endPause(epoch, seen) {
+  const tokens = new Map(seen.map((p) => [p.recordId, p.token]));
+  const held = await withTx(['pending', 'sync_meta'], (tx) => {
+    const meta = tx.objectStore('sync_meta');
+    const out = inGen(meta, epoch, () => {
+      const rows = tx.objectStore('pending').getAll();
+      rows.onsuccess = () => {
+        out.more = rows.result.some((p) => !tokens.has(p.recordId) || tokens.get(p.recordId) !== p.token);
+        if (!out.more) for (const [key, value] of Object.entries(WRITES_OK)) meta.put(value, key);
+      };
+    });
+    return out;
+  });
+  return held.ok && !held.more;
+}
 async function flushPendingUnlocked(ctx, { pastWedge = false } = {}) {
   // A wedged device stops re-posting the doomed batch (med-0ol.7): after
   // WRITE_ERROR_BUDGET consecutive permanent errors, syncing pauses until the
   // user taps Try again (pastWedge, retryStoppedSync), restores or resets.
   // Writes still queue durably to 'pending' — nothing is lost — but we no
   // longer re-POST a batch the server will keep refusing.
-  const { syncWedged: wasWedged } = await readMeta();
-  if (wasWedged && !pastWedge) return false;
+  let { syncWedged: wasWedged } = await readMeta();
+  // With nothing waiting there is nothing to pause for: another tab sent the
+  // rest, or the page died right after the last batch of a Try again.
+  if (wasWedged && !pastWedge) {
+    if (!(await endPause(await captureEpoch(), []))) return false;
+    wasWedged = false;
+  }
   // Writer gate hit earlier this page load: re-posting gets the same 426.
   if (updateRequired) return false;
   // The last pull could not store a change (bd med-w614): get past it first.
@@ -2056,7 +2079,7 @@ async function flushPendingUnlocked(ctx, { pastWedge = false } = {}) {
       // Compact once the whole backlog has landed, not per chunk — a per-chunk
       // snapshot would re-gzip+re-upload the entire (growing) store on every
       // 500-op boundary of a bulk import, the very amplification med-0ol.2 is about.
-      if (wasWedged) await writeMetaIfEpoch(epoch, WRITES_OK); // all sent: only now the pause ends
+      if (wasWedged && !(await endPause(epoch, pending))) continue; // all sent: only now the pause ends
       if (flushedAny) await maybeSnapshot(ctx);
       return true; // nothing left to flush — confirmed
     }
@@ -2101,7 +2124,7 @@ async function flushPendingUnlocked(ctx, { pastWedge = false } = {}) {
     if (ops.length === 0) {
       // Every remaining 'pending' row referenced a deleted record — nothing to
       // send (matches the pre-chunk behaviour: vacuously confirmed).
-      if (wasWedged) await writeMetaIfEpoch(epoch, WRITES_OK);
+      if (wasWedged && !(await endPause(epoch, pending))) continue;
       if (flushedAny) await maybeSnapshot(ctx);
       return true;
     }

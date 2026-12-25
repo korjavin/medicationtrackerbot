@@ -16,7 +16,7 @@ invariants:
   - Being offline, one refused entry, an expired sign-in or a needed update does not show it
   - A refused "Try again" says so, and every entry is still on A
   - The reset dialog offers a backup first and deletes nothing when that is tapped
-  - Once there is room, "Try again" removes both notes, and B shows every entry once in its last version
+  - Once there is room, "Try again" says "Syncing again" and removes both notes, and B shows every entry once in its last version
   - A device without an account never shows any of this
 covered_by:
   web: web/cloud/js/tests/sync.test.js # the sync part; today.render.test.js and settings.importexport.test.js pin the notes and the dialog
