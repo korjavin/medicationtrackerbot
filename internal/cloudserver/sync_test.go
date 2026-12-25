@@ -233,6 +233,63 @@ func TestSyncAPI_SnapshotCompaction(t *testing.T) {
 	}
 }
 
+// TestSyncAPI_ImportBumpNeedsHeader (bd med-y5xo): an outdated page's import
+// bump is refused before anything is stored; its ordinary ops and snapshots,
+// and the bump of a page that sends the header, still work.
+func TestSyncAPI_ImportBumpNeedsHeader(t *testing.T) {
+	h, host, claimToken := newTestSyncHandler(t, 0)
+	session := registerAndGetSession(t, h, host, claimToken)
+	bump := opWire{RecordTypeTag: "importbump:importbump", Nonce: []byte("n"), CT: []byte("bump")}
+	note := opWire{RecordTypeTag: "note:1", Nonce: []byte("n"), CT: []byte("note")}
+
+	resp, _ := postOpsBatch(t, h, host, session, []opWire{note, bump})
+	var refused map[string]string
+	if err := json.NewDecoder(resp.Body).Decode(&refused); err != nil {
+		t.Fatalf("decode refusal: %v", err)
+	}
+	if resp.StatusCode != http.StatusUpgradeRequired || refused["error"] != "update_required" {
+		t.Fatalf("bump without the header: status = %d, body %v, want 426 update_required", resp.StatusCode, refused)
+	}
+	if page := getOpsPage(t, h, host, session, "?since=0"); len(page.Ops) != 0 {
+		t.Fatalf("refused batch stored %+v", page.Ops)
+	}
+
+	if resp, _ := postOpsBatch(t, h, host, session, []opWire{note}); resp.StatusCode != http.StatusOK {
+		t.Fatalf("ordinary op without the header: status = %d, want 200", resp.StatusCode)
+	}
+	if resp := putSnapshot(t, h, host, session, putSnapshotRequest{SnapshotSeq: 1, Nonce: []byte("n"), CT: []byte("s")}); resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("ordinary snapshot without the header: status = %d, want 204", resp.StatusCode)
+	}
+
+	body, _ := json.Marshal(postOpsRequest{Ops: []opWire{bump}})
+	req := httptest.NewRequest(http.MethodPost, "/api/sync/ops", bytes.NewReader(body))
+	req.Host = host
+	req.AddCookie(session)
+	req.Header.Set("X-Import", "2")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("bump with the header: status = %d, want 200", rec.Code)
+	}
+}
+
+// TestSyncAPI_SnapshotAnswersFloor (bd med-y5xo): an upload at or below the
+// floor is ignored with a success answer, so the answer names the floor.
+func TestSyncAPI_SnapshotAnswersFloor(t *testing.T) {
+	h, host, claimToken := newTestSyncHandler(t, 0)
+	session := registerAndGetSession(t, h, host, claimToken)
+	note := opWire{RecordTypeTag: "note:1", Nonce: []byte("n"), CT: []byte("note")}
+	if resp, _ := postOpsBatch(t, h, host, session, []opWire{note, note, note}); resp.StatusCode != http.StatusOK {
+		t.Fatalf("post ops: status = %d", resp.StatusCode)
+	}
+	for _, seq := range []int64{3, 2} { // the second one is ignored
+		resp := putSnapshot(t, h, host, session, putSnapshotRequest{SnapshotSeq: seq, Nonce: []byte("n"), CT: []byte("s")})
+		if resp.StatusCode != http.StatusNoContent || resp.Header.Get("X-Snapshot-Floor") != "3" {
+			t.Fatalf("snapshot at %d: status = %d, floor = %q, want 204 and 3", seq, resp.StatusCode, resp.Header.Get("X-Snapshot-Floor"))
+		}
+	}
+}
+
 // TestSyncAPI_SnapshotCompressRoundTrip guards the compress-before-encrypt
 // snapshot format at its real server boundary (the size caps). The server
 // treats ct as opaque bytes, so the client's gzip(JSON) ciphertext must POST

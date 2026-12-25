@@ -23,6 +23,10 @@ export function syncServer() {
     opsDown: false, // GET /api/sync/ops answers 503
     snapshotStatus: 0, // non-zero: POST /api/sync/snapshot is refused with it
     snapshotGarbled: false, // GET /api/sync/snapshot answers a ciphertext nobody can decrypt
+    old: false, // the build before bd med-y5xo: no X-Import gate, no X-Snapshot-Floor
+    loseSnapshotAnswer: false, // POST /api/sync/snapshot is stored, its answer never arrives
+    beforeAppend: null, // async (post) => …, runs right before POST /api/sync/ops stores
+    bumps: 0, // import bumps accepted
     requests: [], // 'GET ops', 'POST snapshot', … in order
     snapshots: [], // the seqs of the snapshots that landed
     tags: () => ops.map((o) => o.record_type_tag),
@@ -31,6 +35,10 @@ export function syncServer() {
       const post = init?.method === 'POST' ? JSON.parse(init.body) : null;
       s.requests.push(`${post ? 'POST' : 'GET'} ${u.pathname.split('/').pop()}`);
       if (u.pathname === '/api/sync/ops' && post) {
+        const bump = post.ops.some((op) => op.record_type_tag.startsWith('importbump:'));
+        if (bump && !s.old && new Headers(init.headers).get('X-Import') !== '2') return json({ error: 'update_required' }, 426);
+        if (bump) s.bumps += 1;
+        await s.beforeAppend?.(post);
         const assigned = post.ops.map((op) => { lastSeq += 1; ops.push({ ...op, seq: lastSeq }); return lastSeq; });
         return json({ assigned });
       }
@@ -48,7 +56,8 @@ export function syncServer() {
           s.snapshots.push(post.snapshot_seq);
           ops = ops.filter((o) => o.seq > post.snapshot_seq);
         }
-        return new Response(null, { status: 204 });
+        if (s.loseSnapshotAnswer) throw new TypeError('connection lost'); // stored, never answered
+        return new Response(null, { status: 204, headers: s.old ? {} : { 'X-Snapshot-Floor': String(snapshot.snapshot_seq) } });
       }
       if (u.pathname === '/api/sync/snapshot') return snapshot ? json(s.snapshotGarbled ? { ...snapshot, ct: btoa('garbled ciphertext') } : snapshot) : new Response(null, { status: 204 });
       throw new Error(`unexpected fetch ${url}`);
@@ -58,10 +67,10 @@ export function syncServer() {
 }
 
 // One device: its own IndexedDB and its own sync.js instance. Devices are used
-// in turn: call use() before going back to one.
-export async function device(server, ctx) {
+// in turn: call use() before going back to one. With the `idb` of an earlier
+// one it is that device after a page reload.
+export async function device(server, ctx, idb = new IDBFactory()) {
   vi.resetModules();
-  const idb = new IDBFactory();
   vi.stubGlobal('indexedDB', idb);
   vi.stubGlobal('IDBKeyRange', IDBKeyRange);
   vi.stubGlobal('BroadcastChannel', undefined); // tabs of one device only
@@ -69,7 +78,8 @@ export async function device(server, ctx) {
   const sync = await import('../../sync.js');
   return {
     sync,
-    use: () => vi.stubGlobal('indexedDB', idb),
+    idb,
+    use:() => vi.stubGlobal('indexedDB', idb),
     // The live record ids that match `pattern`, sorted.
     ids: async (pattern) => (await sync.readAllLiveRecords(ctx)).map((r) => r.recordId).filter((id) => pattern.test(id)).sort(),
   };
@@ -86,8 +96,14 @@ export function failRecordPut(id, times = Infinity) {
     const req = realPut.call(this, value, ...rest);
     if (left && this.name === 'records' && value?.recordId === id) {
       left -= 1;
-      this.transaction.abort();
+      this.transaction._abort('QuotaExceededError'); // sets tx.error, which abort() does not
     }
     return req;
   });
+}
+
+// Uploads this device's store as the account: an import that adds nothing.
+export async function uploadStore(sync, ctx) {
+  await sync.replaceAllRecords((here) => ({ records: here }), { armImport: true });
+  return sync.forceSnapshot(ctx);
 }
