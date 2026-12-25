@@ -2257,6 +2257,37 @@ describe('"Sync has stopped"', () => {
         expect(shown()).toBe(false);
     });
 
+    // bd med-pzc6: CloudVault.restoreRefused(), { paused, … } or null.
+    it('a restore the server refused has words of its own, unless entries are refused too', async () => {
+        await setup(null);
+        const words = () => note().querySelector('.wg-note__body > span').textContent;
+        let restore = { paused: false };
+        env.window.CloudVault.restoreRefused = async () => restore;
+        await moveTo(null);
+        expect(shown()).toBe(true);
+        expect(words()).toBe('The backup you restored is only on this device. Your other devices don’t have those records.');
+        await moveTo('full');
+        expect(words()).toMatch(/^Sync has stopped. What you log now is only on this device./);
+        restore = { paused: true };
+        await moveTo('refused');
+        expect(words()).toBe('Sync has stopped. What you log here doesn’t reach your other devices, and what you log there doesn’t show here. Telegram may remind you of doses you’ve already taken here. Doses you confirmed in Telegram, from a notification or on another device may still look due here, so check before you take one.');
+        paint();
+        expect(words()).toMatch(/what you log there doesn’t show here/); // at once
+        // An older read that ends late does not paint over a newer one.
+        let late;
+        env.window.CloudVault.restoreRefused = () => new Promise((resolve) => { late = resolve; });
+        env.document.dispatchEvent(new env.window.CustomEvent('sync:status'));
+        await vi.waitFor(() => expect(late).toBeTypeOf('function'));
+        env.window.CloudVault.restoreRefused = async () => restore;
+        await moveTo('refused');
+        late(null);
+        await flush();
+        expect(words()).toMatch(/what you log there doesn’t show here/);
+        restore = null;
+        await moveTo(null);
+        expect(shown()).toBe(false);
+    });
+
     it('What to do opens Backup & import', async () => {
         await setup('full');
         env.window.switchTab = vi.fn();
