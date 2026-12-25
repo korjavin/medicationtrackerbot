@@ -612,13 +612,16 @@ const TG_NOTHING_SAVED_TEXT = 'Nothing new was saved. It may already be recorded
 // The model's answer without the app's own lines: only the app may say them (bd
 // med-wedn). Also with other spaces, bold, or without the emoji; then only as a
 // sentence of its own, or "can be updated in the app" would lose its end.
-const APP_LINES = [TG_ALREADY_TEXT, TG_ONCE, TG_SAVED_LINE, TG_NOTHING_LINE, TG_NO_RECORD_LINE].map((line) => {
+// Every repeat is bounded, or a long run of "_" would take quadratic time.
+const APP_LINES = [TG_ALREADY_TEXT, TG_ONCE, TG_SAVED_LINE, TG_NOTHING_LINE, TG_NO_RECORD_LINE, TG_NOT_SAVED_TEXT, TG_UNSURE_TEXT, TG_NOTHING_SAVED_TEXT].map((line) => {
   const gap = '[\\s\\u200B*_]';
   const words = line.replace(/[✅ℹ\uFE0F]/gu, '').trim().replace(/\.$/, '').split(' ')
-    .map((w) => w.replace(/[.]/g, '\\.').replace("'", "['’]")).join(`${gap}+`);
+    .map((w) => w.replace(/[.]/g, '\\.').replace("'", "['’]")).join(`${gap}{1,9}`);
   const end = '[.!*_]*';
-  return new RegExp(`[✅ℹ]\\uFE0F?${gap}*${words}(?![\\p{L}\\p{N}])${end}|(^|[\\n.!?…:;)\\]"*_>-])${gap}*${words}(?:[.!]${end}|[*_]*(?=\\s*(?:\\n|$)))`, 'giu');
+  return new RegExp(`[✅ℹ]\\uFE0F?${gap}{0,9}${words}(?![\\p{L}\\p{N}])${end}|(^|[\\n.!?…:;)\\]"*_>-])${gap}{0,9}${words}(?:[.!]${end}|[*_]*(?=\\s*(?:\\n|$)))`, 'giu');
 });
+// "✅ Done." only at the start of a line: "Monday: ✅ Done" may be a real answer.
+APP_LINES.push(/(^|\n)[\s\u200B*_]{0,9}✅[\s\u200B*_]{0,9}Done(?:[*_]{0,9}[.!][.!*_]{0,9}|[*_]{0,9}(?=[^\S\n]{0,9}(?:\n|$)))/giu);
 const withoutAppLines = (text) => APP_LINES.reduce((t, re) => t.replace(re, (_m, before) => before || ''), text)
   .replace(/\n{3,}/g, '\n\n').trim();
 
@@ -1354,6 +1357,7 @@ export async function applyTGText(event, eventId, { agent, records, verbosity = 
     });
     // After the marker: a page that dies here loses a memory, not its answer.
     if (remember) await remember(text).catch((e) => console.warn('[inbox] could not store the conversation', e));
+    await stopIfReset(run);
     await reply(text, ...rest);
   };
 
@@ -1454,11 +1458,16 @@ export async function applyTGText(event, eventId, { agent, records, verbosity = 
   const verdict = savedVerdict(run, verbosity, await repeatedDoses(run, records));
   const own = verdict.fixed ? '' : withoutAppLines(answer || '');
   const nothing = verdict.nothing ? (run.preference && TG_NO_RECORD_LINE) || TG_NOTHING_LINE : '';
+  // The app, not the model, says whether something was stored. An empty answer to
+  // nothing stored is "Not saved".
+  const said = verdict.text.startsWith(TG_DONE_TEXT) || verdict.fixed ? ''
+    : ((answer || '').trim() || run.preference ? nothing : '') || (nothing ? '' : verdict.text);
   // What the next message's model reads: its own words also under generic, where
-  // the sent text says too little to understand "the evening one". The app's text
-  // instead where that overruled them, and its line below them when nothing was
-  // stored, or a made-up "logged" would be the truth an hour long (bd med-wedn).
-  remember = async (sent) => agent.remember?.(event.text, own ? own + (nothing && `\n\n${nothing}`) : sent, run.sentMs);
+  // the sent text says too little to understand "the evening one", with the app's
+  // line below them, or a made-up "logged" would be the truth an hour long (bd
+  // med-wedn). The app's text instead where that overruled them. No line for a
+  // save: the turns have no tool calls, so it would teach the model to claim one.
+  remember = async (sent) => agent.remember?.(event.text, own ? own + (said && `\n\n${said}`) : sent, run.sentMs);
   const question = verdict.text === TG_NOT_SAVED_TEXT && await earlyQuestion(run, { records, verbosity, nowMs: now(), timeZone });
   if (question) {
     await finalReply(question);
@@ -1480,13 +1489,12 @@ export async function applyTGText(event, eventId, { agent, records, verbosity = 
     return;
   }
 
-  // The app, not the model, says whether something was stored: the answer is cut
-  // first, the line never. An empty answer to nothing stored is "Not saved".
+  // The answer is cut first, the app's line never.
   const line = (early && early + once) || {
     [TG_DONE_TEXT]: TG_SAVED_LINE,
     [TG_DONE_TEXT + TG_ONCE]: TG_SAVED_LINE + TG_ONCE,
     [TG_ALREADY_TEXT]: TG_ALREADY_TEXT,
-  }[verdict.text] || ((answer || '').trim() || run.preference ? nothing : '') || (verdict.fixed || nothing ? '' : verdict.text);
+  }[verdict.text] || said;
   if (line) {
     const tail = `\n\n${line}`;
     const room = MAX_REPLY_RUNES - [...tail].length;

@@ -376,7 +376,7 @@ export const PRIVACY_MANIFEST = [
       'web/cloud/js/tg-agent.js:205',
       'web/cloud/js/inbox-apply.js:106',
       'web/cloud/js/inbox-apply.js:125',
-      'web/cloud/js/inbox-apply.js:1186',
+      'web/cloud/js/inbox-apply.js:1189',
       'web/cloud/js/aiclient.js:1001',
       'web/cloud/js/health-import.js:27',
     ],

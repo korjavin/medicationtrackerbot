@@ -2791,6 +2791,10 @@ describe('inbox-apply.js — the assistant says Done only when it saved (med-w6g
         ['the line that nothing changed, a curly apostrophe', 'Hi! Your message didn’t change anything in the app.', 'Hi!'],
         ['that line with its emoji', `${NOTHING_LINE} Hello!`, 'Hello!'],
         ['the record line', `Hello!\n${NO_RECORD_LINE}`, 'Hello!'],
+        ['"Done" with its emoji', '✅ Done.\nAnything else?', 'Anything else?'],
+        ['a list of what is done stays', 'Monday: ✅ Done\nTuesday: open', 'Monday: ✅ Done Tuesday: open'],
+        ['the text for a failure', `Hm. ${NOT_SAVED_TEXT}`, 'Hm.'],
+        ['the text for a doubt', `Hm.\n${UNSURE_TEXT}`, 'Hm.'],
         ['ordinary words stay', 'Your weight can be updated in the app. The plan was updated in the app settings.', 'Your weight can be updated in the app. The plan was updated in the app settings.'],
     ])('the model cannot write the app\'s own lines: %s', async (_name, answer, kept) => {
         const flat = (x) => x.replace(/\s+/g, ' ');
@@ -3195,6 +3199,15 @@ describe('inbox-apply.js — the assistant says Done only when it saved (med-w6g
         const t = setup([turn(finish), say('Noted')], { verbosity: 'detailed', seedMore });
         await t.send();
         expectReply(t.editReply, `Noted\n\n${UNSURE_TEXT}`);
+        expect(await remembered(t)).toEqual([`Noted\n\n${UNSURE_TEXT}`]);
+    });
+
+    it('a very long answer of marks is looked through at once', async () => {
+        const t = setup([say('_\n'.repeat(50000) + 'x')], { verbosity: 'detailed' });
+        const started = performance.now();
+        await t.send();
+        expect(performance.now() - started).toBeLessThan(3000);
+        expect(t.editReply.mock.calls[0][1].endsWith(NOTHING_LINE)).toBe(true);
     });
 
     // "Morning and evening pill", and the model sends the morning one twice.
@@ -4628,6 +4641,19 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
                 expect(await p.pass()).toEqual({ applied: 1, failed: 0 });
                 expect(p.replies()).toEqual([DONE_TEXT]);
                 expect(await p.taken()).toEqual([PLANNED]);
+            });
+
+            it('a reset while the conversation is stored: no answer', async () => {
+                const p = await offline([done()]);
+                p.uploads = true;
+                const { put } = p.records;
+                p.records.put = async (type, record) => {
+                    if (type === 'tgchat') p.wiped = true;
+                    return put(type, record);
+                };
+                expect(await p.pass()).toEqual(HELD);
+                expect(p.wiped).toBe(true);
+                expect(p.replies()).toEqual([]);
             });
         });
 
