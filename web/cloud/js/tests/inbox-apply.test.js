@@ -2863,7 +2863,7 @@ describe('inbox-apply.js — the assistant says Done only when it saved (med-w6g
     it.each([
         ['a refused meal, then a different meal', [turn(write('food.log.create', { name: 'soup', eaten_at: SLOT_ISO, weight: 300 })), turn(write('food.log.create', { name: 'eggs', eaten_at: SLOT_ISO, weight: 100, calories: 155 }))]],
         ['a refused reading, then a different reading', [turn(bp({ systolic: 150, diastolic: undefined })), turn(bp())]],
-        ['the morning dose refused, then the evening dose of the same medication', [turn({ ...write('medications.log_past', { medication_id: 'med-a', taken_at: SLOT_ISO }), intent: '' }), turn(write('medications.log_past', { medication_id: 'med-a', taken_at: new Date((SLOT_UNIX + 43200) * 1000).toISOString() }))]],
+        ['the midnight dose refused, then the 2:00 dose of the same medication', [turn({ ...write('medications.log_past', { medication_id: 'med-a', taken_at: SLOT_ISO }), intent: '' }), turn(write('medications.log_past', { medication_id: 'med-a', taken_at: new Date((SLOT_UNIX + 7200) * 1000).toISOString() }))]],
         // A corrected argument may be another request, so it is uncertain too.
         ['a reading without a value, then complete', [turn(bp({ diastolic: undefined })), turn(bp())]],
         ['a dose without its action, then with it', [turn(write('medications.doses.act', { occ_ids: [DOSE_A] })), turn(take(DOSE_A))]],
@@ -2948,6 +2948,70 @@ describe('inbox-apply.js — the assistant says Done only when it saved (med-w6g
         const [{ content }] = JSON.parse(chat[1].body).messages;
         expect(content).toMatch(/as-needed medicine[^\n]*medications\.log_past/);
         expect(content).toMatch(/scheduled dose as taken or skipped, call medications\.doses\.act/);
+    });
+
+    // The message is read at midnight in Halifax: "at 11 pm" sent as today's 23:00
+    // is still ahead and refused (bd med-ls9g). Only the same clock time on
+    // another day makes it good, one save for each refusal.
+    describe('a time refused as still ahead', () => {
+        const prn = { recordId: 'med-prn', deleted: false, name: 'Ibuprofen', dosage: '200mg', schedule: '{"type":"as_needed"}', inventory_count: 10 };
+        const other = { ...prn, recordId: 'med-prn2', name: 'Aspirin' };
+        const dose = (taken_at, medication_id = 'med-prn') => write('medications.log_past', { medication_id, taken_at });
+        const retime = (...times) => write('medications.intake.update', { updates: times.map((taken_at, i) => ({ id: [DOSE_A, DOSE_B][i], status: 'TAKEN', taken_at })) });
+        const timed = (taken_at) => write('medications.doses.act', { occ_ids: [DOSE_A], action: 'take', taken_at });
+        const AHEAD = 'today 23:00';
+        const RIGHT = 'yesterday 23:00';
+
+        it.each(both.flatMap((v) => [
+            [v, 'a dose, then the day before', [turn(dose(AHEAD)), turn(dose(RIGHT))], 1],
+            [v, 'a dose, refused as local time, saved with Z', [turn(dose(AHEAD)), turn(dose('2026-01-01T03:00:00Z'))], 1],
+            [v, 'a dose, refused with Z, saved as local time', [turn(dose('2026-01-02T03:00:00Z')), turn(dose('2025-12-31T23:00'))], 1],
+            [v, 'a dose, refused for a day in summer time', [turn(dose('2026-07-01T23:00')), turn(dose(RIGHT))], 1],
+            [v, 'two doses at the same time, both repeated', [turn(dose(AHEAD), dose(AHEAD)), turn(dose(RIGHT), dose(RIGHT))], 2],
+            [v, 'two doses, each refused and then saved', [turn(dose(AHEAD)), turn(dose(RIGHT)), turn(dose(AHEAD)), turn(dose(RIGHT))], 2],
+            [v, 'a reading', [turn(bp({ measured_at: AHEAD })), turn(bp({ measured_at: RIGHT }))], 0],
+            [v, 'a reading, sent again with "now"', [turn(bp({ measured_at: AHEAD })), turn(bp({ measured_at: 'now' }))], 0],
+            [v, 'a planned dose, sent again with "now"', [turn(timed(AHEAD)), turn(timed('now'))], 0],
+            [v, 'a planned dose, sent again without a time', [turn(timed(AHEAD)), turn(take(DOSE_A))], 0],
+            [v, 'two readings, one sent again with "now", the other with its time', [turn(bp({ measured_at: AHEAD }), bp({ measured_at: 'today 22:00' })), turn(bp({ measured_at: 'now' }), bp({ measured_at: RIGHT }))], 0],
+            [v, 'two planned doses in one call', [turn(retime(RIGHT, AHEAD)), turn(retime(RIGHT, RIGHT))], 0],
+        ]))('and saved with the same clock time is saved (%s): %s', async (verbosity, _name, script, doses) => {
+            const t = setup([...script, say('Noted')], { verbosity, seedMore: { medication: [...seed().medication, prn, other], settings: [{ recordId: 'settings', deleted: false, timezone: 'America/Halifax' }] } });
+            await t.send();
+            expectReply(t.editReply, verbosity === 'generic' ? DONE_TEXT : `Noted\n\n${SAVED_LINE}`);
+            const mine = (await t.records.list('intake')).filter((r) => r.medication_id === 'med-prn');
+            expect(mine.map((r) => r.taken_at)).toEqual(Array(doses).fill('2026-01-01T03:00:00.000Z'));
+        });
+
+        it.each(both.flatMap((v) => [
+            [v, 'never repeated', [turn(dose(AHEAD))], NOT_SAVED_TEXT],
+            [v, 'another clock time saved', [turn(dose(AHEAD)), turn(dose('yesterday 08:00'))]],
+            [v, 'the same time of another medicine saved', [turn(dose(AHEAD)), turn(dose(RIGHT, 'med-prn2'))]],
+            [v, 'two refused, one repeated', [turn(dose(AHEAD), dose(AHEAD)), turn(dose(RIGHT))]],
+            [v, 'two refused, one sent again with "now"', [turn(dose(AHEAD), dose(AHEAD)), turn(dose('now'))]],
+            [v, 'two refused at different times, one sent again with "now"', [turn(dose(AHEAD), dose('today 22:00')), turn(dose('now'))]],
+            [v, 'three refused at different times, two sent again with "now"', [turn(dose(AHEAD), dose('today 22:00'), dose('today 21:00')), turn(dose('now'), dose('now'))]],
+            [v, 'three refused, one saved twice and one with "now"', [turn(dose(AHEAD), dose('today 22:00'), dose('today 21:00')), turn(dose('now'), dose(RIGHT), dose(RIGHT))]],
+            [v, 'two refused, then "now" and a time that was not refused', [turn(dose(AHEAD), dose('today 22:00')), turn(dose('now'), dose('yesterday 08:00'))]],
+            [v, 'two readings refused, then "now" and a time that was not refused', [turn(bp({ measured_at: AHEAD }), bp({ measured_at: 'today 22:00' })), turn(bp({ measured_at: 'now' }), bp({ measured_at: 'yesterday 08:00' }))]],
+            [v, 'the same in separate steps', [turn(dose(AHEAD)), turn(dose('today 22:00')), turn(dose('now'))]],
+            [v, 'two readings refused in separate steps, one sent again with "now"', [turn(bp({ measured_at: AHEAD })), turn(bp({ measured_at: 'today 22:00' })), turn(bp({ measured_at: 'now' }))]],
+            [v, 'two readings refused at different times, one sent again with "now"', [turn(bp({ measured_at: AHEAD }), bp({ measured_at: 'today 22:00' })), turn(bp({ measured_at: 'now' }))]],
+            [v, 'refused next to another taken now', [turn(dose(AHEAD), dose('now'))]],
+            [v, 'another reading saved with "now"', [turn(bp({ measured_at: AHEAD })), turn(bp({ measured_at: 'now', systolic: 150 }))]],
+            [v, 'two refused one after the other, one saved', [turn(dose(AHEAD)), turn(dose(AHEAD)), turn(dose(RIGHT))]],
+            [v, 'refused next to one that lacks its intent, one saved', [turn(dose(AHEAD), { ...dose(RIGHT), intent: '' }), turn(dose(RIGHT))]],
+            [v, 'refused, then one that lacks its intent, one saved', [turn(dose(AHEAD)), turn({ ...dose(RIGHT), intent: '' }), turn(dose(RIGHT))]],
+            [v, 'one that lacks its intent, then refused, one saved', [turn({ ...dose(RIGHT), intent: '' }), turn(dose(AHEAD)), turn(dose(RIGHT))]],
+            [v, 'the other dose of the call moved to another day', [turn(retime(RIGHT, AHEAD)), turn(retime('2025-12-30T23:00', RIGHT))]],
+            [v, 'some seconds apart', [turn(dose('2026-01-01T23:00:01')), turn(dose('2025-12-31T23:00:59'))]],
+            [v, 'saved in the same step', [turn(dose(AHEAD), dose(RIGHT))]],
+            [v, 'a reading with another value saved', [turn(bp({ measured_at: AHEAD })), turn(bp({ measured_at: RIGHT, systolic: 150 }))]],
+        ]))('stays uncertain (%s): %s', async (verbosity, _name, script, text = UNSURE_TEXT) => {
+            const t = setup([...script, say('All logged!')], { verbosity, seedMore: { medication: [...seed().medication, prn, other], settings: [{ recordId: 'settings', deleted: false, timezone: 'America/Halifax' }] } });
+            await t.send();
+            expectReply(t.editReply, text);
+        });
     });
 
     // The record says the opposite of the message: never "already recorded".

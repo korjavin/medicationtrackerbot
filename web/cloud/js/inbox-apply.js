@@ -20,6 +20,7 @@
 //     confirmation WE composed — the relay forwards that string verbatim, the
 //     same contract it already has for outbound reminder text.
 import { createIntakeDomain, dosesAtInstant, PLANNED_MEDICINE } from '../../domain/medintake.js';
+import { localDateTimeParts } from '../../domain/medschedule.js';
 import { loadLineage, settledInLineage } from '../../domain/lineage.js';
 import { createBPDomain } from '../../domain/bp.js';
 import { createWeightDomain } from '../../domain/weight.js';
@@ -619,6 +620,25 @@ const canonicalArgs = (args) => JSON.stringify(args, (key, v) => {
     ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, v[k]])) : v;
 });
 
+// Call `o`'s arguments, but each time that call `c` was refused for (it was still
+// ahead) is only a clock time in the person's zone, without its day. No time is
+// "now"; with `allNow` every one of them is.
+function argsButDay(o, c, allNow) {
+  const [input, ...updates] = [o.input, ...(Array.isArray(o.input.updates) ? o.input.updates : [])].map((row, i) => {
+    const out = { ...row };
+    for (const { name } of c.ahead.filter((a) => a.row === i)) {
+      const ms = Date.parse(out[name]);
+      if (allNow || !out[name] || String(out[name]).trim().toLowerCase() === 'now') out[name] = 'now';
+      else if (!Number.isNaN(ms)) {
+        const { hour, minute } = localDateTimeParts(ms, c.timeZone);
+        out[name] = `${hour}:${minute}:${ms % 60000}`;
+      }
+    }
+    return out;
+  });
+  return canonicalArgs([o.pathParams, updates.length ? { ...input, updates } : input]);
+}
+
 // noteTGEvent files one agent event on the running message. Reads are ignored;
 // a write call ends up as
 //   saved  — it resolved, stored something and reported no failed item
@@ -670,6 +690,7 @@ function noteTGEvent(event) {
     round, op, outcome, conflict, idle, doses, args: canonicalArgs([request.path_params, input]), inApp,
     takes: op === LOG_PAST || (takeOrSkip && input.action !== 'skip'), medId: String(input.medication_id), takenAt: input.taken_at,
     refused: !!error && error.code === PLANNED_MEDICINE,
+    ahead: error ? error.ahead : undefined, pathParams: request.path_params, input, timeZone: request.timeZone,
   });
 }
 
@@ -729,6 +750,8 @@ async function repeatedDoses(run, records) {
 // request. Identical calls of one round need as many saves. A repeat, in a later
 // round, of a call that had saved is fine when it found nothing left to store
 // (the same workout status twice); one that failed may be a second entry, lost.
+// One difference is allowed: a time refused as still ahead ("today 23:00" sent
+// at 00:30) is made good by the same clock time on another day, one save each.
 const inPlace = (c) => c.outcome === 'saved' || c.outcome === 'already';
 
 // takenAfter: the doses of its medicine that calls of later rounds took, new or
@@ -761,10 +784,30 @@ function takenInstead(calls, c) {
   return planned.size + extra >= wanted.size;
 }
 
+// savedOnAnotherDay: a call refused for a time still ahead, and every failed call
+// that differs from it only in that time, has a save of its own in a later round:
+// one with the same clock time, or one with "now", which the refusal asks for.
+function savedOnAnotherDay(calls, c) {
+  const now = argsButDay(c, c, true);
+  const alike = calls.filter((o) => o.op === c.op && argsButDay(o, c, true) === now);
+  return alike.every((o) => {
+    if (inPlace(o)) return true;
+    const missing = { [now]: 0 }; // per clock time: failed calls less later saves
+    for (const x of alike.filter((y) => y.round >= o.round)) {
+      const key = argsButDay(x, c);
+      const saved = x.outcome === 'saved' && x.round > o.round;
+      missing[key] = (missing[key] || 0) + (saved ? -1 : Number(!inPlace(x)));
+    }
+    const { [now]: nows, ...others } = missing;
+    return Object.values(others).reduce((n, m) => n + Math.max(0, m), nows) <= 0;
+  });
+}
+
 function unsavedCalls(calls) {
   return calls.filter((c) => {
     if (inPlace(c)) return false;
     if (c.refused) return !takenInstead(calls, c);
+    if (c.ahead) return !savedOnAnotherDay(calls, c);
     const same = calls.filter((o) => o.op === c.op && o.args === c.args);
     if (c.idle && same.some((o) => o.outcome === 'saved' && o.round < c.round)) return false;
     return same.filter((o) => o.outcome === 'saved' && o.round > c.round).length

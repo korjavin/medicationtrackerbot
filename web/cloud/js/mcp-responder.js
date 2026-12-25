@@ -49,6 +49,15 @@ function withCloudParams(op) {
 const LOCAL_TIME_HINT = 'Pass a clock time the user says as said, without Z or offset: "today 12:00", "yesterday 23:30" '
   + 'or "2026-12-24T12:00". The app applies their time zone; never convert it yourself. Use Z only for a time you work '
   + 'out from current_time ("an hour ago").';
+
+// A medicine's start and end hold a day as well as a moment: the edit form reads
+// their date part, the dose plan the instant. A bare day is 00:00 UTC, so as an
+// end it drops that day's doses. Every other time field is a moment.
+const COURSE_HINTS = {
+  start_date: 'Pass the first day as said, without Z or offset: "2026-12-31T00:00".',
+  end_date: 'Pass the last day with its end, without Z or offset: "2026-12-31T23:59". A bare day ends the course before that day\'s doses.',
+};
+const timeHint = (name) => COURSE_HINTS[name] || LOCAL_TIME_HINT;
 const DATE_TIME_KEYWORDS = ['rfc3339', 'iso8601', 'iso 8601', 'timestamp'];
 
 function withLocalTimeHint(schema) {
@@ -57,7 +66,7 @@ function withLocalTimeHint(schema) {
   for (const [name, prop] of Object.entries(schema.properties)) {
     if (prop.items) properties[name] = { ...prop, items: withLocalTimeHint(prop.items) };
     else if (isDateField(name, prop) && !isDateOnly(prop)) {
-      properties[name] = { ...prop, description: `${prop.description ? `${prop.description.replace(/\.$/, '')}. ` : ''}${LOCAL_TIME_HINT}` };
+      properties[name] = { ...prop, description: `${prop.description ? `${prop.description.replace(/\.$/, '')}. ` : ''}${timeHint(name)}` };
     } else properties[name] = prop;
   }
   return { ...schema, properties };
@@ -517,14 +526,39 @@ function isRealDay(day) {
 // A time or bare date to pass on as sent.
 const isReadable = (raw) => INSTANT_OR_DAY.test(raw) && isRealDay(raw.slice(0, 10)) && !Number.isNaN(Date.parse(raw));
 
-function resolveZoneless(value, nowMs, timeZone) {
+// keepDay: the said day and time with that date's offset, for COURSE_HINTS; else
+// the same instant in UTC.
+function resolveZoneless(value, nowMs, timeZone, keepDay) {
   const day = DAY_AND_TIME.exec(value);
   const said = day
     ? `${resolveToken(RELATIVE_DATE_DAYS[day[1].toLowerCase()], true, nowMs, timeZone)}T${day[2].padStart(5, '0')}`
     : value;
   const m = ZONELESS_TIME.exec(said);
   const wallMs = m && isRealDay(m[1]) ? Date.parse(`${m[1]}T${m[2]}Z`) : NaN;
-  return Number.isNaN(wallMs) ? undefined : new Date(localWallToUtcMs(wallMs, timeZone)).toISOString();
+  if (Number.isNaN(wallMs)) return undefined;
+  const utcMs = localWallToUtcMs(wallMs, timeZone);
+  if (!keepDay) return new Date(utcMs).toISOString();
+  const offset = Math.round((wallMs - utcMs) / 60000);
+  const hhmm = new Date(Math.abs(offset) * 60000).toISOString().slice(11, 16);
+  return `${m[1]}T${m[2]}${offset < 0 ? '-' : '+'}${hhmm}`;
+}
+
+// The fields that hold something which has happened. Not eaten_at: a meal may be
+// logged ahead. The margin is for an AI app whose clock runs ahead of this one.
+const PAST_FIELDS = ['taken_at', 'measured_at'];
+const AHEAD_MARGIN_MS = 5 * 60 * 1000;
+
+// Which of them are still ahead: { row, name }, row 0 is the input itself, 1 the
+// first of updates[]. A bare date counts as the person's day. A row that stores
+// no such time (a skipped dose, a snooze) is left out.
+function timesAhead(op, input, nowMs, timeZone) {
+  if (op.id === 'medications.doses.act' && ['skip', 'snooze', 'undo'].includes(input.action)) return [];
+  const today = resolveToken(0, true, nowMs, timeZone);
+  const isAhead = (time) => (/^\d{4}-\d{2}-\d{2}$/.test(time) ? time > today
+    : new Date(time).getTime() > nowMs + AHEAD_MARGIN_MS);
+  return [input, ...(Array.isArray(input.updates) ? input.updates : [])]
+    .flatMap((r, row) => (isPlainObject(r) && (!row || !r.status || r.status === 'TAKEN')
+      ? PAST_FIELDS.filter((name) => isAhead(r[name])).map((name) => ({ row, name })) : []));
 }
 
 // normalizeRelativeDates returns a repaired copy of the merged input plus one
@@ -558,15 +592,19 @@ export function normalizeRelativeDates(op, input, nowMs, timeZone) {
     if (!prop || !isDateField(name, prop)) continue;
     if (typeof raw !== 'string') continue;
     const value = raw.trim();
-    const days = RELATIVE_DATE_DAYS[value.toLowerCase()];
+    const course = Boolean(COURSE_HINTS[name]);
+    // Today's date for a dose or reading means "today": as 00:00 UTC it would
+    // still be ahead in the morning east of UTC.
+    const isToday = PAST_FIELDS.includes(name) && value === resolveToken(0, true, nowMs, timeZone);
+    const days = isToday ? 0 : RELATIVE_DATE_DAYS[value.toLowerCase()];
     if (days !== undefined) {
-      out[name] = resolveToken(days, isDateOnly(prop), nowMs, timeZone);
+      out[name] = resolveToken(days, course || isDateOnly(prop), nowMs, timeZone);
       notes.push(`resolved relative date ${name}="${raw}" to "${out[name]}" using the device clock`);
       continue;
     }
-    const iso = isDateOnly(prop) ? undefined : resolveZoneless(value, nowMs, timeZone);
+    const iso = isDateOnly(prop) ? undefined : resolveZoneless(value, nowMs, timeZone, course);
     if (iso === undefined) {
-      if (value && !isDateOnly(prop) && !isReadable(raw)) unread.push(`${name}="${raw}"`);
+      if (value && !isDateOnly(prop) && !isReadable(raw)) unread.push({ text: `${name}="${raw}"`, hint: timeHint(name) });
       continue;
     }
     out[name] = said[name] = iso;
@@ -638,10 +676,11 @@ export function createDispatcher({ router, now = Date.now }) {
       // Repair-then-validate, in that order, so a field the normalizer just
       // rewrote isn't reported as malformed (call.go:96-121). Both stages are
       // warn-only: a mismatch never blocks the call.
-      const { input, said, notes, unread } = normalizeRelativeDates(op, mergeInput(p.params, p.body), now(), await accountTimeZone());
+      const timeZone = await accountTimeZone();
+      const { input, said, notes, unread } = normalizeRelativeDates(op, mergeInput(p.params, p.body), now(), timeZone);
       // The caller's request gets the local times as UTC too, before any refusal
-      // below: inbox-apply.js compares calls and their dose times by it.
-      if (params) Object.assign(params, { params: said, body: {} });
+      // below: inbox-apply.js compares calls and their dose times by it, in that zone.
+      if (params) Object.assign(params, { params: said, body: {}, timeZone });
 
       // Absent mode means read-only: reads are the safe default.
       const mode = p.mode == null || p.mode === '' ? MODE_READ_ONLY : String(p.mode);
@@ -676,7 +715,15 @@ export function createDispatcher({ router, now = Date.now }) {
         // Same for a time nobody can read ("today 1pm"): the BP and weight rows
         // would keep the words, a meal would silently get the present time.
         if (unread.length) {
-          throw new MCPError(-32602, `write op "${op.id}" rejected, nothing was stored: cannot read ${unread.join(', ')}. ${LOCAL_TIME_HINT}`);
+          throw new MCPError(-32602, `write op "${op.id}" rejected, nothing was stored: cannot read ${unread.map((u) => u.text).join(', ')}. `
+            + [...new Set(unread.map((u) => u.hint))].join(' '));
+        }
+        // Shortly after midnight a model that takes the UTC date for the person's
+        // sends last evening's dose as "today 23:00".
+        const ahead = timesAhead(op, input, now(), timeZone);
+        if (ahead.length) {
+          throw Object.assign(new MCPError(-32602, `write op "${op.id}" rejected, nothing was stored: ${[...new Set(ahead.map((a) => a.name))].join(', ')} is still ahead for the user. `
+            + 'If they mean the evening that has just passed, send "yesterday HH:MM"; if it happened just now, send "now".'), { ahead });
         }
         const missing = requiredMissing(op, input);
         if (missing.length) {
