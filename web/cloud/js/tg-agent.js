@@ -105,7 +105,7 @@ const NOOP_HISTORY = { get: async () => [], append: async () => {} };
 //
 // checkIn is awaited before every model step, before every mcp_call (reading a
 // meal is an AI request of its own) and before the agent itself stores a
-// preference or the conversation; it throws when this run must stop because
+// preference or ends; it throws when this run must stop because
 // another page has the message (bd med-w6gx.62). After a tool swallowed such an
 // error, the next step's checkIn throws again.
 export function createTGAgent({ chat: askModel, dispatcher, prefs = NOOP_PREFS, history = NOOP_HISTORY, maxRounds = DEFAULT_MAX_ROUNDS, onEvent = () => {}, checkIn = async () => {} }) {
@@ -189,11 +189,9 @@ export function createTGAgent({ chat: askModel, dispatcher, prefs = NOOP_PREFS, 
       { role: 'user', content: userText },
     ];
 
-    // A blank answer carries nothing forward, so it is not worth a turn.
-    // Checked in even then: the caller is about to send the reply.
+    // Checked in once more: the caller is about to send the reply.
     const finish = async (answer) => {
       await checkIn();
-      if (answer) await history.append(userText, answer, atMs);
       return answer;
     };
 
@@ -217,5 +215,9 @@ export function createTGAgent({ chat: askModel, dispatcher, prefs = NOOP_PREFS, 
     return finish((final && final.content ? String(final.content) : '').trim());
   }
 
-  return { run };
+  // The caller stores the exchange, once it knows what was really saved: the
+  // model's own answer may claim something else (bd med-wedn).
+  const remember = (userText, answer, atMs) => history.append(userText, answer, atMs);
+
+  return { run, remember };
 }
