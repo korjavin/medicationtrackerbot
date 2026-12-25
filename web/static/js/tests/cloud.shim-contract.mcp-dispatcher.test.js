@@ -119,8 +119,9 @@ describe.each(['voice', 'MCP'])('an assistant logs a dose of a planned medicine 
         const DAY = 86400000;
         const FULL = { archived: true, supplement: true, start_date: iso(at(0) - 9 * DAY), end_date: iso(at(0) + 9 * DAY), pack_size: 28, tz_shift_policy: 'strict' };
         const stored = async () => (await env.records.list('medication')).find((m) => m.recordId === 1);
+        const update = (params) => handleRequest(dispatcher, { jsonrpc: '2.0', id: 1, method: 'mcp_call', params: { op: 'medications.update', mode: 'write', intent: 'the person said so', path_params: { id: 1 }, params } });
         const change = async (params) => {
-            const { result, error } = await handleRequest(dispatcher, { jsonrpc: '2.0', id: 1, method: 'mcp_call', params: { op: 'medications.update', mode: 'write', intent: 'the person said so', path_params: { id: 1 }, params } });
+            const { result, error } = await update(params);
             expect(error).toBeUndefined();
             return result.result;
         };
@@ -173,6 +174,60 @@ describe.each(['voice', 'MCP'])('an assistant logs a dose of a planned medicine 
             const { error } = await call('medications.create', { name: 'Metformin', dosage: '1g', schedule });
             expect(error?.message).toContain('Nothing was saved: schedule must be a JSON-encoded string');
             expect(await env.records.list('medication')).toEqual(medicines);
+        });
+
+        // bd med-8tj5: a schedule the planner cannot use was stored and never rang,
+        // or rang at another time ("25:00" at 01:00).
+        const json = (type, times, days) => JSON.stringify({ type, times, days });
+        // In a loop: a page per example is more than the test worker's memory holds.
+        const UNPLANNABLE = [
+            '', '08:00,20:00', '08:00, 20:00', 'daily at 9', '9am', '25:00', '24:00', '09:60', '09:0x', '0x:10', '-1:00', ' 9:00', '09:00:30',
+            'null', '5', '[]', '"09:00"', '{}',
+            '{"times":["09:00"]}', json('Daily', ['09:00']), json('monthly', ['09:00']),
+            json('daily'), json('daily', []), json('daily', '09:00'), json('daily', [900]),
+            ...['9am', '', '25:00', '09:0x', '09.30', '08:00, 20:00', '09:00:30'].map((t) => json('daily', ['08:00', t])),
+            ...[['09:00'], '09:00', 900, { length: 0 }].map((times) => json('as_needed', times)), json('as_needed', [], ['Mon']),
+            json('daily', ['09:00'], [1, 4]), json('daily', ['09:00'], 'Mon'),
+            json('weekly', ['09:00']), json('weekly', ['09:00'], []), json('weekly', [], [1]), json('weekly', ['09:00', '9pm'], [1]),
+            ...['Mon', '1', 7, -1, 1.5, null].map((d) => json('weekly', ['09:00'], [1, d])),
+        ];
+        it('a schedule the app cannot plan is refused, new or changed, and nothing is stored', async () => {
+            const rows = () => Promise.all(['medication', 'medsched', 'stock'].map((type) => env.records.list(type)));
+            const was = await rows();
+            for (const schedule of UNPLANNABLE) {
+                const refused = [await call('medications.create', { name: 'Metformin', dosage: '1g', schedule })];
+                if (schedule) refused.push(await update({ dosage: '20mg', schedule })); // '' is left out
+                for (const { error, result } of refused) {
+                    expect(result, schedule).toBeUndefined();
+                    expect(error.message, schedule).toMatch(/^Nothing was saved: schedule must be a JSON-encoded string/);
+                    expect(error.message).toContain('{"type":"daily","times":["09:00","21:00"]}');
+                    expect(error.message).toContain('{"type":"weekly","days":[1,4],"times":["09:00"]}');
+                }
+                expect(await rows(), schedule).toEqual(was);
+            }
+        });
+
+        it.each([
+            ['9:00', '09:00'], ['09:00:00', '09:00'], ['09:00', '09:00'],
+            [json('daily', ['9:00', '21:00:00']), json('daily', ['09:00', '21:00'])],
+            [json('daily', ['09:00'], [0, 1, 2, 3, 4, 5, 6]), json('daily', ['09:00'], [0, 1, 2, 3, 4, 5, 6])],
+            [json('weekly', ['9:00'], [2]), json('weekly', ['09:00'], [2])],
+            ['{ "type": "daily", "times": ["09:00"] }', '{ "type": "daily", "times": ["09:00"] }'],
+        ])('a clear time is stored as HH:MM and planned, new or changed: %s', async (schedule, text) => {
+            const { result: { result: { id } } } = await call('medications.create', { name: 'Metformin', dosage: '1g', schedule });
+            await change({ schedule, archived: false });
+            const list = await env.records.list('medication');
+            expect([id, 1].map((m) => list.find((r) => r.recordId === m).schedule)).toEqual([text, text]);
+            const morning = { from: iso(at(33)), to: iso(at(33)) }; // Tuesday 09:00
+            const planned = (await call('medications.doses.list', morning)).result.result;
+            expect(planned.map((d) => d.medId).sort()).toEqual([1, id]);
+        });
+
+        // Archive, "Stop tracking" and the editor send every field.
+        it.each(['', '08:00, 20:00', '9:00', json('daily', ['25:00']), json('weekly', ['09:00'], ['Mon'])])('the stored schedule sent back as it is stays, whatever it is: %j', async (schedule) => {
+            await env.records.put('medication', { ...before, archived: false, schedule });
+            expect((await change({ schedule, archived: true })).changed).toEqual([{ field: 'archived', old: false, new: true }]);
+            expect(await stored()).toMatchObject({ schedule, archived: true });
         });
 
         // bd med-lfmh: an empty count was tracked at 0, shown as out of stock.
