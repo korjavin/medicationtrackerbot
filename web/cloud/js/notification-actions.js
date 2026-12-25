@@ -34,6 +34,8 @@ const measureTag = (a) => (typeof a.tag === 'string' ? MEASURE_TAG_RE.exec(a.tag
 
 // The reason a queued press is refused, or '' when it is well formed. nowUnix:
 // the drain's clock, the bound of a press time (a clock ahead is clamped).
+// The rules of a Take stand once more in the Android shell (Notifications.isTake: what its
+// widget counts as taken); both read tests/fixtures/queued-takes.json. Change them together.
 export function refuseReason(a, nowUnix = Infinity) {
   if (!a || typeof a !== 'object') return 'not_object';
   if (typeof a.id !== 'string' || !ID_RE.test(a.id)) return 'bad_id';

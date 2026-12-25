@@ -536,19 +536,19 @@ section, url}`, the last one the "Open the app to keep reminders running" notice
 - **Not in v1:** Confirm/Snooze actions. The web copy around the toggle still
   says iPhone/iOS Settings.
 
-### Today widget (bd med-3p2h.2)
+### Today widget (bd med-3p2h.2, med-3p2h.3)
 
 A home-screen widget, 4 x 2 and resizable to 2 x 2 or taller, with today's open doses
 ([`TodayWidget.kt`](../android/app/src/main/java/com/example/medtracker/TodayWidget.kt) stores, draws
 and re-arms; [`WidgetList.kt`](../android/app/src/main/java/com/example/medtracker/WidgetList.kt) is
 the grammar and the pure list → frame function; states WD1-WD16 in
-[`screens-meds-widget.html`](design/claude-design/ui_kits/app-v2/screens-meds-widget.html)). Display
-only so far: a tap opens the app on Today.
+[`screens-meds-widget.html`](design/claude-design/ui_kits/app-v2/screens-meds-widget.html)). A
+tap beside the button opens the app on Today.
 
 - **`widget.set {v: 1, generatedAtUnix, timeZone, fixedZone?, rules, days}`** → `{stored}`. `stored: false`: no
   widget on the home screen, or this vault has sent no `notifications.schedule` since the last
   clear, or the phone has no room for the list; nothing is kept, the old list included, so a full
-  phone shows "Open Med Tracker" until a list fits (deleting needs no room; storage that refuses to
+  phone shows "Open the app to see today's doses" until a list fits (deleting needs no room; storage that refuses to
   delete and to write alike can bring the old list back with the next process). Any breach of the grammar, or a list older than the stored one, answers
   `refused` and the stored list stays. A stored list more than 5 minutes ahead of the phone's clock
   (the clock was corrected since) refuses nothing: the next list is taken. Unknown item kinds are
@@ -557,7 +557,27 @@ only so far: a tap opens the app on Today.
   credential-encrypted storage (nothing opens it before the first unlock), outside the backup
   rules, and exists only while a widget does. Removing the last widget deletes it, also at the next
   app start when that broadcast was missed; `Notifications.clear` deletes it and redraws every
-  widget as "Open Med Tracker"; a widget that fails there never stops the wipe. Logs carry the state, counts and times only.
+  widget as "Open Med Tracker"; a widget that fails there never stops the wipe. The first
+  `notifications.schedule` after that redraws them as "Open the app to see today's doses", until the list comes. Logs carry the state, counts and times only.
+- **Take** (from a dose's time on) saves the press for one minute in `shared_prefs/widget-presses.xml`; **Undo**
+  (ignored in its first second) only forgets it. Then it goes through `Notifications.press`, the
+  notification buttons' path, with the time of the tap: never the vault, the page, the network or a second
+  queue. It goes earlier when the app is in front and asks for the presses, after a boot, when the last widget is
+  removed, or when the clock was set back. The row leaves once the press is on the queue's disk; until a
+  newer list arrives the widget counts the dose as taken. A list of the same second as the page's acknowledgement does not end
+  that; if it still has the dose open, the shell asks the live page for one more list a second later. A reminder of exactly those doses does not ring in the minute.
+- **Phone full at the end of the minute:** the press stays with its time, the row says "phone full, not
+  saved yet" (past midnight too, and never "All done today" with it), and every later hand-over tries
+  again. So does a Take that finds the queue at its 50: no other press is dropped for it, the row says "open the
+  app to save it", and the next acknowledged press makes room. It ends when a hand-over works, a new list has the dose taken or skipped, or the vault is
+  closed or another one opened; never by age. **Full at the tap:** nothing is saved, the dose stays open and the app opens on it.
+- **Log** (four hours after the dose's time, or from 40 waiting presses on: the queue drops its oldest at 50)
+  opens the app at the dose's link and writes nothing.
+- **Store of the presses:** same storage and backup rules as the list. Only `Notifications.clear` deletes a
+  press that is still waiting; dropping the list, a full phone and removing the last widget do not.
+- **Acknowledged Takes:** noted beside the list before they leave the queue. A note that cannot be written leaves
+  them there; the page's next replay of the same press writes nothing. A Take
+  the page refuses (`refuseReason`) counts nowhere on the widget and leaves the queue without a note.
 - **Honest states:** a list that does not cover today or was made for another time zone shows "Open
   the app to see today's doses", without names or a count. Zones compare by their rules: the page
   and Android may name one zone differently.
@@ -568,7 +588,7 @@ only so far: a tap opens the app on Today.
 - **Redraw without the app:** one inexact `setAndAllowWhileIdle` alarm at the next moment the frame
   changes, `TIMEZONE_CHANGED`, `TIME_SET`, and every 30 minutes as a backstop.
 - **Colours** follow the phone's theme (`res/values*/widget.xml`); the app itself stays dark only.
-- **QA:** `android-qa` scenario `today-widget`, on the debug-only `QaWidgetHost` instead of a launcher.
+- **QA:** `android-qa` scenarios `today-widget` and `widget-take`, on the debug-only `QaWidgetHost` instead of a launcher.
 
 ### Native push (FCM) (bd med-erq1.5)
 
@@ -888,7 +908,7 @@ stays the acceptance device.
 gh workflow run android-qa.yml --ref <branch> -f scenario=all            # or firstrun, native-screens, native-dark, native-lock, native-fontscale, back-exit, back-stack, claim-page, not-found, external-link, authn-probe, local-smoke, smoke, reminders-offline, local-visual, local-app, local-backup, local-spike, local-to-cloud, local-to-cloud-seamless, move-ops
 # Also: core-local, meds-focus (testscenarios meds-focus-whole-slot) and offline-account (in all; offline-account claims its own invite, no retry); degraded-boot, update-banner, update-resume, eu-register, notifications-no-ask (standalone, one invite, no retry).
 # B3: file-backup and local-lock (invite-free, in all); file-backup-age is standalone and adds encrypted export/restore. health-connect stays standalone.
-# today-widget is standalone and invite-free: it moves the clock and the time zone.
+# today-widget and widget-take are standalone: they move the clock (today-widget the time zone too, widget-take claims the invite).
 # food-photo is standalone: it clears the app and checks the Food Photo and Gallery paths.
 gh workflow run android-qa.yml --ref <branch> -f scenario=firstrun -f font_scale=1.3 -f dark=true -f landscape=true
 gh run download <run-id> -n android-qa-<scenario> -D /tmp/qa             # then Read the PNGs
@@ -1713,7 +1733,7 @@ and `<device-transfer>`) and the same list in
 Everything else is **out**: every account origin's WebView data (decrypted
 records, the warm-unlock key — cloud mode's posture is unchanged), the shared
 `Local Storage` leveldb (all origins write it), every other prefs file
-(`shell` = account host, `diag` = PII log, `reminders`, `widget` = medicine names, `health` anchors,
+(`shell` = account host, `diag` = PII log, `reminders`, `widget` and `widget-presses` = medicine names, `health` anchors,
 `wg_local_state` = `local.state`, so a restored phone starts at `none`), and
 the local → cloud move stash (`no_backup/move/`, bd med-nt9p.32.17 — the
 platform never backs up `no_backup/` either). So
@@ -2287,7 +2307,7 @@ Twin of iOS `Shell.swift` (bd med-o7zq.5, .9), in
   (gates, stash, kept into local mode, take/clear, `local.reset`, `open()`).
 
   Both modes: `ping`, `chrome`, `diag.append`, `diag.read` (replies the same text Copy diagnostics copies: redacted device header plus the stored log, with legacy `health … error <Class>: <message>` text cut by `Diag.scrub`; bd med-vjxz.2), `notifications.*`, `health.*`,
-  `widget.set` ([Today widget](#today-widget-bd-med-3p2h2)),
+  `widget.set` ([Today widget](#today-widget-bd-med-3p2h2-med-3p2h3)),
   `invite.pending` / `invite.clear` / `clipboard.read` ([Invite links](#the-shell-bd-med-nt9p5)),
   `app.openSettings` (no args → `true` once launched; bd med-r1j2.19: the camera-denied
   *Allow camera in Settings*, `media-capture.js` `openSettings`) — this app's page in system
