@@ -4550,6 +4550,27 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
                 expect(told).toContain(`Due already and not taken: ${at(SLOT_UNIX - 8.5 * 3600)}, planned for`);
             });
 
+            it('the model gets no sentence to pass on (tell_user): the app writes it itself', async () => {
+                let told = '';
+                const p = await run([early(), (messages) => { told = messages.at(-1).content; return done(); }], { records: await vaultAt() });
+                expect(await ids(p)).toEqual([at(EVENING)]);
+                expect(told).toContain('"updated":1');
+                expect(told).not.toContain('tell_user');
+            });
+
+            // bd med-68au
+            it.each([
+                ['and the model stops', [], NOT_SAVED_TEXT, []],
+                ['then sent again as "TAKEN": the careful answer', ['TAKEN'], UNSURE_TEXT, [PLANNED]],
+            ])('an update with the status "taken" stores nothing, whatever the model says, %s', async (_name, then, text, doses) => {
+                const records = await vaultAt();
+                const update = (status) => call('medications.intake.update', { updates: [{ id: PLANNED, status }] });
+                const p = await run([...['taken', ...then].map(update), { content: 'Logged your dose!' }], { records });
+                expect(p.replies()).toEqual([text]);
+                expect((await records.list('intake')).map((r) => [r.recordId, r.status])).toEqual(doses.map((id) => [id, 'TAKEN']));
+                expect(await p.stock()).toBe(30 - doses.length);
+            });
+
             it('a snoozed dose counts as due', async () => {
                 const records = await vaultAt();
                 await records.put('intake', { recordId: PLANNED, clientTs: 1, deleted: false, medication_id: 'med-a', scheduled_at: SLOT_ISO, taken_at: null, status: 'PENDING', snoozed_until: iso(SLOT_UNIX + 10 * 3600), source: 'schedule' });
