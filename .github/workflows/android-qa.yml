@@ -27,7 +27,6 @@ jobs:
       - name: The two finished APKs, unchanged
         env:
           GH_TOKEN: ${{ github.token }}
-          # the build run's copy expires; keep-old re-uploads the same bytes, hash checked below either way
           OLD_RUN: '50380117494'
           OLD_NAME: medtracker-release-apk
         run: |
@@ -42,12 +41,6 @@ jobs:
           done
           cmp old.cert new.cert && echo "same signing certificate" >> "$GITHUB_STEP_SUMMARY"
           echo "PKG=$("$bt/aapt2" dump badging new/app-release.apk | sed -n "s/^package: name='\([^']*\)'.*/\1/p")" >> "$GITHUB_ENV"
-      - if: strategy.job-index == 0
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: old-2040-apk
-          path: ${{ runner.temp }}/old/app-release.apk
-          retention-days: 7
       - name: Free runner disk
         run: sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android/sdk/ndk /opt/hostedtoolcache/CodeQL /usr/local/.ghcup
       - name: Enable KVM
