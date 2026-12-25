@@ -487,6 +487,7 @@ window.MedTrackerCloudReady = (async function boot() {
     // apishim modules) so an apishim/sync load error can't masquerade as a
     // locked device.
     let ctx;
+    let drainInboxNow = () => {}; // set once the inbox block below has run
     try {
         const { warmUnlock } = await import('/js/unlock.js');
         ctx = await warmUnlock();
@@ -520,6 +521,10 @@ window.MedTrackerCloudReady = (async function boot() {
     // vault never carries — nk, voice provisioning) and forces one snapshot upload
     // so other devices re-bootstrap. Lazy dynamic imports keep this off the
     // boot critical path.
+    const stoppedBy = (st, { behindStrip = false } = {}) => {
+        if (!st.wedged || (!behindStrip && (st.authExpired || st.updateRequired))) return null;
+        return st.writeError?.status === 413 ? 'full' : 'refused';
+    };
     window.CloudVault = {
         async exportAll({ includeSecrets = true } = {}) {
             const [{ readAllRawRecords }, { recordsToVault }] = await Promise.all([
@@ -726,6 +731,33 @@ window.MedTrackerCloudReady = (async function boot() {
             // store: evict again, converted or deferred (bd med-1qds).
             await evictTags(allRecordTags(), window);
             return { upload };
+        },
+        // Why this device has stopped sending (bd med-ggsf), or null: 'full' =
+        // the account is full, 'refused' = the server refused the entries. Only
+        // the durable pause counts, not offline or one refusal; an expired
+        // sign-in and a needed update have their own strip. { behindStrip: true }
+        // tells of the stop then too: a reset deletes the entries all the same.
+        async syncStopped(opts) {
+            const { getSyncStatus } = await import('/js/sync.js');
+            return stoppedBy(await getSyncStatus(ctx), opts);
+        },
+        // Try again: what stopped it this time ('offline', also on a server error, 'device-full', 'full' or
+        // 'refused'), else null; whether syncing works again is syncStopped().
+        async retrySync() {
+            const { retryStoppedSync, requestDrain } = await import('/js/sync.js');
+            const st = await retryStoppedSync(ctx);
+            const cause = stoppedBy(st);
+            // The doses just sent: the reminders another device uploaded without them.
+            if (!st.wedged) {
+                import('/js/reminders.js').then((m) => m.scheduleReminderRecompute(ctx)).catch((e) => console.error('[cloud-boot] reminder recompute failed', e));
+                // Doses confirmed in Telegram meanwhile: the poll waits up to a minute after a stop.
+                requestDrain(ctx);
+                drainInboxNow();
+            }
+            if (!cause) return null;
+            if (st.offline) return 'offline';
+            if (st.storeFailed) return 'device-full';
+            return st.refused ? cause : null; // null: others kept writing in between, the rest still waits
         },
         async resetLocalSync() {
             // Local only: the messages waiting on the server stay (bd med-rxhu).
@@ -1138,10 +1170,12 @@ window.MedTrackerCloudReady = (async function boot() {
                 .then((m) => m.scheduleReminderRecompute(ctx))
                 .catch((e) => console.error('[cloud-boot] reminder recompute failed', e));
         };
+        // Today and Backup & import ask CloudVault.syncStopped again (bd med-ggsf).
+        const syncStatusMoved = () => globalThis.document?.dispatchEvent?.(new CustomEvent('sync:status'));
         // Set once the mailbox below is up: a key that could not be published yet
         // (bd med-rm4d) is tried again after every drain.
         let publishMailboxKey = () => {};
-        startReconnectAutoDrain(ctx, { onAuthExpired: surfaceAuthExpired, onUpdateRequired: surfaceUpdateRequired, onSkewChange, onSettled: (info) => { logResumePull(info); retryHeldPresses(info); recomputeOnArrival(info); unifyLegacy(); linkExerciseLibrary(); floorTimeZone(); tellOvertaken(); publishMailboxKey(); evictShimTags().catch((e) => console.error('[cloud-boot] tag eviction failed', e)); return askFirstRun(); } });
+        startReconnectAutoDrain(ctx, { onAuthExpired: surfaceAuthExpired, onUpdateRequired: surfaceUpdateRequired, onSkewChange, onSyncStopped: syncStatusMoved, onSettled: (info) => { syncStatusMoved(); logResumePull(info); retryHeldPresses(info); recomputeOnArrival(info); unifyLegacy(); linkExerciseLibrary(); floorTimeZone(); tellOvertaken(); publishMailboxKey(); evictShimTags().catch((e) => console.error('[cloud-boot] tag eviction failed', e)); return askFirstRun(); } });
         // Pull to refresh (bd med-y7b4.6): one more drain through the same
         // single-slot guard. Registered after the boot pull so the two never
         // overlap. What lands repaints through notifyRecordsChanged.
@@ -1170,6 +1204,7 @@ window.MedTrackerCloudReady = (async function boot() {
         }
         surfaceAuthExpired();
         surfaceUpdateRequired();
+        syncStatusMoved();
         tellOvertaken();
         // Runs in the background block (med-gvk.2): the UI already mounted from
         // local, so this simply repaints those tags once the pull lands.
@@ -1321,6 +1356,7 @@ window.MedTrackerCloudReady = (async function boot() {
                 const wakeDrain = () => drainInbox(ctx, { apply })
                     .then((r) => (r.applied > 0 ? afterApply() : undefined))
                     .catch((e) => console.error('[cloud-boot] inbox wake drain failed', e));
+                drainInboxNow = wakeDrain;
                 if (typeof navigator !== 'undefined' && navigator.serviceWorker) {
                     navigator.serviceWorker.addEventListener('message', (event) => {
                         if (!event.data || event.data.type !== 'inbox-wake') return;
