@@ -2460,6 +2460,8 @@ export function createWorkoutDomain({ records, now, timeZone }) {
     });
   }
 
+  const notSwappable = () => invalidRequest('cannot change variant for an active or completed session', 'invalid_request');
+
   // A day change never deletes logged work (bd med-k5eq): a not-started session
   // can hold some (the assistant logs without Start, or another device did).
   // Own code: apiCall passes it on, so the app can show this text.
@@ -2470,8 +2472,10 @@ export function createWorkoutDomain({ records, now, timeZone }) {
   async function swappableSlot(id, vid) {
     const session = await findSession(id);
     if (!session) throw invalidRequest('session not found', 'not_found');
-    if (session.status === 'in_progress' || session.status === 'completed' || session.status === 'skipped') {
-      throw invalidRequest('cannot change variant for an active or completed session', 'invalid_request');
+    // A finish time on an open row (pre-skipped, then undone): the swap would clear
+    // it, and the store drops such a save (workoutsession.js) while the plan moves.
+    if (session.status === 'in_progress' || session.status === 'completed' || session.status === 'skipped' || session.completed_at) {
+      throw notSwappable();
     }
     const group = await findByNumericId(records, WORKOUT_RECORD_TYPES.GROUP, session.group_id);
     if (!group) throw invalidRequest('workout group not found', 'not_found');
@@ -2514,6 +2518,10 @@ export function createWorkoutDomain({ records, now, timeZone }) {
       notes: '',
       clientTs: now(),
     });
+    // Another device's finish landed since the check: it stands, the save above
+    // was dropped. The plan has moved one step by then (named limit, med-ds3k).
+    const stored = await findSession(session.id);
+    if (stored && stored.completed_at) throw notSwappable();
   }
 
   // -- Exercise logs --

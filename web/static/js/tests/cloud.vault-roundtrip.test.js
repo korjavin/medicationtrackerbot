@@ -1042,6 +1042,27 @@ describe('mergeRecords (merge import: union by recordId, receiver wins, bd med-o
     expect(mergeRecords([placeholder], [real])).toEqual([real]);
   });
 
+  // bd med-ds3k: one clause, the sync rule's own finishStands.
+  it('one workout on both sides: only a finish the receiver lacks brings the file\'s row', () => {
+    const id = 'session-1-2026-07-08';
+    const at = '2026-07-08T09:00:00.000Z';
+    const open = (extra) => row('workoutsession', id, { status: 'in_progress', completed_at: null, ...extra });
+    const done = (extra) => open({ status: 'completed', completed_at: at, ...extra });
+    const reopened = done({ status: 'in_progress' });
+    const tomb = { recordType: 'workoutsession', recordId: id, clientTs: 100, deleted: true };
+    const cases = [
+      ['open here, finished in the file', open({ clientTs: 999 }), done(), true],
+      ['skipped here, finished in the file', open({ status: 'skipped' }), done(), true],
+      ['finished here, open in the file', done(), open({ clientTs: 999 }), false],
+      ['open on both', open(), open({ clientTs: 999, status: 'pending' }), false],
+      ['finished on both', done(), done({ clientTs: 999, completed_at: '2026-07-08T10:00:00.000Z' }), false],
+      ['reopened here', reopened, done({ clientTs: 999 }), false],
+      ['deleted here', tomb, done({ clientTs: 999 }), false],
+      ['deleted in the file', open(), { ...tomb, clientTs: 999 }, false],
+    ];
+    for (const [name, mine, theirs, file] of cases) expect(mergeRecords([mine], [theirs]), name).toEqual([file ? theirs : mine]);
+  });
+
   // bd med-yhhj; the same rule over the real domains: cloud.shim-contract.meds.test.js.
   it('one dose on both sides: the row that wins, and the receiver\'s own object when it does', () => {
     const at = (h) => `2026-07-08T${h}:00:00.000Z`;
