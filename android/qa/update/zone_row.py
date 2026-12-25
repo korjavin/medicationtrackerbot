@@ -409,6 +409,17 @@ def row_control():
     ledger('control', [*STARTED, *FLOWN_W, ('29 22:30 Doxy', BER), ('30 08:00 Aspirin', BER)])
 
 
+def drawn():
+    """Wait until the page is really painted: right after coming to the front the picture is empty (a small PNG) though the texts are there."""
+    end = time.time() + 30; size = 0
+    while time.time() < end:
+        size = len(adb('exec-out', 'screencap', '-p', raw=True))
+        if size > 60000 and there(3, any='Meds( \\d+)?', c='Button'): break
+        time.sleep(1)
+    else: check(False, 'setup: the page is painted within 30 s', size)
+    time.sleep(3)
+
+
 def moved(step, zone, limit, t0):
     """Nothing is touched. Seconds until the plan stored in the phone is in `zone`, and is it the right plan? Zinc, Cipro and Doxy of Tuesday at the local hours, Aspirin (taken) not again."""
     took = None
@@ -419,7 +430,8 @@ def moved(step, zone, limit, t0):
     check(took is not None and took <= limit, f'{step}: untouched, the stored reminders are in the new zone within {limit} s', f'took {took} s, follow {f}')
     t = now(); got = sorted((a, named(b)) for a, s, b in rows if s == a and t < a < t + 22 * 3600)
     want = [(utc(d, zone), d[9:]) for d in ('29 13:00 Zinc', '29 17:00 Cipro', '29 22:30 Doxy')]
-    check(got == want, f'{step}: the next doses are Zinc 13:00, Cipro 17:00, Doxy 22:30 local, Aspirin is not asked again', [f'{lt(a, zone):%d %H:%M} {m}' for a, m in got]); shot(step)
+    check(got == want, f'{step}: the next doses are Zinc 13:00, Cipro 17:00, Doxy 22:30 local, Aspirin is not asked again', [f'{lt(a, zone):%d %H:%M} {m}' for a, m in got])
+    drawn(); l = tl(); shot(step); check(any('ACTIVE' in x for x in l) and 'PENDING' not in ' '.join(l), f'{step}: the list has nothing pending', l)
 
 
 def cpu():
@@ -453,3 +465,12 @@ def row_late():
     sh('input keyevent KEYCODE_HOME'); time.sleep(180); sh(f'cmd alarm set-timezone {NYC}'); time.sleep(15); rowsnow('zone changed in the background, app not opened'); t = time.time(); front(); moved('L5-back-after-minutes', NYC, 10, t)
     e = read('L6-list', NYC); expect('L6', e, NYC, ['29 13:00 Zinc', '29 17:00 Cipro', *WEST], [])
     ledger('late', STARTED)
+
+
+def row_added():
+    """Medicines added in the evening after their time that day (Cipro 17:00, added about 21:00), nothing missed. One change of zone at a time, the list read
+    properly after each. Monday's Cipro was never due, so nothing is pending after any of them."""
+    cure_begin(); york = ['29 13:00 Zinc', '29 17:00 Cipro', *WEST]
+    for i, (z, coming) in enumerate(((NYC, york), (BER, BERLIN), (NYC, york)), 1):
+        leave(); setzone(z); front(); time.sleep(10); drawn(); step = f'N{i}-' + z.split('/')[1]; e = read(step, z); expect(step, e, z, coming, [])
+    ledger('added', STARTED)
