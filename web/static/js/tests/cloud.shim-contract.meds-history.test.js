@@ -1665,7 +1665,7 @@ describe('cloud shim contract — intake state machine (web/domain/medintake.js)
         const res = await window.apiCall(path, 'POST', body(occId));
         if (path.endsWith('delete-intake')) {
             expect(res).toEqual({
-                status: 'skipped', skipped_count: 1, deleted_count: 0, requested_count: 1,
+                status: 'skipped', skipped_count: 1, requested_count: 1,
                 doses: [{ medication: 'Metformin', scheduled_at: new Date(at).toISOString(), status: 'SKIPPED' }]
             });
         }
@@ -1689,7 +1689,7 @@ describe('cloud shim contract — intake state machine (web/domain/medintake.js)
         expect(relay()).toHaveLength(1); // nothing ends the reminder that is planned again
     });
 
-    it('delete-intake deletes a stored future row no schedule lists, preserving past history', async () => {
+    it('delete-intake writes nothing for a stored row no schedule lists or a taken dose, and names the taken one', async () => {
         const future = new Date(Date.now() + DAY_MS).toISOString();
         const past = new Date(Date.now() - DAY_MS).toISOString();
         env = loadCloudShimFrontendEnv({
@@ -1705,8 +1705,13 @@ describe('cloud shim contract — intake state machine (web/domain/medintake.js)
         });
         const { window } = env;
 
+        const before = await env.records.listRaw('intake');
         const res = await window.apiCall('/api/medications/delete-intake', 'POST', { intake_ids: ['future-1', 'past-1'] });
-        expect(res).toEqual({ status: 'deleted', skipped_count: 0, deleted_count: 1, requested_count: 2, doses: [] });
+        expect(res).toEqual({
+            status: 'unchanged', skipped_count: 0, requested_count: 2,
+            doses: [{ medication: 'Metformin', scheduled_at: past, status: 'TAKEN', taken_at: past }]
+        });
+        expect(await env.records.listRaw('intake')).toEqual(before);
 
         const history = await window.apiCall('/api/history?days=3');
         expect(history.map((h) => h.id)).toEqual(['past-1']);

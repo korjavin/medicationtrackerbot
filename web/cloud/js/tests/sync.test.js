@@ -6277,17 +6277,15 @@ describe('a stock move keeps a medicine edit made on another device (med-vd9k)',
 
   // bd med-kjl9: the assistant "removes" a coming dose that the phone, not yet
   // synced, marked taken early. A tombstone would beat the Take on every device.
-  // Two answers of the same rank: the later one counts, the other stays on the row
-  // as its conflict (mergeIntake rule 4), as with any skip against a take.
-  it.each([
-    ['before', { status: 'SKIPPED', conflict: { status: 'TAKEN', taken_at: expect.any(String) } }, 30],
-    ['after', { status: 'TAKEN', conflict: { status: 'SKIPPED' } }, 29],
-  ])('a coming dose taken on an offline phone %s the assistant removes it elsewhere is not lost', async (order, kept, stock) => {
+  it.each(['before', 'after'])('a coming dose taken on an offline phone %s the assistant removes it elsewhere stays taken', async (order) => {
+    let takenAt;
     const { phone, laptop, settle } = await medicineOnTwoDevices(server, ctx);
     const id = `intake-1-${Math.floor(Date.now() / 864e5) * 86400 + 2 * 86400}`; // 00:00 the day after tomorrow
     const take = async () => {
       offline = true;
-      expect(await phone.api('/api/doses/act', 'POST', { occ_ids: [id], action: 'take' })).toMatchObject({ updated: 1 });
+      const res = await phone.api('/api/doses/act', 'POST', { occ_ids: [id], action: 'take' });
+      expect(res).toMatchObject({ updated: 1, doses: [{ status: 'TAKEN' }] });
+      takenAt = res.doses[0].taken_at;
       offline = false;
     };
     const wait = () => new Promise((r) => { setTimeout(r, 5); });
@@ -6299,8 +6297,8 @@ describe('a stock move keeps a medicine edit made on another device (med-vd9k)',
     for (const d of [phone, laptop]) {
       d.use();
       const row = (await d.sync.recordsPort(ctx).listRaw('intake')).find((r) => r.recordId === id);
-      expect(row).toMatchObject({ deleted: false, ...kept });
-      expect((await d.med()).inventory_count).toBe(stock);
+      expect(row).toMatchObject({ deleted: false, status: 'TAKEN', taken_at: takenAt });
+      expect((await d.med()).inventory_count).toBe(29);
     }
   }, 30000);
 

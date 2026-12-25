@@ -12,11 +12,13 @@ invariants:
   - The assistant says that the dose was skipped, with the medicine and the time, never that it was deleted
   - The removed dose shows as Skipped, does not ring on any device or in Telegram, and the stock stays as it is
   - Set back before its time, the dose is planned again and rings at its time
-  - The dose taken on the second device is not lost; the later of the two answers counts on both devices, and the stock went down at most once
+  - The dose taken on the second device is taken on both devices at the time it was taken, whether the take or the removal came first, and the stock went down once
+  - Asked to remove a dose already recorded as taken, the assistant changes nothing and says that it is taken, and when
 # Known limits:
 #   - a dose more than 30 days ahead cannot be skipped yet; the assistant's answer counts it as not done
 #   - a device still running an app version from before this fix deletes the dose instead
-#   - when the skip is the later answer, the dose shows as Skipped; the take stays stored on it but no page shows it
+#   - a dose taken, set back and then removed on one device before it syncs wins over one take on another device
+#   - against a take from an app version from before October 2026 the removal can win
 covered_by:
   web: web/static/js/tests/cloud.shim-contract.meds-history.test.js  # "a dose of tomorrow skipped by"; two devices: web/cloud/js/tests/sync.test.js
   android: web/static/js/tests/cloud.shim-contract.meds-history.test.js  # the same page code

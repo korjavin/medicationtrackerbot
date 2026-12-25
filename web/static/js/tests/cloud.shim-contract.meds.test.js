@@ -16,7 +16,7 @@ import { holdTapPause } from './helpers/frontend-harness.js';
 import { mergeTzFloor } from '../../../domain/settings.js';
 import { mergeRecords, recordsToVault, vaultToRecords } from '../../../domain/vault.js';
 import { createApiRouter, materializationSettled } from '../../../cloud/js/apishim.js';
-import { createIntakeDomain, foldAdherence, mergeIntake } from '../../../domain/medintake.js';
+import { createIntakeDomain, foldAdherence, mergeIntake, REMOVAL_VIA } from '../../../domain/medintake.js';
 import { createMedicationsDomain } from '../../../domain/medications.js';
 import { createEMACatalogue } from '../../../domain/ema-catalogue.js';
 import { planDoses, sortByEffective } from '../../../domain/medschedule.js';
@@ -1329,7 +1329,17 @@ describe('ledger v2 — doses regenerated from the cut (bd med-wi09.12)', () => 
         expect(horizon(await records.listRaw('intake'))).toHaveLength(0);
     });
 
-    it('medications.intake.delete: skips the planned doses it names, deletes a stored row no schedule lists, passes over the rest (bd med-kjl9)', async () => {
+    it.each(['app', 'mcp', 'telegram', 'native'])('a take via %s beats the assistant\'s removal at the same rev, whichever came first (bd med-kjl9)', (via) => {
+        const row = (over) => ({ ...pending(slot(day(19, 8)), day(19, 8)), rev: 1, ...over });
+        for (const [takenAt, removedAt] of [[day(18, 8), day(18, 9)], [day(18, 9), day(18, 8)]]) {
+            const take = row({ status: 'TAKEN', taken_at: iso(takenAt), acted_at: iso(takenAt), clientTs: takenAt, via });
+            const removal = row({ status: 'SKIPPED', acted_at: iso(removedAt), clientTs: removedAt, via: REMOVAL_VIA });
+            expect(mergeIntake(take, removal)).toEqual(take);
+            expect(mergeIntake(removal, take)).toEqual(take);
+        }
+    });
+
+    it('medications.intake.delete: skips the planned doses it names, names a taken one, writes nothing else (bd med-kjl9)', async () => {
         const at = day(18, 9);
         const [past, next, orphan, snoozed, taken] = [slot(day(18, 8)), slot(day(19, 8)), slot(day(19, 15)), slot(day(20, 8)), slot(day(21, 8))];
         const records = createInMemoryRecordsPort({
@@ -1337,22 +1347,27 @@ describe('ledger v2 — doses regenerated from the cut (bd med-wi09.12)', () => 
             intake: [
                 pending(orphan, day(19, 15)),
                 pending(snoozed, day(20, 8), { snoozed_until: iso(day(20, 9)) }),
+                pending('intake-manual-1-1', day(19, 10), { status: 'UNTAKEN', rev: 2, via: 'app' }),
                 pending(taken, day(21, 8), { status: 'TAKEN', taken_at: iso(day(18, 7)), rev: 1, via: 'app' }),
             ],
         });
         const domain = createIntakeDomain({ records, now: () => at, timeZone: TZ, via: 'mcp' });
-        const ids = [past, next, orphan, snoozed, taken, slot(day(19, 16)), next];
+        const stored = new Map((await records.listRaw('intake')).map((r) => [r.recordId, { ...r }]));
+        const ids = [past, next, orphan, snoozed, taken, slot(day(19, 16)), next, 'intake-manual-1-1'];
         expect(await domain.deleteFutureIntakes(ids)).toEqual({
-            status: 'skipped', skipped_count: 2, deleted_count: 1, requested_count: 7,
-            doses: [day(19, 8), day(20, 8)].map((ms) => ({ medication: 'Metformin', scheduled_at: iso(ms), status: 'SKIPPED' })),
+            status: 'skipped', skipped_count: 2, requested_count: 8,
+            doses: [
+                ...[day(19, 8), day(20, 8)].map((ms) => ({ medication: 'Metformin', scheduled_at: iso(ms), status: 'SKIPPED' })),
+                { medication: 'Metformin', scheduled_at: iso(day(21, 8)), status: 'TAKEN', taken_at: iso(day(18, 7)) },
+            ],
         });
         const rows = new Map((await records.listRaw('intake')).map((r) => [r.recordId, r]));
-        expect(rows.get(next)).toMatchObject({ status: 'SKIPPED', rev: 1, via: 'mcp' });
-        expect(rows.get(orphan)).toMatchObject({ deleted: true });
-        expect(rows.get(taken)).toMatchObject({ status: 'TAKEN' });
-        expect([...rows.keys()].sort()).toEqual([next, orphan, snoozed, taken].sort());
+        expect(rows.get(next)).toMatchObject({ status: 'SKIPPED', rev: 1, via: 'mcp-remove' });
+        for (const id of [orphan, taken, 'intake-manual-1-1']) expect(rows.get(id)).toEqual(stored.get(id));
+        expect([...rows.keys()].sort()).toEqual([next, orphan, snoozed, taken, 'intake-manual-1-1'].sort());
+        expect((await domain.occurrences({ fromMs: day(19, 0), toMs: day(19, 9) })).map((r) => [r.state, r.via])).toEqual([['skipped', 'mcp']]);
         // Asked again: nothing left to do.
-        expect(await domain.deleteFutureIntakes(ids)).toMatchObject({ skipped_count: 0, deleted_count: 0, doses: [] });
+        expect(await domain.deleteFutureIntakes(ids)).toMatchObject({ status: 'unchanged', skipped_count: 0, doses: [{ status: 'TAKEN' }] });
     });
 
     it('a deleted dose stays deleted once it comes due: the tombstone hides the regenerated slot', async () => {

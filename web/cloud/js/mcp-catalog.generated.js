@@ -1211,8 +1211,8 @@ export const CATALOG = [
     "method": "POST",
     "path": "/api/medications/delete-intake",
     "risk": "write",
-    "description": "SKIPS the named coming doses. It never deletes a planned dose: each one stays in the history as skipped, sends no reminder, leaves the stock as it is, and the person can set it back in the app before its time. Tell the person \"skipped\", with the medicine and the time of each dose from the answer. To stop a medicine, offer to archive it or to give it an end date (medications.update), never a row of skips. medications.doses.act with action \"skip\" does the same. Find the ids with medications.doses.list.",
-    "response_summary": "Object {status, skipped_count, deleted_count, requested_count, doses: [{medication, scheduled_at, status: 'SKIPPED'}]}; doses lists what was skipped. status is 'skipped' when any dose was; deleted_count counts leftover entries that no schedule lists any more, which are removed. skipped_count + deleted_count below requested_count: the other ids were passed over.",
+    "description": "SKIPS the named coming doses. It never deletes a planned dose: each one stays in the history as skipped, sends no reminder, leaves the stock as it is, and the person can set it back in the app before its time. Tell the person \"skipped\", with the medicine and the time of each dose from the answer. A dose already taken is not changed: the answer names it with status TAKEN and its taken_at, so say that it is recorded as taken, when, and that it can be set back in the app. To stop a medicine, offer to archive it or to give it an end date (medications.update), never a row of skips. medications.doses.act with action \"skip\" does the same. Find the ids with medications.doses.list.",
+    "response_summary": "Object {status, skipped_count, requested_count, doses: [{medication, scheduled_at, status, taken_at?}]}. status is 'skipped' when any dose was skipped, else 'unchanged'. doses lists each dose skipped (SKIPPED) and each named one already taken (TAKEN, with taken_at). An id in neither was not found or not an open coming dose: nothing was written for it.",
     "required": [
       "intake_ids"
     ],
@@ -1234,7 +1234,7 @@ export const CATALOG = [
         }
       }
     },
-    "response_example": "{\"status\": \"skipped\", \"skipped_count\": 1, \"deleted_count\": 0, \"requested_count\": 1, \"doses\": [{\"medication\": \"Metformin\", \"scheduled_at\": \"2026-10-24T07:00:00.000Z\", \"status\": \"SKIPPED\"}]}"
+    "response_example": "{\"status\": \"skipped\", \"skipped_count\": 1, \"requested_count\": 1, \"doses\": [{\"medication\": \"Metformin\", \"scheduled_at\": \"2026-10-24T07:00:00.000Z\", \"status\": \"SKIPPED\"}]}"
   },
   {
     "id": "medications.intake.update",
