@@ -24,7 +24,7 @@
 // only *read* here, to compute last_taken_at and to cancel pending intakes
 // on archive — this module never writes intake status.
 import {
-  getDaysOfStockRemaining, listLowOnStock, historyRecordId, localDateTimeParts, localWallToUtcMs, wallWithOffset,
+  checkedSchedule, getDaysOfStockRemaining, listLowOnStock, historyRecordId, localDateTimeParts, localWallToUtcMs, wallWithOffset,
 } from './medschedule.js';
 import { boundary, loadHistory } from './lineage.js';
 import {
@@ -102,10 +102,17 @@ function courseEdge(v, time, timeZone) {
 // Not the dosage: the editor may clear that one.
 const sentFields = (body) => Object.fromEntries(Object.entries(body || {}).filter(([field, v]) => v !== '' || field === 'dosage'));
 
-// The operation's schema only warns: an object would be stored as "[object
-// Object]", a medicine without a plan (bd med-6479).
-function assertScheduleText(schedule) {
-  if (schedule !== undefined && typeof schedule !== 'string') throw Object.assign(new Error('Nothing was saved: schedule must be a JSON-encoded string'), { code: 'bad_request', status: 400 });
+// A schedule the app cannot plan is a medicine that never rings, or rings at
+// another time (bd med-8tj5). The operation's schema only warns.
+function scheduleToStore(schedule) {
+  const text = checkedSchedule(schedule);
+  if (text === null) {
+    throw Object.assign(new Error('Nothing was saved: schedule must be a JSON-encoded string the app can plan, for example '
+      + '{"type":"daily","times":["09:00","21:00"]} for every day, or {"type":"weekly","days":[1,4],"times":["09:00"]} for some days of the week '
+      + '(0=Sunday to 6=Saturday); {"type":"as_needed"} only for a medicine without set times, it never reminds. '
+      + 'Every time is HH:MM from 00:00 to 23:59. Correct it and call again.'), { code: 'bad_request', status: 400 });
+  }
+  return text;
 }
 
 // Ported from handleCreate/handleUpdateMedication's inline tz_shift_policy
@@ -345,10 +352,9 @@ export function createMedicationsDomain({
 
   async function create(body) {
     const input = sentFields(body);
-    assertScheduleText(input.schedule);
-    const name = (input && input.name ? String(input.name) : '').trim();
+    const schedule = scheduleToStore(input.schedule);
+    const name =(input && input.name ? String(input.name) : '').trim();
     const dosage = input && input.dosage ? String(input.dosage) : '';
-    const schedule = input && input.schedule ? String(input.schedule) : '';
     const tzShiftPolicy = normalizeTzPolicy(input && input.tz_shift_policy);
 
     const all = await records.list(MEDICATION_RECORD_TYPE);
@@ -408,10 +414,11 @@ export function createMedicationsDomain({
     const existing = all.find((m) => String(m.recordId) === String(id) && !m.deleted);
     if (!existing) throw notFound('medication not found');
 
-    assertScheduleText(input.schedule ?? undefined); // null: left out
     const name = String(input.name || '').trim() || existing.name || '';
     const dosage = String(input.dosage ?? existing.dosage ?? '');
-    const schedule = String(input.schedule || existing.schedule || '');
+    // Sent back as it is stored, it is not checked: archive and the editor send every field.
+    const sentSchedule = input.schedule ?? existing.schedule;
+    const schedule = sentSchedule === existing.schedule ? String(existing.schedule || '') : scheduleToStore(sentSchedule);
     const archived = !!(input.archived ?? existing.archived);
     // A kept policy is not checked: an odd imported one must not stop a new dosage.
     const tzShiftPolicy = (input.tz_shift_policy ?? null) === null ? existing.tz_shift_policy || 'flexible' : normalizeTzPolicy(input.tz_shift_policy);

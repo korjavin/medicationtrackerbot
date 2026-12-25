@@ -2532,6 +2532,13 @@ describe('stock ledger (bd med-wi09.13)', () => {
             expect(await history()).toBe(rows);
         });
 
+        // bd med-8tj5: the domain refuses it, not only the operation's "required".
+        it.each([[{}], [{ schedule: null }], [{ schedule: '' }]])('a new medicine without a schedule is refused: %j', async (body) => {
+            const domain = createMedicationsDomain({ records: env.records, now: () => clock, timeZone: 'UTC', rxnorm: null });
+            await expect(domain.create({ name: 'Zinc', dosage: '10mg', ...body })).rejects.toThrow(/^Nothing was saved: schedule must be/);
+            expect(await env.records.list('medication')).toHaveLength(2);
+        });
+
         it('an imported row with an unknown policy and no dates takes a new dosage', async () => {
             await env.records.put('medication', { recordId: 1, clientTs: 2, deleted: false, name: 'Metformin', schedule: AS_NEEDED, tz_shift_policy: 'odd', created_at: iso(T(0)) });
             const rows = await history();

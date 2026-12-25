@@ -1,0 +1,20 @@
+id: assistant-medicine-rings
+title: A medicine an assistant adds or changes rings at the said times, or is not saved
+platforms: [web, android, ios]
+preconditions:
+  - The voice assistant, the Telegram assistant or a connected AI app works
+steps:
+  - "Tell the assistant \"add magnesium, twice a day at 9 and at 21\""
+  - "Tell it \"add vitamin D, Mondays and Thursdays at 9\""
+  - "Have it send a schedule the app cannot plan, for example the time \"9pm\", the day \"Mon\" or no time at all"
+  - "Archive a medicine whose stored schedule cannot be planned"
+invariants:
+  - "A new or changed schedule is stored only when every time is 00:00 to 23:59 and every day is a number 0 to 6; \"9:00\" and \"09:00:00\" are stored as \"09:00\""
+  - "Anything else is refused as a whole: nothing is stored, and the answer says so and shows the right form for every day and for some days of the week"
+  - "A daily schedule with only some days is refused: it would ring every day"
+  - A medicine with an old schedule the app cannot plan can still be archived and changed
+covered_by:
+  web: web/static/js/tests/cloud.shim-contract.mcp-dispatcher.test.js#an assistant changes one field of a medicine  # voice and AI apps, what the operation stores; not what a model understands
+  android: web/static/js/tests/cloud.shim-contract.mcp-dispatcher.test.js  # shared web code, no native part
+  ios: web/static/js/tests/cloud.shim-contract.mcp-dispatcher.test.js  # shared web code, no native part
+source: [med-8tj5]
