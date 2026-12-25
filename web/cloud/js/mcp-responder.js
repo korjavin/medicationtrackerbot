@@ -558,6 +558,28 @@ function timesAhead(op, input, nowMs, timeZone) {
       ? PAST_FIELDS.filter((name) => isAhead(r[name])).map((name) => ({ row, name })) : []));
 }
 
+// fillSaidTime puts the time the person spoke where a write leaves its time out
+// and the domain would take now(), hours later for a message handled late (bd
+// med-ja4d). `said_at` is no catalog field: a count or refill has no time of its
+// own (stock.js), and only the domain sees that an intake.update row is a
+// correction, which keeps the time it has. Only this function may set it, so one
+// that a caller sent is dropped. `input` is the dispatcher's own copy.
+// ponytail: notes and workout sessions keep the time they were stored.
+function fillSaidTime(opId, input, saidMs, timeZone) {
+  const at = saidMs === undefined ? undefined : new Date(saidMs).toISOString();
+  if (opId === 'medications.restock' || opId === 'medications.stock_audit') input.said_at = at;
+  if (opId === 'medications.intake.update' && Array.isArray(input.updates)) {
+    input.updates = input.updates.map((u) => (isPlainObject(u) ? { ...u, said_at: at } : u));
+  }
+  if (!at) return;
+  if (opId === 'medications.confirm_schedule' || (opId === 'medications.doses.act' && input.action === 'take')) input.taken_at ||= at;
+  if (opId === 'food.log.from_description') input.eaten_at ||= at;
+  if (opId === 'trackers.log') {
+    input.at ||= at;
+    input.date ||= resolveToken(0, true, saidMs, timeZone);
+  }
+}
+
 // normalizeRelativeDates returns a repaired copy of the merged input plus one
 // note per resolved field: relative tokens, and times without an offset, which
 // are in the account's zone. Everything else (a timestamp with Z or an offset,
@@ -616,11 +638,15 @@ export function normalizeRelativeDates(op, input, nowMs, timeZone) {
 // `path` the router is already keyed by, so dispatch is a lookup plus an
 // endpoint build; there is no second dispatch table to drift from the first,
 // and no domain logic in this module. saidAt(): when the person spoke; only the
-// Telegram assistant passes it (medintake.js refuseEarlyDose).
+// Telegram assistant passes it, whose messages wait until an app is open. It is
+// then this module's clock (current_time, "now", "today", what is still ahead)
+// and the time of a write that names none; the domains' own now(), which stamps
+// and orders the rows, stays the real one (bd med-ja4d).
 export function createDispatcher({ router, now = Date.now, saidAt }) {
   if (typeof router !== 'function') {
     throw new Error('mcp-responder: createDispatcher requires a router (apishim.js createApiRouter)');
   }
+  const clock = saidAt || now;
   // A failed read fails the call: a guessed zone would store a wrong dose time.
   const accountTimeZone = router.accountTimeZone
     || (() => Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC');
@@ -654,7 +680,7 @@ export function createDispatcher({ router, now = Date.now, saidAt }) {
     if (method === 'mcp_help') {
       // Stamped here, where every mcp_help variant converges, so no branch
       // can ship an unclocked response.
-      return { ...buildHelp(params), current_time: currentTimeHint(now()), clock_times: LOCAL_TIME_HINT };
+      return { ...buildHelp(params), current_time: currentTimeHint(clock()), clock_times: LOCAL_TIME_HINT };
     }
     if (method === 'mcp_call') {
       // Full mcp_call envelope: operation_id is
@@ -675,7 +701,7 @@ export function createDispatcher({ router, now = Date.now, saidAt }) {
       // rewrote isn't reported as malformed (call.go:96-121). Both stages are
       // warn-only: a mismatch never blocks the call.
       const timeZone = await accountTimeZone();
-      const { input, said, notes, unread } = normalizeRelativeDates(op, mergeInput(p.params, p.body), now(), timeZone);
+      const { input, said, notes, unread } = normalizeRelativeDates(op, mergeInput(p.params, p.body), clock(), timeZone);
       // The caller's request gets the local times as UTC too, before any refusal
       // below: inbox-apply.js compares calls and their dose times by it, in that zone.
       if (params) Object.assign(params, { params: said, body: {}, timeZone });
@@ -718,7 +744,7 @@ export function createDispatcher({ router, now = Date.now, saidAt }) {
         }
         // Shortly after midnight a model that takes the UTC date for the person's
         // sends last evening's dose as "today 23:00".
-        const ahead = timesAhead(op, input, now(), timeZone);
+        const ahead = timesAhead(op, input, clock(), timeZone);
         if (ahead.length) {
           throw Object.assign(new MCPError(-32602, `write op "${op.id}" rejected, nothing was stored: ${[...new Set(ahead.map((a) => a.name))].join(', ')} is still ahead for the user. `
             + 'If they mean the evening that has just passed, send "yesterday HH:MM"; if it happened just now, send "now".'), { ahead });
@@ -731,6 +757,7 @@ export function createDispatcher({ router, now = Date.now, saidAt }) {
           if (saidAt) await router.ensureTimeZone(); // openDue reads the person's day
           await router.domains.intake.refuseUnclearDose(op.id, input, saidAt && saidAt());
         }
+        fillSaidTime(op.id, input, saidAt && saidAt(), timeZone);
       }
 
       const { query, body } = splitInput(op, input);

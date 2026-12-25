@@ -535,13 +535,13 @@ export function createMedicationsDomain({
 
   // POST /restock — a refill row in the stock ledger (stock.js). An untracked
   // med starts tracking at that amount, like the old COALESCE-to-0 restock.
-  async function restock(medId, quantity, note) {
-    return stock.refill(medId, quantity, note);
+  async function restock(medId, quantity, note, saidAt) {
+    return stock.refill(medId, quantity, note, saidAt);
   }
 
   // POST /stock-audit — a count: the new starting point for the stock.
-  async function stockAudit(medId, count) {
-    return stock.audit(medId, count);
+  async function stockAudit(medId, count, saidAt) {
+    return stock.audit(medId, count, saidAt);
   }
 
   // listRestocks mirrors handleListRestocks: newest-first for one medication —

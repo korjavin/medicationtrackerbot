@@ -239,6 +239,12 @@ button.wg-setting{cursor:pointer}button.wg-setting:hover{background:var(--wg-bg-
 /* toast */
 .wg-toasts{position:absolute;left:12px;right:12px;bottom:calc(var(--wg-tabbar-h) + 10px);z-index:var(--wg-z-toast);display:flex;flex-direction:column;gap:8px}
 .wg-toasts--top{top:56px;bottom:auto}
+.wg-ptr{display:flex;align-items:center;justify-content:center;gap:8px;align-self:center;width:fit-content;height:36px;margin:0 auto 10px;padding:0 14px;border-radius:999px;background:var(--wg-bg-float);border:1px solid var(--wg-line-strong);box-shadow:var(--wg-sh-float);font:500 var(--wg-fs-xs)/1 var(--wg-font-ui);color:var(--wg-fg-2)}
+.wg-ptr>.wg-ico{color:var(--wg-fg-3)}
+.wg-ptr--ready>.wg-ico{color:var(--wg-mint);transform:rotate(180deg)}
+.wg-ptr--busy>.wg-ico{color:var(--wg-mint);animation:wg-ptr-spin 1s linear infinite}
+@keyframes wg-ptr-spin{to{transform:rotate(360deg)}}
+@media (prefers-reduced-motion:reduce){.wg-ptr--busy>.wg-ico{animation:none}}
 .wg-toast{display:flex;align-items:center;gap:10px;min-height:52px;padding:8px 8px 8px 14px;border-radius:14px;background:var(--wg-bg-float);border:1px solid var(--wg-line-strong);box-shadow:var(--wg-sh-float);font:500 var(--wg-fs-sm)/1.35 var(--wg-font-ui)}
 .wg-toast__text{flex:1;min-width:0}.wg-toast__text b{font-weight:600}.wg-toast__text small{display:block;color:var(--wg-fg-3);font-size:var(--wg-fs-xs)}
 .wg-toast--ok>.wg-ico{color:var(--wg-ok-fg)}.wg-toast--danger{border-color:var(--wg-danger-line)}.wg-toast--danger>.wg-ico{color:var(--wg-danger-fg)}

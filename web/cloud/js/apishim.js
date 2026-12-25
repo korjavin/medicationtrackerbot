@@ -1279,7 +1279,7 @@ export function createApiRouter(ctx, {
     if (method === 'POST') {
       const m = /^\/api\/medications\/([^/]+)\/restock$/.exec(path);
       if (m) {
-        const res = await medications.restock(Number(m[1]), body && body.quantity, body && body.note).catch(withDuplicateStatus);
+        const res = await medications.restock(Number(m[1]), body && body.quantity, body && body.note, body && body.said_at).catch(withDuplicateStatus);
         scheduleReminderRecompute(ctx, { records, timeZone });
         return res;
       }
@@ -1289,7 +1289,7 @@ export function createApiRouter(ctx, {
     if (method === 'POST') {
       const m = /^\/api\/medications\/([^/]+)\/stock-audit$/.exec(path);
       if (m) {
-        const res = await medications.stockAudit(Number(m[1]), body && body.count).catch(withDuplicateStatus);
+        const res = await medications.stockAudit(Number(m[1]), body && body.count, body && body.said_at).catch(withDuplicateStatus);
         scheduleReminderRecompute(ctx, { records, timeZone });
         return res;
       }
