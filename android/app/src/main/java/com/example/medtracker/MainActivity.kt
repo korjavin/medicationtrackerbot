@@ -10,6 +10,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.IntentSender
+import android.content.SharedPreferences
 import android.content.pm.ShortcutInfo
 import android.content.pm.ShortcutManager
 import android.graphics.Color
@@ -335,11 +336,17 @@ class MainActivity : Activity() {
         return JSONObject().put("url", url).put("receivedAt", prefs.getLong(Invite.AT_KEY, 0))
     }
 
-    /** The slot, written with commit() (A6: a cold start can die right after). null clears it. */
+    /**
+     * The last write of an account or mode change (bd med-ehnp): it takes the ones still in apply() along, also to a
+     * full phone's disk. Else the next start opens the vault that was left, and its page sends its reminders again.
+     */
+    private fun save(e: SharedPreferences.Editor) = FullDisk.save(this, prefs, e)
+
+    /** The slot, written at once (A6: a cold start can die right after). null clears it. */
     private fun setInvite(url: String?, at: Long = System.currentTimeMillis()) {
-        prefs.edit().apply {
+        save(prefs.edit().apply {
             if (url == null) remove(Invite.URL_KEY).remove(Invite.AT_KEY) else putString(Invite.URL_KEY, url).putLong(Invite.AT_KEY, at)
-        }.commit()
+        })
         slotWrites++
     }
 
@@ -568,7 +575,7 @@ class MainActivity : Activity() {
         Notifications.clear(this)
         // The known-account flag (bd med-wcpg) goes only with the account itself (drop); a plain switch
         // keeps it, as WebView keeps the origin's data.
-        prefs.edit().remove(HOST_KEY).apply { if (drop && left != null) remove(shownKey(left)) }.apply()
+        save(prefs.edit().remove(HOST_KEY).apply { if (drop && left != null) remove(shownKey(left)) })
         host = null
         reopen(if (thenLocal) home else Invite.withInvite(home))
     }
@@ -1179,7 +1186,7 @@ class MainActivity : Activity() {
                 if (back != null && msg.optJSONObject("args")?.optBoolean("back") == true) {
                     answer(JSONObject().put("back", true))
                     setLocal(false)
-                    prefs.edit().putString(HOST_KEY, back).apply()
+                    save(prefs.edit().putString(HOST_KEY, back))
                     host = back
                     reopen()
                 } else answer(true)

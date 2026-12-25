@@ -307,6 +307,11 @@ class TodayWidgetTest {
         // The mode and the open account change nowhere else than here and in leave.clear {back}, which goes through setLocal.
         assertEquals(1, Regex("""putBoolean\(LocalOrigin\.MODE_KEY""").findAll(src).count())
         assertTrue("setLocal(false)" in body("\"leave.clear\" -> {", "\n            }"))
+        // Each ends in the write that reaches a full phone's disk too, after the host's (bd med-ehnp).
+        for ((from, to, last) in listOf(
+            Triple("private fun enterAccount(", "\n    }", "setInvite(null)"), Triple("private fun setInvite(", "\n    }", "save(prefs.edit()"),
+            Triple("private fun forget(", "\n    }", "save(prefs.edit().remove(HOST_KEY)"), Triple("\"leave.clear\" -> {", "\n            }", "save(prefs.edit().putString(HOST_KEY"),
+        )) assertTrue(from, last in body(from, to).substringAfterLast(".apply()\n"))
     }
 
     @Test
