@@ -183,9 +183,9 @@ export default async function clockSetBack(ctx) {
     await mark(`${name}-b`);
     await open();
     expect((await deviceNow()) < b - 5, 'the app opened too late for B');
-    const lowered = (await lines(`${name}-b`)).filter((l) => l.includes(`: clock set back: mark ${a} lowered`)).length;
     await until(b + 20);
     const log = await lines(`${name}-b`);
+    const lowered = log.filter((l) => l.includes(`: clock set back: mark ${a} lowered`) && parseFloat(l) < b - 5).length;
     done({ name, a, b, aRang, lowered, bRang: rings(log, b), bInShade: await inShade(b), aAtOnce: rings(log, a), log },
       { aRang: 1, lowered: 1, bRang: 1, bInShade: true, aAtOnce: 0 });
   });
