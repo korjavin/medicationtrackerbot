@@ -20,8 +20,8 @@
     const SLEEP_RECENT_MS = 2 * 24 * 60 * 60 * 1000; // sleep entry older than ~2d is stale
     const OVERDUE_GRACE_MS = 5 * 60 * 1000; // next med treated as overdue after 5 min
     const NEXT_INTAKE_WINDOW_MS = 12 * 60 * 60 * 1000; // GET /api/medications/next-intake looks this far ahead
-    // The card groups doses within this of its earliest slot — the server's
-    // forecastClusterWindow / triggerNextIntakeClusterWindow (10 minutes).
+    // The card groups doses within this of its earliest slot, like
+    // CLUSTER_WINDOW_MS in web/domain/medintake.js (10 minutes).
     const NEXT_INTAKE_CLUSTER_MS = 10 * 60 * 1000;
     const MED_LOOKAHEAD_MS = 2 * 60 * 60 * 1000; // Next up shows a future dose only within 2h; earlier it lives on Meds
     const MED_TAKE_WINDOW_MS = 60 * 60 * 1000; // one-tap Take window, = meds.js MEDS_NEXT_TAKE_WINDOW_MS (kit TD1)

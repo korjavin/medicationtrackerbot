@@ -1308,7 +1308,8 @@ describe('ledger v2 — doses regenerated from the cut (bd med-wi09.12)', () => 
             intake: [pending(slot(SLOT_MS), SLOT_MS)]
         });
         const domain = createIntakeDomain({ records, now: () => day(18, 9), timeZone: TZ });
-        await createIntakeDomain({ records, now: () => SLOT_MS - HOUR, timeZone: TZ }).triggerNextIntake();
+        await createIntakeDomain({ records, now: () => SLOT_MS - HOUR, timeZone: TZ })
+            .confirmSchedule({ scheduledAt: new Date(SLOT_MS).toISOString(), medicationIds: [7] });
         const rows = await records.list('intake');
         expect(rows).toHaveLength(1);
         expect(rows[0].status).toBe('TAKEN');
@@ -2091,21 +2092,16 @@ describe('one occurrence projection — every reader agrees (bd med-wi09.1)', ()
         expect(atAct.groups.flatMap((g) => g.intakeIds).length).toBe(badge - 1);
     });
 
-    // bd med-wi09.18 — trigger-next-intake (MCP op, voice) writes the cluster
-    // the Home card shows, read off the same projection rows; the raw planner
-    // disagrees with them whenever a stored row keeps or cancels a dose.
-    describe('trigger-next-intake confirms the cluster next-intake shows (bd med-wi09.18)', () => {
+    // The cluster the Home card shows is read off the projection rows; the raw
+    // planner disagrees whenever a stored row keeps or cancels a dose.
+    describe('next-intake reads the projection (bd med-wi09.18)', () => {
         const EARLY = at(6);
         const reload = (seed) => {
             env.cleanup();
             env = loadCloudShimFrontendEnv({ seedRecords: seed, now: () => EARLY, timeZone: TZ });
         };
-        const trigger = () => env.window.apiCall('/api/medications/trigger-next-intake', 'POST', {});
-        const intakeRows = async () => (await env.records.list('intake'))
-            .map((i) => [i.recordId, i.medication_id, i.scheduled_at, i.status, i.source])
-            .sort((a, b) => a[0].localeCompare(b[0]));
 
-        it('a kept 08:00 is written, not the edited 09:00; cancelled and archived doses are not', async () => {
+        it('a kept 08:00 is shown, not the edited 09:00; cancelled and archived doses are not', async () => {
             reload({
                 medication: [
                     // Edited 08:00 → 09:00 after today's 08:00 row was stored untaken.
@@ -2128,18 +2124,9 @@ describe('one occurrence projection — every reader agrees (bd med-wi09.1)', ()
             expect(next).toEqual({
                 scheduled_at: iso(at(8)), medication_ids: [1], medication_names: ['Metformin'], medication_scheduled_at: [iso(at(8))]
             });
-
-            const res = await trigger();
-            expect(res).toMatchObject({
-                status: 'confirmed', scheduled_at: next.scheduled_at, medication_count: 1, medication_names: ['Metformin']
-            });
-            expect(await intakeRows()).toEqual([
-                [slotId(1, at(8)), 1, iso(at(8)), 'TAKEN', 'schedule'],
-                [slotId(3, at(8)), 3, iso(at(8)), 'PENDING', 'schedule']
-            ]);
         });
 
-        it('a two-med cluster 5 min apart: each confirmed at its own instant, tz_step kept', async () => {
+        it('a two-med cluster 5 min apart: each at its own instant, also a tz_step', async () => {
             const step = at(8) + 5 * 60_000;
             reload({
                 medication: [
@@ -2158,13 +2145,6 @@ describe('one occurrence projection — every reader agrees (bd med-wi09.1)', ()
             expect(next).toMatchObject({
                 scheduled_at: iso(at(8)), medication_ids: [1, 2], medication_scheduled_at: [iso(at(8)), iso(step)]
             });
-
-            const res = await trigger();
-            expect(res).toMatchObject({ scheduled_at: iso(at(8)), medication_count: 2 });
-            expect(await intakeRows()).toEqual([
-                [slotId(1, at(8)), 1, iso(at(8)), 'TAKEN', 'schedule'],
-                [slotId(2, step), 2, iso(step), 'TAKEN', 'tz_step']
-            ]);
         });
     });
 });
