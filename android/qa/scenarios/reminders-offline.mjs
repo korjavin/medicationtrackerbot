@@ -8,7 +8,7 @@
 //    account's history since med-5vy0.1), so this one names the medication.
 // 3a. Stale taps (bd med-wi09.7, twin of iOS reminder-stale-*): that dose taken in-app, then two
 //    notifications with the page's own reminderDeeplink urls posted through the shell — its exact
-//    slot (→ the "Already logged" toast, no take sheet, the TAKEN count unchanged) and a minute off
+//    slot (→ the sheet says it was already taken and offers no Take, the TAKEN count unchanged) and a minute off
 //    it, as a schedule edit leaves one (→ the MT6 "out of date" note). Each tap must reach the page
 //    with that url unchanged (ReminderPath adds no target).
 // 3b. Generic: a second med scheduled under Detailed, then the pref switched → its stored row is
@@ -123,7 +123,7 @@ export default async function remindersOffline(ctx) {
       await ctx.stableShot('account-take-sheet');
     });
 
-    page = await ctx.step('account: stale taps — taken in-app → "Already logged" toast, no new TAKEN row; slot moved → MT6', () =>
+    page = await ctx.step('account: stale taps — taken in-app → "already taken" in the sheet, no Take, no new TAKEN row; slot moved → MT6', () =>
       staleTaps(ctx, page, med, (r.stale = {})));
 
     await ctx.step('account: Generic reschedules the rows; app killed → "Medication time", no name', async () => {
@@ -545,6 +545,8 @@ async function staleTaps(ctx, page, med, out) {
       url: window.__qaTapped?.shift() ??
         (performance.timeOrigin > t ? '/' + new URL(performance.getEntriesByType('navigation')[0].name).search : 'not routed'),
       sheet: !!window.ModalManager?._isVisible('med-confirm-modal'),
+      take: !!document.getElementById('med-confirm-action-btn').offsetParent,
+      note: document.getElementById('med-confirm-note').textContent,
       toast: [...document.querySelectorAll('.wg-toast')].map((n) => n.textContent),
       stale: document.querySelector('.wg-timeline__stale')?.offsetParent ? document.querySelector('.wg-timeline__stale').textContent : null,
     }), tapAt);
@@ -557,16 +559,17 @@ async function staleTaps(ctx, page, med, out) {
     };
 
     let tapAt = await tap('QA stale taken');
-    await page.waitForFunction((t) => [...document.querySelectorAll('.wg-toast')].some((n) => n.textContent.includes(t)), LOGGED, { timeout: 30_000 });
-    await ctx.sleep(3000); // a late sheet or write would show by now
+    await page.waitForFunction((t) => window.ModalManager?._isVisible('med-confirm-modal') && document.getElementById('med-confirm-note').textContent.includes(t), `${med.name} was already taken`, { timeout: 30_000 });
+    await ctx.sleep(3000); // a late Take or write would show by now
     out.taken = { ...(await landing(tapAt)), count: await page.evaluate((id) => window.apiCall('/api/doses').then((rows) =>
       rows.filter((d) => String(d.medId) === String(id) && d.state === 'taken').length), prep.medId) };
-    await ctx.stableShot('stale-taken-toast');
+    await ctx.stableShot('stale-taken-sheet');
     if (out.taken.url !== prep.urls.taken) throw new Error(`the tap reached the page as ${out.taken.url}, not ${prep.urls.taken}`);
-    if (out.taken.sheet) throw new Error('the take sheet opened for a dose already taken');
+    if (!out.taken.sheet || out.taken.take) throw new Error(`a dose already taken: sheet open ${out.taken.sheet}, Take offered ${out.taken.take}`);
     if (out.taken.count !== prep.afterTake) throw new Error(`TAKEN rows ${prep.afterTake} → ${out.taken.count} after the stale tap`);
 
-    await page.evaluate(() => document.querySelector('body > .wg-toasts')?.remove()); // the MT6 shot without the toast
+    await page.click('#med-confirm-close-btn');
+    await page.evaluate(() => document.querySelector('body > .wg-toasts')?.remove()); // the MT6 shot without toasts
     tapAt = await tap('QA stale moved');
     await page.waitForFunction(() => document.querySelector('.wg-timeline__stale')?.offsetParent, null, { timeout: 30_000 });
     out.moved = await landing(tapAt);
@@ -584,8 +587,6 @@ async function staleTaps(ctx, page, med, out) {
     }).catch(() => {});
   }
 }
-
-const LOGGED = 'Already logged — nothing left to take for this reminder.'; // web/static/js/app.js handlePushAction
 
 export async function tapNotification(ctx, text, label) {
   await ctx.shell('cmd statusbar expand-notifications');

@@ -2372,6 +2372,17 @@ input.wg-stepper__val::-webkit-inner-spin-button {
    the dialog and swallow every tap as a dismiss. */
 .wg-trial-consent-modal {
     z-index: var(--z-confirm);
+    /* The operator's name may be 100 characters without a space. */
+    overflow-wrap: anywhere;
+}
+
+/* It holds the focus only so that no button does. */
+.wg-trial-consent-modal:focus {
+    outline: 0;
+}
+
+.wg-trial-consent-modal .wg-sheethead__title {
+    white-space: normal;
 }
 
 /* Backup & import sheets (kit S7, bd med-ckm5.7) open over the pushed page,
@@ -6573,11 +6584,11 @@ body:has(.wg-callbar--dock) .wg-toasts {
     box-shadow: none;
 }
 
-.wg-tl-planned .wg-row {
+.wg-tl-planned .wg-row:not([data-state="taken"], [data-state="skipped"]) {
     opacity: 0.62;
 }
 
-.wg-tl-planned .wg-row__lead {
+.wg-tl-planned .wg-row:not([data-state="taken"], [data-state="skipped"]) .wg-row__lead {
     background: transparent;
 }
 
@@ -7019,9 +7030,29 @@ body:has(.wg-callbar--dock) .wg-toasts {
     position: relative;
 }
 
-/* RD3 hint slot (med-mt0l): no extra flex gap while empty. */
-.wg-med-confirm-modal__hint:empty {
-    display: none;
+/* RD3 hint slot (med-mt0l), a tapped reminder's texts (med-mjlb): no extra
+   flex gap while empty. */
+.wg-med-confirm-modal__hint:empty,
+/* Takes no room while empty, but stays rendered: a screen reader only reads out
+   changes in a status region it already knows (bd med-mjlb). */
+.wg-med-confirm-modal__note:empty {
+    position: absolute;
+}
+
+.wg-med-confirm-modal__note {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-sm);
+}
+
+.wg-med-confirm-modal__note > .wg-ptr {
+    margin: 0 auto;
+}
+
+.wg-med-confirm-modal__answer {
+    margin: 0;
+    font: 400 var(--wg-fs-lg) / 1.45 var(--wg-font-ui);
+    color: var(--wg-fg-1);
 }
 
 .wg-med-confirm-modal__input {
@@ -7453,6 +7484,12 @@ body:has(.wg-callbar--dock) .wg-toasts {
     display: flex;
     flex-direction: column;
     gap: var(--wg-settings-section-gap);
+}
+
+/* The first thing on its page: as far below the page bar as the cards are
+   apart (.wg-content already gives 2px). */
+#importexport-sync-stopped {
+    margin-top: calc(var(--wg-settings-section-gap) - 2px);
 }
 
 /* Secret key field: a .wg-code shell around a bare password input, with

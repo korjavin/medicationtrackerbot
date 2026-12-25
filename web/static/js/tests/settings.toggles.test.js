@@ -1244,6 +1244,7 @@ describe('Settings view extraction → features/settings.js (Plan 2026-06-10 Tas
         it.each([
             ['entries waiting to sync', status({ pendingCount: 2 }), UNSYNCED_COPY],
             ['an import the server refused for good', status({ importRejected: true }), LOCAL_ONLY_COPY],
+            ['an entry waiting behind the pause such an import caused', status({ pendingCount: 1, importRejected: true, restoreBlocked: true }), LOCAL_ONLY_COPY],
         ])('%s: the choice offers Export backup / Continue / Cancel; Continue proceeds in the current order', async (_name, sync, copy) => {
             allowConsoleNoise();
             const { window, document, cleanup } = loadFrontendEnv();

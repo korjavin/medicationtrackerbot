@@ -40,6 +40,14 @@
         loads = Number(window.sessionStorage.getItem('wg-qa-loads') || 0) + 1;
         window.sessionStorage.setItem('wg-qa-loads', String(loads));
     } catch (_) { /* no storage: stays 1 */ }
+    // The iOS shell's invite slot as this launch found it, asked before the app
+    // can clear it. A link left by another scene opens its join dialog over this
+    // one, but only when the 10 minutes still hold at the pinned 23:00: run()
+    // fails on the link itself, at any hour (bd med-7hr6). ?invite=1 is a link
+    // opened during this launch (a flow test's).
+    const bridge = window.webkit?.messageHandlers?.wgNative;
+    const leftInvite = bridge && !new URLSearchParams(window.location.search).has('invite')
+        ? bridge.postMessage({ op: 'invite.pending', args: {} }).catch(() => null) : null;
     qa.done = run(scene).catch((e) => publish({ scene, ok: false, error: String((e && e.message) || e) }));
 
     // Time-dependent text ("Now 05:28", "in 3h 25m", past/future readings)
@@ -85,6 +93,7 @@
         const def = (Array.isArray(list) ? list : list.scenes || []).find((s) => s.name === name);
         const nativeOnly = def && (def.nativeOnly !== undefined ? def.nativeOnly : def.name.startsWith('native-'));
         if (!def || nativeOnly) throw new Error(`no in-page scene "${name}"`);
+        if (await leftInvite && !(def.args || []).includes('-wgQACapture')) throw new Error('an invite link from an earlier scene is still in the shell\'s slot');
         // checkAuth (bootstrap.js) awaits the local boot, then the first
         // switchTab sets currentTab and the same sync callback runs the deep
         // links: once currentTab is set and a task has passed, the app owns no
@@ -497,7 +506,14 @@
                 if (step.optional) return;
                 throw e;
             }
-            firstVisible(step.click).click();
+            const target = firstVisible(step.click);
+            // No scene confirms a destructive dialog, so this one is not the
+            // scene's own, e.g. "Join and erase" of a leftover invite link
+            // (bd med-7hr6).
+            if (target.matches('.mt-confirm-modal__confirm:is(.wg-btn--danger, .wg-btn--danger-ghost)')) {
+                throw new Error(`click ${step.click}: refused the destructive "${target.textContent.trim()}"`);
+            }
+            target.click();
         } else if (step.api) {
             // Writes through the app's own API, e.g. PATCH /api/settings/body.
             // The write stays in the store for later scenes.
@@ -744,6 +760,11 @@
             // "Re-run onboarding" does. Nothing is written until a tap.
             // firstrun: "trial" opens W2 (bd med-ta2n.2) the way a resumed
             // session does, skipping W1's gate.
+            // In an app shell, boot's own mount runs once the pending invite is
+            // answered (auth-bootstrap.js mountFirstRun) and, first run being
+            // done, takes an open overlay down: let it go first (bd med-7hr6).
+            // Memoized, so this is the same promise; null on the web.
+            await window.InviteSheet?.boot?.();
             window.WGFirstRun.state.clear();
             if (step.firstrun === 'trial') window.WGFirstRun.state.setStep('trial');
             // firstrun: "invite" answers a placeholder shell base first, so the
@@ -900,6 +921,12 @@
             const show = sm.showToast.bind(sm);
             sm.showToast = (m, t, o) => show(m, t, { ...o, duration: 0 });
             await drainPresses([{ id: 'qa1', action: 'take', slotUnix, medIds, atUnix }]);
+        } else if (step.takeTomorrow) {
+            // Tomorrow's first slot taken today (bd med-8mv2). The write stays.
+            const day = (n) => new Date(new Date().setHours(24 * n, 0, 0, 0)).toISOString();
+            const [first, ...rest] = await window.apiCall(`/api/doses?from=${day(1)}&to=${day(2)}`);
+            if (!rest.some((r) => r.plannedAt !== first.plannedAt)) throw new Error('takeTomorrow: needs two dose times tomorrow');
+            await window.apiCall('/api/doses/act', 'POST', { action: 'take', occ_ids: [first, ...rest].filter((r) => r.plannedAt === first.plannedAt).map((r) => r.occId) });
         } else if (step.notificationMissed) {
             // Kit WD17 (bd med-3p2h.4): a phone Take whose dose is not in the
             // schedule: the seed's first med pressed at times it does not have.
@@ -996,6 +1023,54 @@
                 window.localStorage.removeItem('wg.reminderRestrictedHint.shown');
                 window.NotifyPermission.restrictionHint();
             }
+        } else if (step.lostRecords) {
+            // Kit DL12-DL15 (bd med-4kmt.14.6): the app's own screen over the
+            // seeded app, with a stub of the shell's log ops that never lets a
+            // rebuild through: "working" gives no answer (DL12 until the app's
+            // 15 s limit), "failed", "tooLarge", "damaged". Nothing is written.
+            // Web pass only ("platform": "web"): on an Android shell with its
+            // own log the seeded store carries the log's mark, so it is not lost.
+            const kind = step.lostRecords;
+            const ops = ['log.info', 'log.read'];
+            window.LocalNotifications = Object.assign(Object.create(window.LocalNotifications), {
+                copy: { os: 'Android', device: 'phone' },
+                __native: {
+                    platform: 'android',
+                    has: async () => true,
+                    call: async (op) => {
+                        if (op === 'shell.ops') return ops;
+                        if (op === 'log.info') return { gen: 'qa', complete: true, damaged: kind === 'damaged', chars: kind === 'tooLarge' ? 2 : 1, max: 1 };
+                        if (op === 'log.read' && kind === 'working') return new Promise(() => {});
+                        throw new Error('read failed');
+                    },
+                },
+            });
+            window.sessionStorage.removeItem('wg-rebuild-tried'); // an earlier scene's try
+            // The seed's import marks its records as put there on purpose: not
+            // lost, and the log as older than them.
+            await (await import('/js/sync.js')).clearLogKeep();
+            window.localStorage.removeItem('wg-log-older-than-restore');
+            window.localStorage.removeItem('wg-reminders-gone');
+            (await import('/js/local-lost.js')).showHeldScreen('lost');
+            const title = { working: 'Bringing your records back', failed: 'aren’t back yet', tooLarge: 'are still on this phone', damaged: 'can be brought back' }[kind];
+            await until(() => window.document.querySelector('.wg-held')?.textContent.includes(title), STEP_MS, `the screen "${title}"`);
+        } else if (step.recordsBack) {
+            // Kit DL17: the note as the start after a rebuild shows it. The
+            // app reads its mark once per load: write it, reload, and once the
+            // note is up take the mark away, so the next scene has none.
+            const FLAG = 'wg-qa-records-back';
+            if (qa.memo.recordsBack) return;
+            const { deviceValues } = await import('/js/sync.js');
+            if (!window.sessionStorage.getItem(FLAG)) {
+                await deviceValues.set('recordsBack', step.recordsBack);
+                window.sessionStorage.setItem(FLAG, '1');
+                window.location.reload();
+                await new Promise(() => {}); // the next load runs the scene
+            }
+            window.sessionStorage.removeItem(FLAG);
+            await until(() => firstVisible('[data-section="records-back"]'), STEP_MS, 'the records-back note');
+            await window.CloudVault.closeRecordsBack();
+            qa.memo.recordsBack = true;
         } else if (step.localFeedback) {
             // Settings → Send feedback in local mode (bd med-ta2n.20) mounts
             // only where the shell has App Attest and base.post, which no QA
@@ -1075,6 +1150,10 @@
             window.apiCall = (endpoint, method, ...rest) => (String(endpoint).startsWith('/api/health/overview') && (!method || method === 'GET')
                 ? Promise.resolve({})
                 : call(endpoint, method, ...rest));
+            // Boot restores the previous scene's tab (Health here), so the real
+            // read may be running already, and the tab step would join it: drop
+            // it, so the next read asks the stub (bd med-7hr6).
+            await window.DataStore.clearCached(window.healthOverviewCacheKey());
         } else if (step.emptyRecords) {
             // Progress with no weighted set (TA2, bd med-u7er.3): answer the
             // records read (stats.js reads it through apiCallDirect) with no
@@ -1083,6 +1162,7 @@
             window.apiCallDirect = (endpoint, ...rest) => (endpoint === '/api/workout/records'
                 ? Promise.resolve({ records: [] })
                 : call(endpoint, ...rest));
+            await window.DataStore.clearCached('workout_records'); // as emptyOverview: workouts-stats runs before it
         } else if (step.kitNudge) {
             // The Emergency Kit nudge (bd med-ta2n.15) waits 2 days after
             // sign-in, and the cloud pass signs in fresh: answer the card's

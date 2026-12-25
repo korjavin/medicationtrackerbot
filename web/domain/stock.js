@@ -125,7 +125,8 @@ function bad(message, code) {
 }
 
 // createStockDomain over the injected ports:
-//   records — { list(type), put(type, record), putIfAbsent(type, record) }
+//   records — { list(type), put(type, record), putIfAbsent(type, record),
+//             putIfUnchanged(type, record, expected) }
 //   now()   — current time in ms epoch
 export function createStockDomain({ records, now }) {
   async function sources() {
@@ -175,10 +176,16 @@ export function createStockDomain({ records, now }) {
     return mirrorOne(med, await sources(), track);
   }
 
+  // A derived number inside the person's own record: written only over the
+  // version read, one above it, so a dosage or schedule edit from another device
+  // wins, whether it is here already or still to come (bd med-vd9k). A refused
+  // write is fine: the stock shown comes from the ledger.
+  // ponytail: "tracked" is only this number being set, so a first restock that
+  // meets such an edit leaves tracking off; med-4rma is the cure.
   async function mirrorOne(med, src, track) {
     const s = deriveStock(isTracked(med) ? med : { ...med, inventory_count: 0 }, src);
     if (med.inventory_count !== s.count) {
-      await records.put(MEDICATION_RECORD_TYPE, { ...med, clientTs: now(), inventory_count: s.count });
+      await records.putIfUnchanged(MEDICATION_RECORD_TYPE, { ...med, inventory_count: s.count }, med);
     }
     return s.count;
   }
@@ -195,7 +202,9 @@ export function createStockDomain({ records, now }) {
     for (const med of meds) await mirrorOne(med, src, false);
   }
 
-  async function write(medId, kind, fields) {
+  // saidAt: when the person told it, for a Telegram message handled later (bd
+  // med-ja4d). It stands as it is: a newer count in the app stays the newest.
+  async function write(medId, kind, fields, saidAt) {
     const med = await findMed(medId);
     if (!med) throw bad('medication not found', 'not_found');
     // A count needs no seed: a real audit outranks one.
@@ -205,7 +214,7 @@ export function createStockDomain({ records, now }) {
     const last = (await records.list(STOCK_RECORD_TYPE))
       .filter((r) => !r.deleted && sameId(r.medication_id, med.recordId))
       .reduce((m, r) => Math.max(m, Date.parse(r.at) || 0), 0);
-    let atMs = Math.max(now(), last + 1);
+    let atMs = Date.parse(saidAt) || Math.max(now(), last + 1);
     const put = (body) => records.put(STOCK_RECORD_TYPE, {
       recordId: stockRecordId(med.recordId, atMs),
       clientTs: now(),
@@ -225,17 +234,17 @@ export function createStockDomain({ records, now }) {
   }
 
   // POST /api/medications/{id}/restock — pills added.
-  async function refill(medId, n, note) {
+  async function refill(medId, n, note, saidAt) {
     if (!Number.isInteger(n) || n <= 0) throw bad('Quantity must be positive', 'invalid_quantity');
-    const count = await write(medId, 'refill', note ? { n, note: String(note) } : { n });
+    const count = await write(medId, 'refill', note ? { n, note: String(note) } : { n }, saidAt);
     return { status: 'restocked', quantity_added: n, inventory_count: count };
   }
 
   // POST /api/medications/{id}/stock-audit — pills counted: the new starting
   // point; nothing before it is rewritten.
-  async function audit(medId, count) {
+  async function audit(medId, count, saidAt) {
     if (!Number.isInteger(count) || count < 0) throw bad('count must be a whole number, 0 or more', 'invalid_count');
-    const derived = await write(medId, 'audit', { count });
+    const derived = await write(medId, 'audit', { count }, saidAt);
     return { status: 'counted', inventory_count: derived };
   }
 

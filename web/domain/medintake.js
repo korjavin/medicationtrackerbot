@@ -21,9 +21,9 @@
 // same" dose converge on one record (mergeIntake). Manual (log-past) intakes
 // have no natural slot, so they get a random id (same nowMs+random technique as
 // medications.js's nextId / weight.js's genId).
-import { localDateTimeParts, localWallToUtcMs, scheduleYieldsDoses } from './medschedule.js';
+import { localDateTimeParts, localWallToUtcMs, scheduleYieldsDoses, sortByEffective } from './medschedule.js';
 import { planDosesWithTzPlan, forecastDosesWithTzPlan } from './tzplan.js';
-import { applyLineage, canonical, evidenceTransitions, loadLineage, regenerateWindow, regenerationStartMs } from './lineage.js';
+import { isUndoneManual, applyLineage, canonical, evidenceTransitions, loadLineage, regenerateWindow, regenerationStartMs } from './lineage.js';
 import { createStockDomain } from './stock.js';
 
 const MEDICATION_RECORD_TYPE = 'medication';
@@ -39,12 +39,139 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 // tz-plan step that keeps its anchor's milliseconds). No pad: applyLineage
 // hides a cancelled dose whose replacement lies outside the read (bd
 // med-wi09.4). Takes the domain so callers' stubs of occurrences() apply.
-export function dosesAtInstant(intake, ms) {
-  return intake.occurrences({ fromMs: ms, toMs: ms + 999 });
+// Manual logs last: callers take a med's first row, which must be the planned
+// dose the reminder is about (bd med-25pa).
+export async function dosesAtInstant(intake, ms) {
+  const rows = await intake.occurrences({ fromMs: ms, toMs: ms + 999 });
+  return [...rows].sort((a, b) => (a.source === 'manual') - (b.source === 'manual'));
 }
+// A planned dose taken more than this before its time needs the person's word
+// that it was that dose (bd med-8mv2): "took another one" at noon must not use
+// up tonight's dose and silence its reminder.
+const EARLY_DOSE_MS = 60 * 60 * 1000;
+// How far back a due slot is listed for the relay's chains (med-acmu): its
+// re-fire window (internal/cloudserver/push.go maxMedRefireWindow).
+export const DUE_SLOT_WINDOW_MS = 6 * 60 * 60 * 1000;
+
+// The open planned doses a "take" names, as [{ slot, medId, plannedMs, early }];
+// `early`: further ahead of atMs than that. `named` as the calls name doses:
+// { id } (a row or slot id) or { slot }. A dose taken or skipped before is not
+// listed: taking it again changes nothing. updateIntakes does turn a skipped dose
+// into a taken one: with `skippedToo` it is. One named twice is listed twice: the
+// person may have meant two.
+export function openNamedDoses(named, intakes, atMs, { skippedToo = false } = {}) {
+  const out = [];
+  for (const { id, slot } of named) {
+    const row = intakes.find((i) => String(i.recordId) === id)
+      || intakes.find((i) => !isUndoneManual(i) && slotId(i.medication_id, Date.parse(i.scheduled_at)) === slot);
+    if (row && !OPEN_STATUSES.has(row.status) && !(skippedToo && row.status === 'SKIPPED')) continue;
+    if (row && String(row.recordId).startsWith(MANUAL_ID_PREFIX)) continue;
+    const m = /^intake-(.+)-(\d+)$/.exec(String(slot));
+    if (!row && !m) continue;
+    const medId = String(row ? row.medication_id : m[1]);
+    const plannedMs = row ? Date.parse(row.scheduled_at) : Number(m[2]) * 1000;
+    out.push({ slot: slotId(medId, plannedMs), medId, plannedMs, early: plannedMs - atMs > EARLY_DOSE_MS });
+  }
+  return out;
+}
+
+// The doses a call asks to record as taken or skipped, repeats included: `name`
+// as the call (and its failures) names it, plus the row id or the slot it means.
+export const isMarked = (row) => !!row && (row.status === 'TAKEN' || row.status === 'SKIPPED');
+export const doseSlot = (medId, at) => slotId(medId, Date.parse(at));
+export function namedDoses(op, input) {
+  const list = (l) => (Array.isArray(l) ? l : []);
+  const byId = (id) => ({ name: String(id), id: String(id), slot: String(id) });
+  switch (op) {
+    case 'medications.doses.act': return ['take', 'skip'].includes(input.action) ? list(input.occ_ids).map(byId) : [];
+    case 'medications.confirm_schedule': return list(input.intake_ids).length
+      ? input.intake_ids.map(byId) : list(input.medication_ids).map((id) => ({ name: String(id), slot: doseSlot(id, input.scheduled_at) }));
+    case 'medications.intake.update': return list(input.updates).filter(isMarked).map((u) => byId(u.id));
+    case 'medications.skip': return [byId(input.intake_id)];
+    default: return [];
+  }
+}
+
+// How the Telegram assistant's texts name a dose's day and time, seen from nowMs.
+function doseWords(nowMs, timeZone) {
+  const day = (ms) => {
+    const p = localDateTimeParts(ms, timeZone);
+    return Date.UTC(p.year, p.month - 1, p.day);
+  };
+  const daysOff = (ms) => Math.round((day(ms) - day(nowMs)) / DAY_MS);
+  const clock = (ms) => {
+    const p = localDateTimeParts(ms, timeZone);
+    return `${pad2(p.hour)}:${pad2(p.minute)}`;
+  };
+  const date = (ms) => {
+    const d = new Date(day(ms));
+    return `on ${['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'][d.getUTCDay()]} ${pad2(d.getUTCDate())}.${pad2(d.getUTCMonth() + 1)}`;
+  };
+  const words = (ms, noun) => {
+    const own = { '-1': 'yesterday\'s', 0: 'today\'s', 1: 'tomorrow\'s' }[daysOff(ms)];
+    return own ? `${own} ${clock(ms)} ${noun}` : `the ${clock(ms)} ${noun} ${date(ms)}`;
+  };
+  const time = (ms) => clock(ms) + ({ '-1': ' yesterday', 0: '', 1: ' tomorrow' }[daysOff(ms)] ?? ` ${date(ms)}`);
+  return { daysOff, clock, words, time };
+}
+
+// What it asks when nothing was stored because every dose the assistant tried is
+// still ahead; the caller checks that no earlier one is due and open (bd med-8mv2, Iris 119862). It gives whole sentences to
+// send back, with the time taken: the assistant never sees this text. `doses`:
+// [{ name, plannedMs, takenMs }], names all empty when the reminders hide them.
+export const EARLY_QUESTION = 'Not saved yet: ';
+export function earlyDoseQuestion(doses, { nowMs, timeZone }) {
+  const { words, time } = doseWords(nowMs, timeZone);
+  const all = [...doses].sort((a, b) => a.plannedMs - b.plannedMs);
+  const hidden = !all.every((d) => d.name);
+  // A message handled late can be answered after the planned time.
+  const past = all.every((d) => d.plannedMs <= nowMs);
+  if (all.length === 1) {
+    const [{ name, plannedMs, takenMs }] = all;
+    const of = hidden ? '' : ` of ${name}`;
+    const dose = words(plannedMs, `dose${of}`);
+    return `${EARLY_QUESTION}${dose} ${past ? 'was' : 'is'} still ahead. Which one did you take?\n`
+      + `That dose, early? Write "I took ${dose} early, at ${time(takenMs)}".\n`
+      + `An extra one? Write "I took an extra dose${of} at ${time(takenMs)}".${hidden ? '\nPlease add the medicine\'s name.' : ''}`;
+  }
+  const same = (ms) => all.filter((d) => d.plannedMs === ms).length;
+  const list = hidden ? [...new Set(all.map((d) => d.plannedMs))].map((ms) => words(ms, same(ms) > 1 ? 'doses' : 'dose'))
+    : all.map((d) => words(d.plannedMs, `dose of ${d.name}`));
+  return `${EARLY_QUESTION}these doses ${past ? 'were' : 'are'} still ahead: ${list.join(', ')}. `
+    + `Write which ones you took early, which were extra, and when.${hidden ? '\nPlease add the medicines\' names.' : ''}`;
+}
+
+// What the Telegram assistant says about the doses it marked as taken before
+// their time (bd med-8mv2, Iris 118120, 118825). `doses`: [{ name, plannedMs }],
+// `name` empty when the person's reminders hide names; atMs: when the message
+// was sent; nowMs: "today". '' for none.
+export function earlyDoseText(doses, { atMs, nowMs, timeZone }) {
+  const ahead = doses.filter((d) => d.plannedMs > atMs).sort((a, b) => a.plannedMs - b.plannedMs);
+  if (!ahead.length) return '';
+  const { daysOff, clock, words } = doseWords(nowMs, timeZone);
+  const lines = [];
+  for (const d of ahead.filter((x) => x.name)) lines.push(`✅ ${d.name}: ${words(d.plannedMs, 'dose')} is marked as taken.`);
+  const unnamed = ahead.filter((d) => !d.name);
+  for (const ms of new Set(unnamed.map((d) => d.plannedMs))) {
+    const many = unnamed.filter((d) => d.plannedMs === ms).length > 1;
+    const text = words(ms, many ? 'doses' : 'dose');
+    lines.push(`✅ ${text[0].toUpperCase()}${text.slice(1)} ${many ? 'are' : 'is'} marked as taken.`);
+  }
+  if (!ahead.some((d) => d.plannedMs - atMs > EARLY_DOSE_MS)) return lines.join('\n');
+  const one = ahead.length === 1;
+  const reminded = `You won't be reminded of ${one ? 'it' : 'them'}.`;
+  // A later day is folded on the Timeline, so the text says where to look.
+  const where = ahead.some((d) => daysOff(d.plannedMs) > 0) ? 'open that dose in the app under Meds > Timeline'
+    : `open ${one ? `the ${clock(ahead[0].plannedMs)} dose` : 'that dose'} in the app`;
+  return `${lines.join('\n')}${lines.length === 1 ? ' ' : '\n'}${reminded}\n`
+    + `Was ${one ? 'it' : 'one of them'} an extra dose? Then ${where}, set it to Not taken, and log the extra dose.`;
+}
+
 // The only marker a log-past intake carries — logPast writes source:'schedule'
 // like a scheduled dose, so the id prefix is what distinguishes them.
 const MANUAL_ID_PREFIX = 'intake-manual-';
+export const PLANNED_MEDICINE = 'planned_medicine'; // refuseUnclearDose's codes
+export const EARLY_DOSE = 'early_dose';
 const UPCOMING_FORECAST_DAYS = 7;
 // The ledger cut (bd med-wi09.12): a singleton whose first op sets the
 // account's cut server-side (med-wi09.8, which then fences pre-v2 writers with
@@ -67,6 +194,11 @@ function pad2(n) {
 // Med ids compare as strings: a med recordId and an intake medication_id can be
 // number vs string in imported vaults (med-wi09.15/.16).
 const sameMed = (a, b) => String(a) === String(b);
+// How far a logged time may lie from an open planned dose and still be asked
+// about (bd med-qwkt, Miles 111601): 12 h after it, 4 h before it. Two caps,
+// or a log at 20:01 would be asked about tomorrow's 08:00.
+const PLANNED_NEAR_AFTER_MS = 12 * 60 * 60 * 1000;
+const PLANNED_NEAR_BEFORE_MS = 4 * 60 * 60 * 1000;
 const MED_ID_ORDER = new Intl.Collator(undefined, { numeric: true });
 
 function slotId(medId, scheduledAtMs) {
@@ -95,6 +227,10 @@ function slotId(medId, scheduledAtMs) {
 // writes rev/via into a legacy row. Returns `local` itself when nothing
 // changes, so callers can skip the write.
 const VIA_RANK = { app: 3, mcp: 3, telegram: 2, native: 2 };
+// The skip medications.intake.delete writes, and nothing else (bd med-kjl9).
+// Unranked on purpose, never add it to VIA_RANK: at the same rev any take beats
+// it, whichever came first, also on a page from before this value.
+export const REMOVAL_VIA = 'mcp-remove';
 const OPEN_STATUSES = new Set(['PENDING', 'UNTAKEN']);
 const NON_STATUS_FIELDS = new Set(['snoozed_until', 'snoozed_at', 'conflict', 'clientTs', 'recordType']);
 
@@ -322,7 +458,7 @@ export function foldAdherence({ log = [], meds = [], nowMs = 0 } = {}) {
     const isTaken = row.status === 'TAKEN';
     if (isTaken) entry.timesTaken += 1;
     if (row.status === 'PENDING' && Date.parse(row.scheduled_at) > nowMs) continue;
-    if (!entry.scheduled) continue;
+    if (!entry.scheduled || (row.manual && !isTaken)) continue;
     entry.total += 1;
     overall.total += 1;
     if (isTaken) {
@@ -365,7 +501,8 @@ export function adherencePct(counts, empty = null) {
 // Union of:
 //   (a) every non-deleted stored intake row in range, as-is: TAKEN/SKIPPED as
 //       recorded; PENDING → snoozed while snoozed_until is ahead, upcoming while
-//       its slot is ahead, else due; an `intake-manual-*` row is source manual.
+//       its slot is ahead, else due; an `intake-manual-*` row is source manual,
+//       and skipped when it is not taken.
 //   (b) `regenerated` (lineage.js regenerateWindow, bd med-wi09.12): from
 //       local midnight of the cut day on, the doses history says were
 //       scheduled — due once past.
@@ -378,6 +515,12 @@ export function adherencePct(counts, empty = null) {
 // (b)/(c) has its slot (carrying its snooze), so an old client's row at an
 // orphaned instant reads as "no evidence"; an old client's TAKEN row still
 // counts at its own instant. cutMs null = no cut yet, stored rows only.
+// An archive cancels the open doses, stored ones too (bd med-2ss1): a stored
+// open row shows neither while its med is archived or gone, nor later, unless
+// it was acted on after the archive (a snooze is no action, see mergeIntake) or
+// its slot came after the un-archive. The row stays stored, so a Take from another device still lands on it.
+// ponytail: `from` and `acted_at` may come from two devices' clocks; a wrong
+// one can hide or show such a dose after un-archiving.
 // No `missed` state and no threshold (epic med-wi09): a due dose stays due
 // until the user acts; "overdue" is a label the UI may put on it.
 //
@@ -389,7 +532,7 @@ const MAX_FORECAST_DAYS = 30;
 
 export function projectOccurrences({
   medications = [], intakes = [], tzPlan = null, timeZone, nowMs, fromMs = -Infinity, toMs = Infinity, forecast = true,
-  lineage = null, regenerated = [], cutMs = null, regenFromMs = null,
+  lineage = null, regenerated = [], cutMs = null, regenFromMs = null, scheds = [],
 } = {}) {
   // Keyed by String(id): a vault can hold a med's recordId and an intake's
   // medication_id as number vs string (inbox-apply.js compares the same way);
@@ -404,8 +547,16 @@ export function projectOccurrences({
   // vault import keys a tz_step dose `intake-<m>-<s>-tz_step`, not the bare
   // slot id, and its forecast twin must not be offered again.
   for (const i of intakes) {
-    if (!i.deleted) occupied.add(slotId(i.medication_id, Date.parse(i.scheduled_at)));
+    if (!i.deleted && !isUndoneManual(i)) occupied.add(slotId(i.medication_id, Date.parse(i.scheduled_at)));
   }
+
+  const cancelledByArchive = (i, ms) => {
+    const med = medById.get(String(i.medication_id));
+    if (!med || med.archived) return true;
+    const flips = sortByEffective(scheds.filter((h) => typeof h.archived === 'boolean' && sameMed(h.medication_id, i.medication_id)), 'from');
+    const actedMs = Date.parse(i.acted_at) || 0;
+    return flips.some((h, k) => h.archived && Date.parse(h.from) > actedMs && !(Date.parse(flips[k + 1]?.from) <= ms));
+  };
 
   function row({ occId, medId, plannedMs, plannedAt, source, state }) {
     const med = medById.get(String(medId));
@@ -452,9 +603,10 @@ export function projectOccurrences({
     const ms = Date.parse(i.scheduled_at);
     if (!(ms >= fromMs && ms <= toMs)) continue;
     if (cutMs !== null && i.status === 'PENDING' && ms >= cutMs && !generated.has(slotId(i.medication_id, ms))) continue;
+    if (OPEN_STATUSES.has(i.status) && !isUndoneManual(i) && cancelledByArchive(i, ms)) continue;
     let state;
     if (i.status === 'TAKEN') state = 'taken';
-    else if (i.status === 'SKIPPED') state = 'skipped';
+    else if (i.status === 'SKIPPED' || isUndoneManual(i)) state = 'skipped';
     else if (i.snoozed_until && Date.parse(i.snoozed_until) > nowMs) state = 'snoozed';
     else state = ms > nowMs ? 'upcoming' : 'due';
     let source = i.source === 'tz_step' ? 'tz_step' : 'schedule';
@@ -465,7 +617,8 @@ export function projectOccurrences({
     if (i.taken_at) r.takenAt = i.taken_at;
     if (i.snoozed_until) r.snoozedUntil = i.snoozed_until;
     // The evidence channel, distinct from `source` (schedule|tz_step|manual).
-    r.via = typeof i.rev === 'number' && VIA_RANK[i.via] ? i.via : 'legacy';
+    if (i.via === REMOVAL_VIA) r.via = 'mcp';
+    else r.via = typeof i.rev === 'number' && VIA_RANK[i.via] ? i.via : 'legacy';
     if (i.conflict) r.conflict = i.conflict;
     out.push(r);
   }
@@ -671,7 +824,7 @@ export function createIntakeDomain({ records, now, timeZone, via = 'app', onBoun
   const stock = createStockDomain({ records, now });
   // An explicit action on `intake` (null = a slot with no stored row yet):
   // rev seen+1, a fresh acted_at, and any old conflict flag resolved.
-  function acted(intake, fields, nowMs) {
+  function acted(intake, fields, nowMs, by = via) {
     const base = { ...intake };
     delete base.conflict;
     return {
@@ -680,7 +833,7 @@ export function createIntakeDomain({ records, now, timeZone, via = 'app', onBoun
       clientTs: nowMs,
       rev: (intake ? intakeRev(intake) : 0) + 1,
       acted_at: new Date(nowMs).toISOString(),
-      via,
+      via: by,
       tz: timeZone,
     };
   }
@@ -706,16 +859,14 @@ export function createIntakeDomain({ records, now, timeZone, via = 'app', onBoun
   // getIntake for a batch: one intake load and at most one projection (over
   // the span of the checked ids and their lineage canonicals) per call,
   // however many ids (F6).
-  // `gateStored: false` (deleteFutureIntakes): a cleanup of stored rows takes
-  // a stored row as it is, hidden or not.
-  async function resolver(ids, { gateStored = true } = {}) {
+  async function resolver(ids) {
     const stored = await loadIntakes();
     const byId = new Map(stored.map((i) => [String(i.recordId), i]));
     // Checked against the projection: an unstored id (it must list that occId)
     // and a stored OPEN row (an old client's prediction the projection hides —
     // a lineage-cancelled slot, an orphan — is not a dose to act on, bd
     // med-wi09.4). Evidence rows and manual logs are always their own truth.
-    const isOpenSlot = (row) => gateStored && OPEN_STATUSES.has(row.status) && !String(row.recordId).startsWith(MANUAL_ID_PREFIX);
+    const isOpenSlot = (row) => OPEN_STATUSES.has(row.status) && !String(row.recordId).startsWith(MANUAL_ID_PREFIX);
     const checked = [];
     const want = [];
     for (const id of ids) {
@@ -779,13 +930,16 @@ export function createIntakeDomain({ records, now, timeZone, via = 'app', onBoun
     return rows.filter((r) => r.state !== 'upcoming').map((r) => byId.get(String(r.occId)) || virtualIntake(r));
   }
 
+  function dayStartMs(atMs) {
+    const p = localDateTimeParts(atMs, timeZone);
+    return localWallToUtcMs(Date.UTC(p.year, p.month - 1, p.day), timeZone);
+  }
+
   // "Took my meds" (the Telegram chat confirm): the projection's open rows
   // due today in this instance's zone, up to atMs — never a future dose, never
   // an earlier day's missed one (bd med-wi09.12).
   async function dueToday(atMs) {
-    const p = localDateTimeParts(atMs, timeZone);
-    const dayStart = localWallToUtcMs(Date.UTC(p.year, p.month - 1, p.day), timeZone);
-    return (await withDueRows({ fromMs: dayStart, toMs: atMs })).filter((i) => i.status === 'PENDING');
+    return (await withDueRows({ fromMs: dayStartMs(atMs), toMs: atMs })).filter((i) => i.status === 'PENDING' && !isUndoneManual(i));
   }
 
   async function loadCutMs() {
@@ -897,7 +1051,7 @@ export function createIntakeDomain({ records, now, timeZone, via = 'app', onBoun
       const live = rowsOfDays(c, liveDay, Number.isFinite(toMs) ? Math.floor(toMs / DAY_MS) : Infinity);
       const { occurrences: regenerated } = regenerateWindow({ ...base, intakes: live, fromMs: lf, toMs });
       rows.push(...projectOccurrences({
-        medications: meds, intakes: live, tzPlan, timeZone, nowMs, fromMs: lf, toMs, forecast, regenerated, cutMs: cut,
+        medications: meds, intakes: live, tzPlan, timeZone, nowMs, fromMs: lf, toMs, forecast, regenerated, cutMs: cut, scheds,
       }));
     }
     const regenFromMs = regenerationStartMs({ transitions, intakes, timeZone, cutMs: cut, nowMs, evidence });
@@ -934,7 +1088,7 @@ export function createIntakeDomain({ records, now, timeZone, via = 'app', onBoun
       // so it gets a frozen copy rather than freezing the record.
       const rows = projectOccurrences({
         medications: base.medications, intakes: dayRows, tzPlan: base.tzPlan, timeZone, nowMs: base.nowMs,
-        fromMs: d * DAY_MS, toMs: (d + 1) * DAY_MS - 1, forecast: false, regenerated: occByDay.get(d) || [], cutMs: base.cutMs,
+        fromMs: d * DAY_MS, toMs: (d + 1) * DAY_MS - 1, forecast: false, regenerated: occByDay.get(d) || [], cutMs: base.cutMs, scheds: base.scheds,
       }).map((r) => Object.freeze(r.conflict ? { ...r, conflict: Object.freeze({ ...r.conflict }) } : r));
       let recheckAt = Infinity;
       for (const i of dayRows) {
@@ -990,6 +1144,33 @@ export function createIntakeDomain({ records, now, timeZone, via = 'app', onBoun
   async function occurrences({ fromMs, toMs, states = null } = {}) {
     const { rows } = await project({ fromMs, toMs });
     return states ? rows.filter((r) => states.includes(r.state)) : rows;
+  }
+
+  // The planned doses due and still open at atMs, as projection rows: today's
+  // (dueToday) and, just after midnight, those the reminders still count.
+  async function openDue(atMs, { backMs = DUE_SLOT_WINDOW_MS, toMs = atMs } = {}) {
+    const rows = await occurrences({ fromMs: Math.min(dayStartMs(atMs), atMs - backMs), toMs, states: ['due', 'snoozed'] });
+    return rows.filter((r) => r.source !== 'manual');
+  }
+
+  // The OPEN planned dose (due, snoozed or upcoming) a dose of this medicine
+  // logged at atMs may have been, as its projection row, or null (bd med-qwkt).
+  // Only the planned dose nearest to atMs counts, whatever its state: a log
+  // next to a taken dose is not the open one further off. A tie goes to the
+  // earlier dose. Never answers for a write: the person is asked.
+  async function openPlannedNear(medicationId, atMs) {
+    if (!Number.isFinite(atMs)) return null;
+    const rows = await occurrences({ fromMs: atMs - PLANNED_NEAR_AFTER_MS, toMs: atMs + PLANNED_NEAR_AFTER_MS });
+    let near = null;
+    let nearMs = NaN;
+    for (const r of rows) {
+      if (r.source === 'manual' || !sameMed(r.medId, medicationId)) continue;
+      const ms = Date.parse(r.plannedAt);
+      const closer = Math.abs(ms - atMs) - Math.abs(nearMs - atMs);
+      if (!near || closer < 0 || (closer === 0 && ms < nearMs)) { near = r; nearMs = ms; }
+    }
+    if (!near || nearMs - atMs > PLANNED_NEAR_BEFORE_MS) return null;
+    return ['due', 'snoozed', 'upcoming'].includes(near.state) ? near : null;
   }
 
   // The REMINDER CALLBACK (a Telegram tap drained by inbox-apply.js): an OPEN
@@ -1053,6 +1234,83 @@ export function createIntakeDomain({ records, now, timeZone, via = 'app', onBoun
     return { ...intake, ...stamp, clientTs: nowMs, snoozed_until: untilIso, snoozed_at: new Date(atSnoozeMs).toISOString() };
   }
 
+  // An assistant's log_past (Telegram, voice, MCP; bd med-xdze), before it is
+  // stored: it always adds a row, so for a medicine with planned doses it could
+  // store one twice that is taken already or will be (bd med-r30u). Refused
+  // unless the call says `extra`. The assistant reads the message, so it says
+  // first that nothing was saved, then names both ways on. The app's own Log
+  // sheet does not come through here. saidMs: when the person spoke (Telegram),
+  // else now. Answers with the doses ahead that `early` lets through, for
+  // earlyTakenText.
+  async function refuseUnclearDose(op, input, saidMs = now()) {
+    if (op === 'medications.trigger_next_intake') await refuseNextIntake(saidMs);
+    const ahead = await refuseEarlyDose(op, input, saidMs);
+    if (op !== 'medications.log_past' || String(input.extra) === 'true') return ahead;
+    if (!isScheduledMed((await loadMeds()).find((m) => sameMed(m.recordId, input.medication_id)))) return ahead;
+    throw Object.assign(new Error('Nothing was saved by this call: this medicine has planned doses. Do not tell the user that it was. '
+      + 'For a planned dose, find it with medications.doses.list, with from/to around that time, and call medications.doses.act with action "take", its occId in occ_ids and the same taken_at, also when it is listed as taken. '
+      + 'Only if the user clearly says it was an extra dose, or no planned dose fits, call medications.log_past again with "extra": true. '
+      + 'Do not repeat this call unchanged.'), { code: PLANNED_MEDICINE });
+  }
+
+  // How a refusal names an open dose to the model: the id to act on first.
+  const openDoseWords = (rows) => rows.map((r) => `${r.occId}, planned for ${r.plannedAt}${r.name ? ` (${r.name})` : ''}`).join('; ');
+
+  // medications.trigger_next_intake names no dose, so it could take the evening's
+  // while the morning's is due, and a repeated call the one after: it never stores
+  // one, on any channel (bd med-e8y6, RE8Y6). The op stays in the catalog for the
+  // AI apps that know it. The refusal names every open dose that is due, whatever
+  // its medicine, then the next ones ahead; with none in 12 hours it looks as far
+  // back. A message handled late: a dose that came due since was the next one.
+  // On the error: `doses`, what a later call may take instead: the due ones, else
+  // those ahead; `due`: there are due ones.
+  async function refuseNextIntake(saidMs) {
+    const nowMs = now();
+    const next = (await nextCluster(nowMs)).rows;
+    const open = await openDue(saidMs, { toMs: Math.max(saidMs, nowMs), backMs: next.length ? DUE_SLOT_WINDOW_MS : NEXT_INTAKE_FORECAST_MS });
+    const due = open.filter((r) => Date.parse(r.plannedAt) <= saidMs);
+    const since = open.filter((r) => !due.includes(r));
+    const ahead = since.length ? since : next;
+    const found = [due.length && `Due already and not taken: ${openDoseWords(due)}.`, ahead.length && `Still ahead: ${openDoseWords(ahead)}.`].filter(Boolean).join(' ')
+      || 'No open dose was found that is due or planned within 12 hours; medications.doses.list shows the others.';
+    const early = ahead.length ? ' Add "early": true for a dose more than an hour ahead, only if the user clearly means that planned dose, taken early.' : '';
+    const doses = (due.length ? due : ahead).map((r) => ({ slot: doseSlot(r.medId, r.plannedAt), medId: String(r.medId), plannedMs: Date.parse(r.plannedAt), early: !due.length }));
+    throw Object.assign(new Error(`Nothing was stored: this operation never stores a dose. ${found} `
+      + `Take the dose the user means with medications.doses.act, action "take" and its id in occ_ids.${early} `
+      + 'If the user said "another one" or an extra dose, call medications.log_past with "extra": true and the time it was taken. If you cannot tell, store nothing and ask.'),
+    doses.length ? { code: EARLY_DOSE, doses, due: due.length > 0 } : { code: 'not_found', status: 404 });
+  }
+
+  // A planned dose more than an hour ahead is taken only when the call says that
+  // the person meant that one (bd med-8mv2, med-e8y6): "took another one" at noon
+  // must not use up the evening dose, whose reminder would stay away. `early` is
+  // told by this refusal only, not by the catalog (RE8Y6 B).
+  // `doses` on the error: every open dose the call named, as none was stored;
+  // `due`: an earlier dose of the same medicine is due and open.
+  async function refuseEarlyDose(op, input, saidMs) {
+    if (op === 'medications.skip' || (op === 'medications.doses.act' && input.action !== 'take')) return [];
+    const named = namedDoses(op, Array.isArray(input.updates) ? { ...input, updates: input.updates.filter((u) => u && u.status === 'TAKEN') } : input);
+    if (!named.length) return [];
+    const doses = openNamedDoses(named, await loadIntakes(), saidMs, { skippedToo: op === 'medications.intake.update' });
+    if (String(input.early) === 'true') return doses.filter((d) => d.plannedMs > saidMs);
+    const early = doses.filter((d) => d.early);
+    if (!early.length) return [];
+    const due = (await openDue(saidMs)).filter((r) => early.some((d) => sameMed(d.medId, r.medId)));
+    const open = due.length ? ` Due already and not taken: ${openDoseWords(due)}. If the user means that dose, take it with medications.doses.act instead.` : '';
+    throw Object.assign(new Error(`Nothing was stored, for any dose of this call: ${early.map((d) => `${d.slot} is planned for ${new Date(d.plannedMs).toISOString()}`).join(', ')}, still ahead.${open} If the user said "another one" or an extra dose, call medications.log_past with "extra": true and the time it was taken. Only if the user clearly means that planned dose, taken early, repeat this call with "early": true. If you cannot tell, store nothing and ask.`), { code: EARLY_DOSE, doses, due: due.length > 0 });
+  }
+
+  // earlyDoseText for the answer of a take stored with `early`, where no app
+  // writes the reply (voice, MCP; RE8Y6 B3). `ahead`: what refuseUnclearDose
+  // answered before the call; only those that are taken now are named.
+  async function earlyTakenText(ahead, saidMs = now()) {
+    const [intakes, meds] = await Promise.all([loadIntakes(), loadMeds()]);
+    const taken = ahead.filter((d) => intakes.some((i) => i.status === 'TAKEN' && !String(i.recordId).startsWith(MANUAL_ID_PREFIX)
+      && doseSlot(i.medication_id, i.scheduled_at) === d.slot));
+    const doses = [...new Map(taken.map((d) => [d.slot, { ...d, name: (meds.find((m) => sameMed(m.recordId, d.medId)) || {}).name || '' }])).values()];
+    return earlyDoseText(doses, { atMs: saidMs, nowMs: now(), timeZone });
+  }
+
   // Ported from LogMedicationAt/CreateManualIntake: a manual past intake has
   // no scheduled slot, so scheduled_at == taken_at and it gets a random id.
   async function logPast(medicationId, takenAtMs) {
@@ -1096,8 +1354,8 @@ export function createIntakeDomain({ records, now, timeZone, via = 'app', onBoun
       // A repeat is the recovery path for a mirror the first call could not
       // rewrite: the bodyless tombstone no longer names its med, so every
       // tracked med's mirror is checked (mirrorOne writes only one that differs).
-      // It re-puts whole med records, so only once caught up: before the first
-      // pull a stale local copy would overwrite another device's med edit (LWW).
+      // Only once caught up: before the first pull the evidence here may be
+      // old, and so would be the number.
       if (!(await canRepair())) throw Object.assign(new Error('not caught up yet'), { code: 'not_caught_up' });
       await stock.mirrorMany((await loadMeds()).map((m) => m.recordId));
       return { status: 'unchanged', id: row.recordId };
@@ -1120,8 +1378,13 @@ export function createIntakeDomain({ records, now, timeZone, via = 'app', onBoun
   // Ported from handleUpdateIntake (POST /api/intakes/update): per-row
   // {updated, failed, failures[]} so the frontend can roll back only the rows
   // that failed. Cloud mode has no tz-plan gating yet (Task 4), so the only
-  // failure reason possible here is "not_found_or_forbidden".
+  // failure reason possible here is "not_found_or_forbidden". A status that is not
+  // in the catalog ("taken") refuses the whole call: no page would count that dose,
+  // and refuseEarlyDose reads 'TAKEN' only (bd med-68au).
   async function updateIntakes(allUpdates) {
+    if (!allUpdates.every((up) => ['PENDING', 'TAKEN', 'SKIPPED', 'MISSED'].includes(up.status))) {
+      throw Object.assign(new Error('Nothing was saved by this call, for any dose: status must be "TAKEN", "SKIPPED", "PENDING" or "MISSED", in capital letters.'), { code: 'bad_request', status: 400 });
+    }
     // One write per id, the first copy wins (see uniqueIds).
     const seen = new Set();
     const updates = allUpdates.filter((up) => !seen.has(String(up.id)) && seen.add(String(up.id)));
@@ -1138,7 +1401,9 @@ export function createIntakeDomain({ records, now, timeZone, via = 'app', onBoun
       }
       const prevStatus = intake.status;
       const takenAt = up.status === 'TAKEN'
-        ? (up.taken_at || new Date(nowMs).toISOString())
+        // said_at: a Telegram message's time (mcp-responder.js fillSaidTime); a
+        // dose that is taken already keeps its own.
+        ? (up.taken_at || (up.said_at && prevStatus === 'TAKEN' && intake.taken_at) || up.said_at || new Date(nowMs).toISOString())
         : null;
       // A revert to PENDING is an undo: stored as UNTAKEN (bd med-wi09.11).
       const status = up.status === 'PENDING' && !OPEN_STATUSES.has(prevStatus) ? 'UNTAKEN' : up.status;
@@ -1163,6 +1428,10 @@ export function createIntakeDomain({ records, now, timeZone, via = 'app', onBoun
   // "all logged" (bd med-w6gx.55). `unchanged` (only when > 0) counts the doses
   // that were TAKEN before (bd med-w6gx.60).
   async function confirmSchedule({ scheduledAt, medicationIds = [], intakeIds = [], takenAt } = {}) {
+    // An assistant's bare "3" would be walked digit by digit, past refuseEarlyDose.
+    if (!Array.isArray(medicationIds) || !Array.isArray(intakeIds)) {
+      throw Object.assign(new Error('Nothing was saved by this call: medication_ids and intake_ids must be lists.'), { code: 'bad_request', status: 400 });
+    }
     const nowMs = now();
     let unchanged = 0;
     const failures = [];
@@ -1192,9 +1461,13 @@ export function createIntakeDomain({ records, now, timeZone, via = 'app', onBoun
     // One read: each med's write touches only its own slot.
     const intakes = await loadIntakes();
     for (const medId of medicationIds) {
-      const intake = intakes.find((i) => String(i.medication_id) === String(medId)
-        && Date.parse(i.scheduled_at) === scheduledAtMs)
-        || (Number.isFinite(scheduledAtMs) ? await getIntake(slotId(medId, scheduledAtMs)) : null);
+      const ids = intakes.filter((i) => !isUndoneManual(i) && String(i.medication_id) === String(medId)
+        && Date.parse(i.scheduled_at) === scheduledAtMs).map((i) => i.recordId);
+      if (!ids.length && Number.isFinite(scheduledAtMs)) ids.push(slotId(medId, scheduledAtMs));
+      // A stored open row the projection hides is no dose to take (as in act);
+      // another row of the same slot (`-tz_step`) may still be one.
+      let intake = null;
+      for (const id of ids) intake = intake || await getIntake(id);
       await take(medId, intake);
     }
     await stock.mirrorMany(touched);
@@ -1220,7 +1493,7 @@ export function createIntakeDomain({ records, now, timeZone, via = 'app', onBoun
   // stored row for the same med at the same instant (legacy ids), else the
   // projection's dose at that id (regenerated or forecast) — never a
   // neighbouring dose. A tombstoned id is gone.
-  async function act({ occIds = [], action, takenAt, minutes, until } = {}) {
+  async function act({ occIds = [], action, takenAt, minutes, until, via: by = via } = {}) {
     const badRequest = (message) => Object.assign(new Error(message), { code: 'bad_request' });
     if (!['take', 'skip', 'undo', 'edit_time', 'snooze'].includes(action)) {
       throw badRequest('action must be take, skip, undo, edit_time or snooze');
@@ -1268,7 +1541,7 @@ export function createIntakeDomain({ records, now, timeZone, via = 'app', onBoun
         const med = m && meds.find((x) => String(x.recordId) === m[1]);
         if (m && med && !tombstoned.has(String(occId))) {
           const sec = Number(m[2]);
-          intake = intakes.find((i) => String(i.medication_id) === String(med.recordId)
+          intake = intakes.find((i) => !isUndoneManual(i) && String(i.medication_id) === String(med.recordId)
             && Math.floor(Date.parse(i.scheduled_at) / 1000) === sec) || null;
           // Same med and second: the outer read spans this row's slot.
           if (intake) intake = resolve.get(intake.recordId);
@@ -1312,7 +1585,7 @@ export function createIntakeDomain({ records, now, timeZone, via = 'app', onBoun
         next = { taken_at: takenIso };
       }
 
-      const record = acted(intake, untakenNote(intake, next, nowMs), nowMs);
+      const record = acted(intake, untakenNote(intake, next, nowMs), nowMs, by);
       if (!(await putIntake(record, intake, touched))) { fail(occId, 'not_found'); continue; }
       result.updated++;
       result.doses.push(toResponse(record));
@@ -1339,86 +1612,35 @@ export function createIntakeDomain({ records, now, timeZone, via = 'app', onBoun
     return { status: 'cancelled', cancelled_count: cancelledCount, requested_count: intakeIds.length };
   }
 
-  // Ported from handleDeleteFutureIntake: only a PENDING intake scheduled
-  // strictly in the future can be hard-deleted; past history is preserved.
-  async function deleteFutureIntakes(intakeIds) {
+  // medications.intake.delete: skips the named open doses strictly ahead that the
+  // projection lists, and never writes a tombstone: it would beat a Take another
+  // device has not sent yet (mergeIntake rule 1, bd med-kjl9). REMOVAL_VIA lets
+  // that Take win. A dose already taken is only named in the answer. `dose` runs
+  // the skip: the shell passes its own path around act.
+  async function deleteFutureIntakes(intakeIds, { dose = act } = {}) {
     const nowMs = now();
-    let deletedCount = 0;
     const ids = uniqueIds(intakeIds);
-    const resolve = await resolver(ids, { gateStored: false });
-    for (const id of ids) {
-      const intake = resolve.get(id);
-      if (!intake || !OPEN_STATUSES.has(intake.status) || Date.parse(intake.scheduled_at) <= nowMs) continue;
-      await records.del(INTAKE_RECORD_TYPE, id);
-      deletedCount++;
-    }
-    return { status: 'deleted', deleted_count: deletedCount, requested_count: intakeIds.length };
-  }
-
-  // Ported from handleTriggerNextIntake: confirm-or-create each member of the
-  // cluster nextIntake shows — the same projection rows (bd med-wi09.18), so
-  // the writer never records a dose the card does not show. Each member is
-  // written at its own planned instant, keeping its tz_step source.
-  async function triggerNextIntake() {
-    const intakes = await loadIntakes();
-    const nowMs = now();
-    const nowIso = new Date(nowMs).toISOString();
-
-    const { meds, timeMs: clusterEarliestMs, rows } = await nextCluster(nowMs);
-    const cluster = rows.map((r) => ({
-      occId: String(r.occId), medicationId: r.medId, scheduledAtMs: Date.parse(r.plannedAt), source: r.source,
-    }));
-
-    if (cluster.length === 0) throw notFound('No upcoming scheduled intakes found');
-
-    const medNames = [];
-    let confirmedCount = 0;
-    const touched = new Set();
-
-    for (const target of cluster) {
-      const med = meds.find((m) => sameMed(m.recordId, target.medicationId));
-      if (med) medNames.push(med.name);
-
-      // Confirm-or-create at the row's exact id (bd med-wi09.12): its stored
-      // row, else a legacy-id row for the same med at the same instant.
-      const existing = intakes.find((i) => String(i.recordId) === target.occId)
-        || intakes.find((i) => sameMed(i.medication_id, target.medicationId)
-          && Date.parse(i.scheduled_at) === target.scheduledAtMs);
-
-      if (existing && OPEN_STATUSES.has(existing.status)) {
-        await putIntake(acted(existing, { status: 'TAKEN', taken_at: nowIso }, nowMs), existing, touched);
-        confirmedCount++;
-      } else if (!existing) {
-        const record = acted(null, {
-          recordId: target.occId,
-          deleted: false,
-          medication_id: target.medicationId,
-          scheduled_at: new Date(target.scheduledAtMs).toISOString(),
-          taken_at: nowIso,
-          status: 'TAKEN',
-          snoozed_until: null,
-          source: target.source === 'tz_step' ? 'tz_step' : 'schedule',
-        }, nowMs);
-        intakes.push(record);
-        if (await putIntake(record, null, touched)) confirmedCount++;
-      }
-      // Already TAKEN/SKIPPED members were filtered out of `cluster` above.
-    }
-    await stock.mirrorMany(touched);
-
+    const resolve = await resolver(ids);
+    const rows = ids.map((id) => [id, resolve.get(id)]).filter(([, row]) => row);
+    const occIds = rows.filter(([id, row]) => OPEN_STATUSES.has(row.status) && Date.parse(row.scheduled_at) > nowMs
+      && !String(id).startsWith(MANUAL_ID_PREFIX)).map(([id]) => id);
+    const skipped = (await dose({ occIds, action: 'skip', via: REMOVAL_VIA })).doses;
+    const taken = rows.map(([, row]) => row).filter((row) => row.status === 'TAKEN').map(toResponse);
+    const names = new Map((await loadMeds()).map((m) => [String(m.recordId), m.name]));
     return {
-      status: 'confirmed',
-      scheduled_at: new Date(clusterEarliestMs).toISOString(),
-      taken_at: nowIso,
-      medication_count: confirmedCount,
-      medication_names: medNames,
+      status: skipped.length ? 'skipped' : 'unchanged',
+      skipped_count: skipped.length,
+      requested_count: intakeIds.length, // repeats too: the Telegram assistant then sends the person to look
+      doses: [...skipped, ...taken].map((d) => ({
+        medication: names.get(String(d.medication_id)), scheduled_at: d.scheduled_at, status: d.status, ...(d.taken_at && { taken_at: d.taken_at }),
+      })),
     };
   }
 
   // The nearest not-yet-handled dose cluster (±10min) in the next 12h, read
   // off the projection's upcoming rows: one row per med (its earliest), its
   // med, and the cluster's earliest instant. nextIntake shows it and
-  // triggerNextIntake writes it — one reading, so they cannot disagree.
+  // refuseNextIntake names it — one reading, so they cannot disagree.
   async function nextCluster(nowMs) {
     const { meds, rows } = await project({ fromMs: nowMs, toMs: nowMs + NEXT_INTAKE_FORECAST_MS });
 
@@ -1546,8 +1768,9 @@ export function createIntakeDomain({ records, now, timeZone, via = 'app', onBoun
   // The doses in [fromMs, toMs] as a stored-row-shaped log (historyResponse):
   // stored evidence, regenerated doses and the forecast — gamification's
   // adherence input. Always a window: the projection never reads the whole log.
+  // Not a manual log that isn't taken: it would settle a planned dose at its instant.
   async function doseLog({ fromMs, toMs }) {
-    return (await project({ fromMs, toMs })).rows.map(historyResponse);
+    return (await project({ fromMs, toMs })).rows.filter((r) => r.source !== 'manual' || r.state === 'taken').map(historyResponse);
   }
 
   return {
@@ -1560,15 +1783,18 @@ export function createIntakeDomain({ records, now, timeZone, via = 'app', onBoun
     skip,
     snooze,
     logPast,
+    refuseUnclearDose,
     unlog,
     updateIntakes,
     confirmSchedule,
     act,
     cancelIntakes,
     deleteFutureIntakes,
-    triggerNextIntake,
+    earlyTakenText,
     nextIntake,
     occurrences,
+    openPlannedNear,
+    openDue,
     evidenceZone,
     upcomingDoses,
     history,

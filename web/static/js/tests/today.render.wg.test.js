@@ -102,7 +102,9 @@ describe('Today v2 — layout', () => {
     it('mounts sections in kit order: call row, Next up, vitals, macros, sleep/steps', () => {
         env.render(presentState(), root, { now: NOW, onDoctorBrief: vi.fn() });
         const order = Array.from(root.children).map((n) => n.getAttribute('data-section'));
-        expect(order).toEqual(['callbar', 'next-up', 'vitals', 'macros', 'sleep-steps']);
+        expect(order).toEqual(['callbar', 'sync-stopped', 'next-up', 'vitals', 'macros', 'sleep-steps']);
+        // display: none, so no gap in the page's column while sync runs (bd med-ggsf).
+        expect(root.querySelector('[data-section="sync-stopped"]').classList.contains('hidden')).toBe(true);
         // The pre-v2 cards are gone.
         expect(root.querySelector('.wg-shortcut-tile, .wg-metric-tile, .wg-fuel-card, .wg-plan-tile, .wg-today-meds')).toBeNull();
     });
@@ -247,16 +249,17 @@ describe('Today v2 — layout', () => {
         }
 
         it.each(['PENDING_APPROVAL', 'NOTIFIED'])('%s: first card under the call row, above Next up', async (status) => {
-            expect(await renderWithPlan(status)).toEqual(['callbar', 'tz-plan', 'next-up', 'vitals', 'macros', 'sleep-steps']);
+            // The plan stays first; "Sync has stopped" goes between it and Next up.
+            expect(await renderWithPlan(status)).toEqual(['callbar', 'tz-plan', 'sync-stopped', 'next-up', 'vitals', 'macros', 'sleep-steps']);
             expect(root.querySelector('[data-section="tz-plan"] .wg-card__foot button')).not.toBeNull();
         });
 
         it('APPROVED (in progress): stays at the bottom', async () => {
-            expect(await renderWithPlan('APPROVED')).toEqual(['callbar', 'next-up', 'vitals', 'macros', 'sleep-steps', 'tz-plan']);
+            expect(await renderWithPlan('APPROVED')).toEqual(['callbar', 'sync-stopped', 'next-up', 'vitals', 'macros', 'sleep-steps', 'tz-plan']);
         });
 
         it.each(['COMPLETED', 'REJECTED', null])('%s: no card', async (status) => {
-            expect(await renderWithPlan(status)).toEqual(['callbar', 'next-up', 'vitals', 'macros', 'sleep-steps']);
+            expect(await renderWithPlan(status)).toEqual(['callbar', 'sync-stopped', 'next-up', 'vitals', 'macros', 'sleep-steps']);
         });
     });
 

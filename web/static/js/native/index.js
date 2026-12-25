@@ -1,7 +1,7 @@
 // Device-capability abstraction layer.
 //
 // Exposes window globals — MediaCapture, Barcode, LocalNotifications,
-// Health, Attest, Clipboard, NativePush and NativeBack — as the seam between feature code (web/static/js/features/*) and
+// Health, Attest, Clipboard, NativePush, NativeBack and HomeWidget — as the seam between feature code (web/static/js/features/*) and
 // device APIs. Each global
 // is initially populated with stubs that throw NotImplementedError so a caller
 // that loads before the impls is loud rather than silently no-op; the impl
@@ -155,12 +155,17 @@
     }
 
     // Does the shell implement `op`? One cached shell.ops round trip per page
-    // (bd med-ta2n.1); false on the web and on a shell that can't answer.
+    // (bd med-ta2n.1); false on the web and on a shell that can't answer. Only
+    // an answer is kept: a refusal (behind the app lock every op is refused) is
+    // a "no" for those already waiting, and the next has() asks again (med-mzcr).
     var shellOps = null;
     function has(op) {
         if (current === 'web') return Promise.resolve(false);
         if (!shellOps) {
-            shellOps = call('shell.ops').then(function (ops) { return Array.isArray(ops) ? ops : []; }, function () { return []; });
+            shellOps = call('shell.ops').then(function (ops) { return Array.isArray(ops) ? ops : []; }, function () {
+                shellOps = null;
+                return [];
+            });
         }
         return shellOps.then(function (ops) { return ops.indexOf(op) !== -1; });
     }
@@ -184,6 +189,7 @@
     window.Clipboard = makeStub('Clipboard', ['readText']);
     window.NativePush = makeStub('NativePush', ['isSupported']);
     window.NativeBack = makeStub('NativeBack', ['onStep', 'setState']);
+    window.HomeWidget = makeStub('HomeWidget', ['isSupported', 'set']);
 
     // Stash the foundation helpers under a namespaced property on each global
     // so tests and impls can reach registerImpl without another window global.
@@ -195,4 +201,5 @@
     window.Clipboard.__native = foundation;
     window.NativePush.__native = foundation;
     window.NativeBack.__native = foundation;
+    window.HomeWidget.__native = foundation;
 })();

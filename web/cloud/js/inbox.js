@@ -7,9 +7,9 @@
 //
 // Key placement matters: the private key is an ordinary vault record, so it
 // syncs to every device and any unlocked client can drain. It is generated once,
-// on the first unlock that finds none, and the public half is (re)published on
-// every unlock — PUT /api/inbox/key is last-write-wins, and republishing the key
-// we just read from the vault is idempotent.
+// when a complete copy of the account holds none, and the public half is
+// (re)published on every unlock — PUT /api/inbox/key is last-write-wins, and
+// republishing the key we just read from the vault is idempotent.
 import {
   generateInboxKeypair,
   inboxCryptoSupported,
@@ -18,7 +18,7 @@ import {
   toBase64,
   fromBase64,
 } from './crypto.js';
-import { recordsPort, flushConfirmed, isSyncWedged } from './sync.js';
+import { recordsPort, flushConfirmed, getSyncStatus, hasCaughtUp, isSyncWedged, pulledThisSession, requestDrain, requestFreshDrain, storeIsAuthority, watchReset } from './sync.js';
 
 const INBOXKEY_RECORD_TYPE = 'inboxkey';
 const INBOXKEY_RECORD_ID = 'inboxkey';
@@ -36,9 +36,10 @@ const INBOXKEY_RECORD_ID = 'inboxkey';
 // legitimately takes tens of seconds.
 const INBOX_FETCH_TIMEOUT_MS = 15000;
 
-// Options for one mailbox fetch. The signal rides in the ordinary options object
+// Options for one mailbox fetch, or for a relay call an applier waits for (the
+// Telegram reply, a photo). The signal rides in the ordinary options object
 // the real fetch takes, so an injected test fake is free to ignore it.
-const deadline = (opts = {}) => ({ ...opts, signal: AbortSignal.timeout(INBOX_FETCH_TIMEOUT_MS) });
+export const deadline = (opts = {}) => ({ ...opts, signal: AbortSignal.timeout(INBOX_FETCH_TIMEOUT_MS) });
 
 function findSingleton(all, recordId) {
   return all.find((r) => r.recordId === recordId && !r.deleted) || null;
@@ -52,46 +53,81 @@ export async function readInboxKey(ctx, { records: recordsOverride } = {}) {
   return rec && rec.privateKey ? fromBase64(rec.privateKey) : null;
 }
 
-// ensureInboxKey generates the account's inbox keypair if the vault has none,
+// Whether "no key here" means that the account has none (bd med-rm4d): the last
+// pull of this page load reached the end, and nothing in it was unreadable. After
+// a server refusal the upload below waits too, so it adds no strike to the
+// write-error budget. Null, or how far the clock is ahead and whether a change
+// with a mailbox key was unreadable.
+async function accountIsHere(ctx) {
+  if (!pulledThisSession() || !(await hasCaughtUp())) return null;
+  const { integrityErrors, writeError, clockSkewMs, inboxKeyUnread } = await getSyncStatus(ctx);
+  return integrityErrors || writeError ? null : { skewMs: clockSkewMs, keyUnread: inboxKeyUnread };
+}
+
+// ensureInboxKey generates the account's inbox keypair if the account has none,
 // then publishes the public half so the server can start sealing.
 //
-// Ordering is load-bearing: the private key is written to the vault BEFORE the
-// public key is published. Publishing first would let the server seal events to
-// a key we might never persist (a crash between the two), stranding them
-// permanently. Doing it in this order can only ever republish a key we can open.
+// A second key is a loss: the server seals to the newest published one, and what
+// waits under another cannot be opened any more. So (bd med-rm4d):
+//   - nothing is minted or published until the whole account is here. Until then
+//     the key is "not known yet": null, and the caller asks again after a sync;
+//   - two devices can still mint at once; the later key then wins on both. The
+//     stamp is the real time, not the floor of derived rows (docs/cloud-mode.md
+//     guard 3): the bodies differ, so on a tie each device would keep its own.
+//     Hence the fraction of a millisecond, k/2048 with k from 1 to 2047, which a
+//     double of this size holds exactly: no tie with an older build's whole
+//     number, and 1 in 2047 between two new keys of the same millisecond;
+//     A key that never got uploaded loses to the one in use since;
+//   - the key is uploaded and read again BEFORE its public half is published:
+//     the upload may have brought another device's key, and a key that only this
+//     device holds could be lost with it, and every event sealed to it.
 //
-// Returns the PKCS#8 private key, or null when this browser cannot do X25519 —
-// in which case the mailbox stays unusable rather than half-provisioned.
-export async function ensureInboxKey(ctx, { records: recordsOverride, fetchImpl = fetch } = {}) {
+// Once a key is published, this page does nothing more until the key changes.
+// Returns the PKCS#8 private key; null when it is not known or not uploaded yet,
+// or when this browser cannot do X25519. Throws when publishing fails.
+let ensuring = Promise.resolve(); // one at a time: an older key must not be published last
+export function ensureInboxKey(ctx, opts) {
+  const run = ensuring.then(() => ensureKey(ctx, opts));
+  ensuring = run.catch(() => {});
+  return run;
+}
+
+const published = new Map(); // accountId → private key (base64) of the last publish
+let saidUnsupported = false;
+async function ensureKey(ctx, {
+  records: recordsOverride, fetchImpl = fetch,
+  account = recordsOverride ? async () => ({ skewMs: 0 }) : accountIsHere,
+  flush = recordsOverride ? async () => true : flushConfirmed,
+} = {}) {
   if (!(await inboxCryptoSupported())) {
-    console.warn('[inbox] this browser has no WebCrypto X25519 — inbound Telegram events cannot be received');
+    if (!saidUnsupported) console.warn('[inbox] this browser has no WebCrypto X25519 — inbound Telegram events cannot be received');
+    saidUnsupported = true;
     return null;
   }
   const records = recordsOverride || recordsPort(ctx);
 
-  let privateKey = await readInboxKey(ctx, { records });
-  let publicKey;
-  if (privateKey) {
-    publicKey = await inboxPublicFromPrivate(privateKey);
-  } else {
-    const kp = await generateInboxKeypair();
-    privateKey = kp.privateKey;
-    publicKey = kp.publicKey;
-    // Vault first — see the ordering note above.
-    await records.put(INBOXKEY_RECORD_TYPE, {
-      recordId: INBOXKEY_RECORD_ID,
-      clientTs: Date.now(),
-      deleted: false,
-      privateKey: toBase64(privateKey),
+  const known = await readInboxKey(ctx, { records });
+  if (known && published.get(ctx.accountId) === toBase64(known)) return known;
+  // Made before the check, so nothing slow lies between the check and the write.
+  const fresh = known ? null : (await generateInboxKeypair()).privateKey;
+  const here = await account(ctx);
+  if (!here || (fresh && here.keyUnread)) return null;
+  if (fresh) { // if absent: another tab may have been quicker
+    await records.putIfAbsent(INBOXKEY_RECORD_TYPE, {
+      recordId: INBOXKEY_RECORD_ID, clientTs: Date.now() - here.skewMs + (1 + Math.floor(Math.random() * 2047)) / 2048, deleted: false, privateKey: toBase64(fresh),
     });
   }
+  if (!(await flush(ctx))) return null;
+  const privateKey = await readInboxKey(ctx, { records });
+  if (!privateKey) return null; // the store was reset meanwhile
 
   const res = await fetchImpl('/api/inbox/key', deadline({
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ public_key: toBase64(publicKey) }),
+    body: JSON.stringify({ public_key: toBase64(await inboxPublicFromPrivate(privateKey)) }),
   }));
   if (!res.ok) throw new Error(`could not publish the inbox key (${res.status})`);
+  published.set(ctx.accountId, toBase64(privateKey));
   return privateKey;
 }
 
@@ -115,15 +151,17 @@ export async function listInboxEvents(ctx, privateKey, { fetchImpl = fetch } = {
   const { events = [] } = await res.json();
 
   const out = [];
-  for (const e of events) {
-    try {
-      const plaintext = await openInboxEvent(privateKey, ctx.accountId, fromBase64(e.ct));
-      out.push({ id: e.id, event: JSON.parse(new TextDecoder().decode(plaintext)) });
-    } catch (error) {
-      out.push({ id: e.id, error });
-    }
-  }
+  for (const e of events) out.push(await openSealed(ctx, privateKey, e));
   return out;
+}
+
+async function openSealed(ctx, privateKey, { id, ct }) {
+  try {
+    const plaintext = await openInboxEvent(privateKey, ctx.accountId, fromBase64(ct));
+    return { id, event: JSON.parse(new TextDecoder().decode(plaintext)) };
+  } catch (error) {
+    return { id, error, ct };
+  }
 }
 
 // ackInboxEvent deletes one event. Only ever call this once the ops the event
@@ -135,35 +173,125 @@ export async function ackInboxEvent(id, { fetchImpl = fetch } = {}) {
   if (!res.ok) throw new Error(`could not ack inbox event ${id} (${res.status})`);
 }
 
-// clearInbox drops the whole server-side backlog and returns the count cleared.
-// This DISCARDS any un-applied sealed events — the same recovery trade
-// resetLocalSync makes when it wipes un-synced local writes. It exists only for
-// the reset escape hatch (med-eas.51): a permanently un-appliable sealed .nxk
-// wedges sync forever, so un-wedging must also drop the poison backlog or the
-// drain re-fetches it (up to ~160MB) on the very next poll. Never call this on a
-// healthy account — it throws away real queued Confirms.
-export async function clearInbox({ fetchImpl = fetch } = {}) {
-  const res = await fetchImpl('/api/inbox', deadline({ method: 'DELETE' }));
-  if (!res.ok) throw new Error(`could not clear the inbox (${res.status})`);
-  const { cleared = 0 } = await res.json();
-  lastUnopenableCount = 0;
-  return cleared;
+// How long the server keeps a claim without a renew: inboxClaimTTL in
+// internal/cloudserver/inbox.go. The page stops trusting its claim one request
+// deadline earlier.
+export const INBOX_CLAIM_TTL_MS = 150000;
+export const INBOX_CLAIM_TRUST_MS = INBOX_CLAIM_TTL_MS - INBOX_FETCH_TIMEOUT_MS;
+
+// Random per page load: tells two open pages apart, names no account or device.
+const PAGE_HOLDER = crypto.randomUUID();
+const CLAIM_STATES = ['mine', 'held', 'abandoned', 'gone'];
+
+// claimInboxEvent claims or renews one free-text message for this page (bd
+// med-w6gx.62), so two open pages do not both run it. `closed` says that the run
+// is about to save something or to answer. Returns the server's state: 'mine';
+// 'held' by another page; 'abandoned' (its page closed it and went away: never
+// run it again); 'gone' (acked). 'unsupported' is a server without this route
+// (an older version, during a deploy or after a rollback): its 404 or 405 names
+// no state. The proxy answers such a 404 too while the server restarts, so it
+// counts only when our server is up (/api/version) and then says it again.
+// Throws when there is no usable answer.
+export async function claimInboxEvent(id, { closed = false, holder = PAGE_HOLDER, fetchImpl = fetch } = {}) {
+  for (const last of [false, true]) {
+    const res = await fetchImpl(`/api/inbox/${id}/claim`, deadline({
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ holder, ...(closed ? { closed } : {}) }),
+    }));
+    const { state } = (await res.json().catch(() => null)) || {};
+    if (CLAIM_STATES.includes(state)) return state;
+    const noRoute = res.status === 404 || res.status === 405;
+    if (noRoute && last) return 'unsupported';
+    if (!noRoute || !(await serverIsUp(fetchImpl))) throw new Error(`could not claim inbox event ${id} (${res.status})`);
+  }
 }
+
+// Only the version route's own JSON counts, not a page the proxy answers with.
+async function serverIsUp(fetchImpl) {
+  const res = await fetchImpl('/api/version', deadline({ cache: 'no-store' }));
+  const body = res.ok ? await res.json().catch(() => null) : null;
+  return !!body && typeof body.build_id === 'string';
+}
+
+// Thrown by `apply` for a message another page is working on: drainInbox leaves
+// it queued, and with it every later event that may refer to it. `paused`: this
+// page failed on it and leaves it to another one, so its poller backs off.
+export const INBOX_HELD = 'inbox_held';
+export const inboxHeldError = ({ paused = false } = {}) => Object.assign(new Error(paused ? 'this page leaves the message to another one' : 'another page is working on this message'), { code: INBOX_HELD, paused });
+
+// The kinds that don't wait behind a held message: a tap on a dose, measurement
+// or workout reminder names its own slot, time or day, an import's records have
+// ids of their own, so none refers to an earlier text. A workout closed by both
+// a tap and a text moves the plan on once (closeSession in web/domain/workout.js).
+// Everything else waits. So does a kind this version does not know. The
+// constants live in inbox-apply.js, which imports this file.
+const PASSES_HELD = new Set(['intake_slot_action', 'measure_reminder_action', 'workout_session_action', 'vitals_import']);
 
 // One drain at a time per account. Two overlapping drains in the SAME tab would
 // both apply every event and race on the ack; across tabs/devices that is fine
 // (deletes are idempotent, applies converge) but within a tab it is pure waste.
-const draining = new Set();
+// deleteUnopenable takes the same place, so it never sees a message that a drain
+// is applying, and no older listing overwrites a newer one. Account → a promise
+// that settles when the place is free.
+const draining = new Map();
+function holdMailbox(key) {
+  let done;
+  draining.set(key, new Promise((resolve) => { done = resolve; }));
+  return () => { draining.delete(key); done(); };
+}
+const mailboxOf = (ctx) => (ctx && ctx.accountId) || ctx;
 
-// Last observed count of sealed events this device could not open (med-0tp).
-// Every drain that lists the mailbox refreshes it; Settings reads it through
-// getUnopenableCount so a "Queued" command stuck on a superseded device key is
-// visible instead of silent. Last completed drain wins (one account per tab in
-// practice). Drains that never list (wedged, skipped, no key) or abort on a
-// leading stall leave it untouched — the count is unknown, not zero.
-let lastUnopenableCount = 0;
-export function getUnopenableCount() {
-  return lastUnopenableCount;
+// Ids of the sealed events this device could not open (med-0tp), as of the last
+// listing. Settings reads them so a "Queued" command stuck on a superseded
+// device key is visible instead of silent, and repaints on INBOX_UNOPENABLE
+// (sent on document, only when they change). A drain that never lists (wedged,
+// skipped, no key) leaves them untouched — unknown, not none.
+export const INBOX_UNOPENABLE = 'inbox:unopenable';
+let unopenableIds = [];
+export function getUnopenableIds() {
+  return unopenableIds.slice();
+}
+function noteListing(pending) {
+  setUnopenable(pending.filter((p) => p.error).map((p) => p.id));
+}
+function setUnopenable(ids) {
+  if (ids.join() === unopenableIds.join()) return;
+  unopenableIds = ids;
+  globalThis.document?.dispatchEvent?.(new CustomEvent(INBOX_UNOPENABLE));
+}
+
+// deleteUnopenable deletes the given events for good, on the user's word
+// (Settings, bd med-rxhu), and returns how many it deleted. It waits for a
+// running drain and lists the mailbox again: an event that was handled meanwhile
+// is skipped, and so is one this device can open now. The key is read again
+// before each delete, because it can arrive at any time. Throws at the first one
+// the server does not delete; getUnopenableIds then says what is left.
+export async function deleteUnopenable(ctx, ids, { records, fetchImpl = fetch } = {}) {
+  const key = mailboxOf(ctx);
+  while (draining.has(key)) await draining.get(key);
+  const release = holdMailbox(key);
+  try {
+    const currentKey = async () => {
+      const privateKey = await readInboxKey(ctx, { records });
+      if (!privateKey) throw new Error('no inbox key on this device yet');
+      return privateKey;
+    };
+    const pending = await listInboxEvents(ctx, await currentKey(), { fetchImpl });
+    noteListing(pending);
+    let deleted = 0;
+    for (const p of pending) {
+      if (!p.error || !ids.includes(p.id)) continue;
+      if ((await openSealed(ctx, await currentKey(), p)).error) {
+        await ackInboxEvent(p.id, { fetchImpl });
+        deleted++;
+      }
+      setUnopenable(unopenableIds.filter((id) => id !== p.id));
+    }
+    return deleted;
+  } finally {
+    release();
+  }
 }
 
 // drainInbox applies every pending event, then acks it. The binding rules
@@ -177,21 +305,30 @@ export function getUnopenableCount() {
 //   1. Ack strictly AFTER flush. `apply` writes through the domain layer, then
 //      flushConfirmed() must resolve true — meaning the ops reached the sync
 //      log — before the event is deleted. A crash anywhere earlier leaves the
-//      event queued for the next drain, which is the whole point.
+//      event queued for the next drain, which is the whole point. So does a
+//      "Reset local sync" in between, in any tab: it wipes the pending ops, and
+//      a flush with nothing pending says true (bd med-rxhu).
 //   2. At-least-once + idempotent. Re-draining an applied event must converge,
 //      not duplicate; `apply` is responsible for that (deterministic ids).
 //   3. Concurrent drainers are expected. A second drainer deleting an event we
-//      already deleted is a no-op, so nothing here locks across devices.
+//      already deleted is a no-op, so nothing here locks across devices. The
+//      one kind whose apply does not converge, a free-text message, is claimed
+//      on the server by its applier (claimInboxEvent). When another page holds
+//      it (`held`), the texts, commands and photos behind it wait: they may
+//      refer to it ("make that two"), so rule 4 holds for them across devices
+//      too. Taps on reminders and imports go on (PASSES_HELD).
 //
 // One event's failure must not strand the rest: we log it, skip its ack (so it
 // is retried next drain) and continue. That holds for an event this device
 // cannot even OPEN too (bd med-3q8.3) — it is counted in `unopenable`, left
 // queued, and stepped over, never allowed to abort the page. Returns a small
 // report for tests/logs.
-export async function drainInbox(ctx, { apply, records, fetchImpl = fetch, flush = flushConfirmed, wedged = isSyncWedged } = {}) {
-  const key = (ctx && ctx.accountId) || ctx;
+export async function drainInbox(ctx, { apply, records, fetchImpl = fetch, flush = flushConfirmed, wedged = isSyncWedged, watch = watchReset, caughtUp = records ? async () => true : hasCaughtUp, fresh = records ? async () => true : async () => (await storeIsAuthority()) || requestFreshDrain(ctx) } = {}) {
+  const key = mailboxOf(ctx);
   if (draining.has(key)) return { applied: 0, failed: 0, skipped: true };
-  draining.add(key);
+  const release = holdMailbox(key);
+  let failed = 0;
+  let stalled = false;
   try {
     // Sync wedged (med-eas.51): flushConfirmed can never resolve true, so no
     // event could ever ack. Skip the fetch entirely — the backlog can be ~160MB
@@ -199,14 +336,36 @@ export async function drainInbox(ctx, { apply, records, fetchImpl = fetch, flush
     // Derived from the same syncWedged meta, so resetLocalSync un-pauses us.
     if (await wedged(ctx)) return { applied: 0, failed: 0, wedged: true };
 
+    // Before the key is read: a vault wiped after this line ends the drain.
+    const wiped = await watch();
+    const stopAfterReset = async (id) => {
+      if (!(await wiped())) return false;
+      failed++;
+      stalled = true;
+      console.warn('[inbox] local sync was reset during the drain; leaving the rest queued', id);
+      return true;
+    };
+    // A store still being rebuilt may lack the mark of a message that was
+    // handled already, and an assistant message would run a second time.
+    // Its first pull broke off, and nothing else may start another one: pull here
+    // (bd med-rm4d). Still behind is a stall, so the poller backs off.
+    if (!(await caughtUp())) {
+      await requestDrain(ctx, { wake: true });
+      if (!(await caughtUp())) return { applied: 0, failed: 0, stalled: true };
+    }
+
     const privateKey = await readInboxKey(ctx, { records });
     if (!privateKey) return { applied: 0, failed: 0 };
 
     const pending = await listInboxEvents(ctx, privateKey, { fetchImpl });
-    if (pending.length === 0) {
-      lastUnopenableCount = 0;
-      return { applied: 0, failed: 0 };
-    }
+    // Before anything is applied: Settings must not offer to delete an event
+    // this drain is about to handle.
+    noteListing(pending);
+    if (pending.length === 0) return { applied: 0, failed: 0 };
+    // Only on a mirror a pull started for this drain brought to the tail, like the
+    // phone's presses (notification-actions.js): another device may have moved the
+    // dose (bd med-gkfu). Not for messages this device cannot open: they stay.
+    if (pending.some((p) => !p.error) && !(await fresh())) return { applied: 0, failed: 0, stalled: true };
 
     // Rule 4. Ties (same second) fall back to arrival order. An un-openable
     // event carries no sealed instant, so it sorts LAST: the events we can
@@ -216,9 +375,9 @@ export async function drainInbox(ctx, { apply, records, fetchImpl = fetch, flush
     pending.sort((a, b) => (atUnix(a) - atUnix(b)) || (a.id - b.id));
 
     let applied = 0;
-    let failed = 0;
     let unopenable = 0;
-    let stalled = false;
+    let held = false;
+    let waiting = false; // behind a held message
     for (const { id, event, error } of pending) {
       if (error) {
         // Left QUEUED (no ack) — another device may still hold the private key
@@ -230,6 +389,10 @@ export async function drainInbox(ctx, { apply, records, fetchImpl = fetch, flush
         console.error('[inbox] could not open event, leaving it queued', id, error);
         continue;
       }
+      if (waiting && !PASSES_HELD.has(event?.kind)) continue;
+      if (await stopAfterReset(id)) break; // the one before may have run for a minute
+      // Paused since the check above, by another tab too: the rest waits (bd med-pzc6).
+      if (await wedged(ctx)) { stalled = true; break; }
       try {
         // The event id is passed so appliers can derive a DETERMINISTIC record
         // id from it (drain rule 2): a crash between flush and ack re-applies
@@ -238,6 +401,7 @@ export async function drainInbox(ctx, { apply, records, fetchImpl = fetch, flush
         // Rule 1: the barrier. `false` means ops are still pending — leave the
         // event queued rather than ack something that may never land.
         const flushed = await flush(ctx);
+        if (await stopAfterReset(id)) break;
         if (!flushed) {
           failed++;
           console.warn('[inbox] ops not confirmed flushed; leaving event queued', id);
@@ -253,19 +417,26 @@ export async function drainInbox(ctx, { apply, records, fetchImpl = fetch, flush
         await ackInboxEvent(id, { fetchImpl });
         applied++;
       } catch (e) {
+        // Held is not a failure: the next 5s poll looks again. A message this
+        // page itself failed on counts as a stall, with the backoff.
+        if (e && e.code === INBOX_HELD) {
+          if (e.paused) stalled = true; else held = true;
+          waiting = true;
+          continue;
+        }
         failed++;
         console.error('[inbox] event failed, leaving it queued', id, e);
       }
     }
-    // `unopenable`/`stalled` only appear when they happened — the report is read
-    // by the poller's backoff gate and asserted verbatim by its tests.
-    if (!stalled) lastUnopenableCount = unopenable;
+    // `unopenable`/`stalled`/`held` only appear when they happened — the report
+    // is read by the poller's backoff gate and asserted verbatim by its tests.
     const report = { applied, failed };
     if (unopenable) report.unopenable = unopenable;
     if (stalled) report.stalled = true;
+    if (held) report.held = true;
     return report;
   } finally {
-    draining.delete(key);
+    release();
   }
 }
 
@@ -357,7 +528,8 @@ export function startInboxPolling(ctx, {
         noProgress++;
         skipTicks = Math.min(2 ** noProgress, MAX_INBOX_BACKOFF_TICKS);
       } else {
-        // Healthy idle: empty mailbox, no key — or a mailbox holding nothing but
+        // Healthy idle: empty mailbox, no key, a message another page is working
+        // on (it frees up within minutes) — or a mailbox holding nothing but
         // seals THIS device can never open (a superseded inbox key). Those are
         // deliberately not the bricked-mailbox signal (bd med-3q8.3): they are
         // skipped client-side after a fetch the byte cap already bounds, so they

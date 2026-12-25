@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Today widget on a dark phone: the native token mirror (values/colors.xml). Only wd_* belong
+     here: the app itself is dark in both themes. -->
+<resources>
+    <color name="wd_bg">@color/wg_screen</color>
+    <color name="wd_fg_1">@color/wg_fg_1</color>
+    <!-- wg-fg-2: fg-1 at 0.76 -->
+    <color name="wd_fg_2">#C2F4FBF7</color>
+    <color name="wd_danger">@color/wg_danger_fg</color>
+    <color name="wd_line">@color/wg_line</color>
+    <color name="wd_ok">@color/wg_ok_fg</color>
+    <color name="wd_btn">@color/wg_raised_a</color>
+</resources>

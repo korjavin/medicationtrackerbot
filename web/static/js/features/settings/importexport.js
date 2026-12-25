@@ -453,7 +453,8 @@
     // Restore button) gets the backup-file copy. Unless the receiving side is
     // provably empty, a file asks the typed replace confirm and a move/leave
     // asks Merge / Replace / Cancel; then CloudVault.importAll(json, { mode }), says when it is not uploaded yet, then awaits
-    // `beforeReload` (optional async hook; a throw is logged and the reload
+    // `beforeReload` (optional async hook, gets importAll's `upload`; a throw is
+    // logged and the reload
     // still happens, the import already did) and reloads the page.
     // { imported: true } = replaced and reloading. { imported: false,
     // cancelled: true } = the user cancelled: nothing shown after, nothing
@@ -531,6 +532,7 @@
         }
 
         setImportBusy(true);
+        let upload;
         try {
             const importOpts = { ...(mode && { mode }), ...(move && { source: 'move' }) };
             const result = await window.CloudVault.importAll(json, importOpts);
@@ -544,7 +546,9 @@
             // Cloud: applied here, but not on the server yet. Say why and what
             // happens next, so a user moving from another device keeps that
             // copy and the file for now (bd med-o7zq.6).
-            const why = result && NOT_UPLOADED[result.upload];
+            // 'overtaken' (bd med-y5xo) says it after the reload, over the account.
+            upload = result && result.upload;
+            const why = NOT_UPLOADED[upload];
             if (why) {
                 await safeAlert(
                     move
@@ -561,13 +565,15 @@
                     `${e.message || 'Import failed'} Your records stay on this ${device}, and the app tries again the next time you open it.`,
                     { title: 'Records not moved yet' }
                 );
+            } else if (e.alertTitle) {
+                await safeAlert(e.message, { title: e.alertTitle });
             } else {
                 safeToast(e.message || 'Import failed', 'error');
             }
             return { imported: false };
         }
         if (beforeReload) {
-            try { await beforeReload(); } catch (e) { console.error('restoreVault: beforeReload failed', e); }
+            try { await beforeReload(upload); } catch (e) { console.error('restoreVault: beforeReload failed', e); }
         }
         // Full refresh so every section re-renders from the restored vault
         // (simplest correct path — same as post-bootstrap reload).
@@ -577,6 +583,110 @@
         // page's last moments before the reload commits stay unguarded.
         importInFlight = false;
         return { imported: true };
+    }
+
+    // "Sync has stopped" at the top of the page (kit SP2, SP3, bd med-ggsf).
+    // CloudVault.syncStopped() says why; it is asked on every Settings open and
+    // on cloud-boot's 'sync:status'. Never suggests a reset: that would delete
+    // what is only here.
+    // The same note tells of a restore the server refused (bd med-pzc6),
+    // CloudVault.restoreRefused(): its records are only here while syncing goes
+    // on, or while syncing is paused because of it (no Try again then).
+    const AFTER_TRY_AGAIN = 'New entries since you restored it stay.';
+    let syncStoppedReads = 0; // only the latest read paints
+    let syncRetrying = false;
+    let syncRetryFailed = null; // what the last Try again ran into; goes with the note
+
+    async function syncStoppedCause(opts) {
+        try { return (await window.CloudVault?.syncStopped?.(opts)) || null; } catch (_) { return null; }
+    }
+
+    async function restoreRefused(opts) {
+        try { return (await window.CloudVault?.restoreRefused?.(opts)) || null; } catch (_) { return null; }
+    }
+
+    function syncStoppedWords(cause, restore) {
+        const more = `ask ${window.operatorName()} for more space`;
+        const retry = (full) => (full ? `Save a backup now. Then ${more} and tap Try again.` : 'Save a backup now, then tap Try again.');
+        if (restore?.paused) {
+            return [
+                restore.full ? 'Sync has stopped because the backup you restored doesn’t fit in your account.' : 'Sync has stopped because the server refused the backup you restored.',
+                `Those records are only on this device, and what you entered since may be too. Save a backup now: that file keeps them. Then either ${restore.full ? `${more} and restore that file` : 'restore that file'}, which replaces the records on all your devices, or use “Reset local sync” to go back to your account’s records.`,
+            ];
+        }
+        if (restore) {
+            const replaces = restore.merged ? '' : ` Trying again replaces the older records on all your devices with that backup. ${AFTER_TRY_AGAIN}`;
+            if (cause) return ['Sync has stopped.', `The records you restored and your latest entries are only on this device. ${retry(restore.full || cause === 'full')}${replaces}`];
+            return [
+                restore.full ? 'The backup you restored doesn’t fit in your account.' : 'The server refused the backup you restored.',
+                `Those records are only on this device. New entries still sync. ${retry(restore.full)}${replaces}`,
+            ];
+        }
+        return cause === 'full'
+            ? ['Sync has stopped because your account is full.', `What you logged since then is only on this device. ${retry(true)}`]
+            : ['Sync has stopped because the server refused your latest entries.', `They’re only on this device. ${retry(false)}`];
+    }
+
+    function syncRetryError() {
+        // Send feedback is there only where feedback has a recipient (as utils.js paintReportAnswer).
+        const tell = document.getElementById('feedback-launcher') ? ' Please tell us with Send feedback.' : '';
+        switch (syncRetryFailed) {
+            case 'offline': return 'Couldn’t reach the server. Check your connection, or try again later.'; // a server error too
+            case 'device-full': return 'That didn’t work: this device may be full. Free up some space, then try again.';
+            case 'full': return `That didn’t work: your account is still full. Your entries are still on this device.${tell}`;
+            case 'refused': return `That didn’t work: the server refused them again. They’re still on this device.${tell}`;
+            case 'restore-full': return `That didn’t work: it still doesn’t fit in your account. The records are still on this device.${tell}`;
+            case 'restore-refused': return `That didn’t work: the server refused it again. The records are still on this device.${tell}`;
+            default: return '';
+        }
+    }
+
+    async function refreshSyncStopped() {
+        const note = el('importexport-sync-stopped');
+        if (!note) return;
+        const resetWhen = el('importexport-reset-sync-when'); // before the wait: the page may be gone after it
+        const read = ++syncStoppedReads;
+        const [cause, restore] = [await syncStoppedCause(), await restoreRefused()];
+        const stopped = cause || restore || await syncStoppedCause({ behindStrip: true }) || await restoreRefused({ behindStrip: true });
+        if (read !== syncStoppedReads || note.ownerDocument.documentElement?.hasAttribute('data-provider-reload-committed')) return;
+        note.hidden = !cause && !restore;
+        resetWhen.textContent = stopped // a reset is not the way out of that
+            ? 'What’s only on this device is deleted.'
+            : 'Use it if sync is stuck after a failed import.';
+        if (note.hidden || restore?.paused) syncRetryFailed = null;
+        if (note.hidden) return;
+        const [title, text] = syncStoppedWords(cause, restore);
+        el('importexport-sync-stopped-title').textContent = title;
+        el('importexport-sync-stopped-text').textContent = text;
+        const error = el('importexport-sync-stopped-error');
+        error.hidden = !syncRetryFailed;
+        error.lastElementChild.textContent = syncRetryError();
+        el('importexport-sync-stopped-feedback').hidden = !(document.getElementById('feedback-launcher') && /full$|refused$/.test(syncRetryFailed) && syncRetryFailed !== 'device-full');
+        const btn = el('importexport-sync-stopped-retry');
+        btn.parentElement.hidden = !!restore?.paused;
+        btn.disabled = syncRetrying;
+        btn.textContent = syncRetrying ? 'Sending…' : 'Try again';
+    }
+
+    async function retryStoppedSync() {
+        if (syncRetrying) return;
+        syncRetrying = true;
+        syncRetryFailed = null;
+        await refreshSyncStopped();
+        try {
+            const restore = await window.CloudVault.restoreRefused?.({ behindStrip: true }); // unreadable: claim nothing
+            const result = await window.CloudVault.retrySync();
+            // 'restored': seen in the account. A refusal that is merely gone is no proof.
+            if (result !== 'restored') syncRetryFailed = result;
+            if (result === 'restored') safeToast('Your restored backup is now in your account', 'success');
+            // null also when the queue still waits, behind other devices' writes or a strip.
+            else if (!restore && !syncRetryFailed && !(await window.CloudVault.syncStopped({ behindStrip: true }))) safeToast('Syncing again', 'success');
+        } catch (e) {
+            console.error('Sync retry failed:', e);
+            safeToast(e.message || 'Try again failed', 'error');
+        }
+        syncRetrying = false;
+        document.dispatchEvent(new CustomEvent('sync:status')); // Today's note and this one
     }
 
     // Reset local sync (cloud only, med-0ol.7). Escape hatch when the sync engine
@@ -593,14 +703,18 @@
         // vault. Release on the not-confirmed path; the confirmed path hands off to
         // setImportBusy(true) which keeps it set.
         importInFlight = true;
+        const restored = await restoreRefused({ behindStrip: true });
+        const stopped = restored || await syncStoppedCause({ behindStrip: true }); // SP5: a reset is not the way out of that
         const confirmed = await safeConfirm(
-            'This device is rebuilt from the server.',
+            restored ? 'to keep the records you restored.' : stopped ? 'to keep what’s only on this device.' : 'This device is rebuilt from the server.',
             null,
             {
                 title: 'Reset local sync?', icon: 'refresh', confirmLabel: 'Reset', destructive: true,
+                ...(stopped && { link: { label: 'Save a backup first', onClick: () => { openExportSheet(); } } }),
                 facts: [
-                    { text: 'Changes on this device not synced yet', gone: true },
+                    { text: restored ? 'The records you restored on this device, and anything not synced yet' : stopped ? 'Everything entered here that hasn’t synced' : 'Changes on this device not synced yet', gone: true },
                     { text: 'Everything already on the server' },
+                    { text: 'Telegram messages still waiting for the app' },
                 ],
             }
         );
@@ -619,34 +733,83 @@
         }
     }
 
-    // Un-openable inbox seals (med-0tp). A drain that meets a seal for a device
-    // key this one does not have leaves it QUEUED forever for another device —
-    // the command sits at "Queued" with nothing in the UI saying why. Surface
-    // the last drain's count here, directly above the reset escape hatch that
-    // discards the backlog. Runs on every Settings open (load → bindControls);
-    // hidden when the count is 0 or the vault is not ready. Never throws.
-    async function refreshUnopenableNote() {
-        const note = el('importexport-inbox-unopenable-note');
-        if (!note) return;
-        let count = 0;
+    // Un-openable inbox seals (med-0tp, kit RS1–RS3). A drain that meets a seal
+    // for a device key this one does not have leaves it QUEUED for another
+    // device — the command sits at "Queued" with nothing in the UI saying why.
+    // Say so here and offer to delete those messages. Runs on every Settings
+    // open (load → bindControls) and when the list changes (inbox.js
+    // INBOX_UNOPENABLE); hidden when there are none or the vault is not ready.
+    // Never throws. "may be able to": a corrupt seal counts as un-openable too,
+    // and no other device can open that one.
+    let deletingUnopenable = false;
+    let undeletedIds = []; // what the last try left behind; the error shows until the next try
+
+    async function unopenableIds() {
         try {
-            if (window.CloudVault && typeof window.CloudVault.getInboxUnopenableCount === 'function') {
-                count = await window.CloudVault.getInboxUnopenableCount();
+            const ids = await window.CloudVault?.getInboxUnopenableIds?.();
+            return Array.isArray(ids) ? ids : [];
+        } catch (_) { return []; }
+    }
+
+    async function refreshUnopenableNote() {
+        const note = el('importexport-unopenable-note');
+        if (!note) return;
+        const ids = await unopenableIds();
+        if (note.ownerDocument.documentElement?.hasAttribute('data-provider-reload-committed')) return;
+        const count = ids.length;
+        const undeleted = undeletedIds.filter((id) => ids.includes(id)).length;
+        note.hidden = count === 0;
+        if (count === 0) return;
+        const one = count === 1;
+        el('importexport-unopenable-title').textContent = `This device can’t open ${one ? 'one' : count} of your Telegram messages.`;
+        el('importexport-unopenable-text').textContent = one
+            ? 'It’s waiting on the server and isn’t in your records. If you use the app on another device, open it there: it may be able to open this message.'
+            : 'They’re waiting on the server and aren’t in your records. If you use the app on another device, open it there: it may be able to open them.';
+        const error = el('importexport-unopenable-error');
+        error.hidden = undeleted === 0;
+        error.lastElementChild.textContent = undeleted
+            ? `${undeleted === 1 ? '1 message wasn’t' : `${undeleted} messages weren’t`} deleted. Check your connection and try again.` : '';
+        const btn = el('importexport-unopenable-delete');
+        btn.disabled = deletingUnopenable;
+        btn.textContent = deletingUnopenable ? 'Deleting…' : (one ? 'Delete this message' : 'Delete these messages');
+    }
+
+    // Deletes the messages the dialog counted, never the queue: one that arrives
+    // while the dialog is open stays.
+    async function deleteUnopenableMessages() {
+        if (deletingUnopenable) return;
+        const ids = await unopenableIds();
+        const one = ids.length === 1;
+        if (!ids.length) { await refreshUnopenableNote(); return; }
+        const confirmed = await safeConfirm(
+            `Open the app on your other devices first. One of them may still be able to open ${one ? 'it' : 'these messages'}.`,
+            null,
+            {
+                title: one ? 'Delete this Telegram message?' : `Delete ${ids.length} Telegram messages?`,
+                icon: 'trash', confirmLabel: 'Delete', destructive: true,
+                facts: [
+                    { text: `The ${one ? 'message' : `${ids.length} messages`}. What you sent or tapped won’t be added to your records.`, gone: true },
+                    { text: 'Your records and all other messages stay' },
+                    { text: 'Your Telegram chat stays, so you can look up what you sent and log it in the app' },
+                ],
             }
-        } catch (_) { count = 0; }
-        if (typeof count !== 'number' || count <= 0) {
-            note.hidden = true;
-            note.textContent = '';
-            return;
+        );
+        if (!confirmed) return;
+        deletingUnopenable = true;
+        undeletedIds = [];
+        await refreshUnopenableNote();
+        // Only what this deleted: a message that was handled meanwhile, or that
+        // this device can open now, is not counted.
+        let deleted = 0;
+        try {
+            deleted = await window.CloudVault.deleteInboxUnopenable(ids);
+        } catch (e) {
+            console.error('Deleting unopenable messages failed:', e);
+            undeletedIds = ids;
         }
-        // Hedged on purpose (codex review): a corrupt seal or invalid-JSON
-        // payload counts as un-openable too, and no other device can drain
-        // those — but the superseded device key is the known mechanism, and the
-        // reset advice below holds either way.
-        note.textContent = count === 1
-            ? '1 message could not be opened on this device — it may have been sealed to a device key this one does not have. It stays queued for your other devices. Reset local sync (below) discards it along with any unsynced local changes.'
-            : `${count} messages could not be opened on this device — they may have been sealed to a device key this one does not have. They stay queued for your other devices. Reset local sync (below) discards them along with any unsynced local changes.`;
-        note.hidden = false;
+        deletingUnopenable = false;
+        await refreshUnopenableNote();
+        if (deleted) safeToast(deleted === 1 ? '1 message deleted' : `${deleted} messages deleted`, 'success');
     }
 
     // The sheets' own controls; bound once, with the Export button.
@@ -669,10 +832,16 @@
         document.querySelectorAll('#settings-importexport [data-file-input]').forEach(bindFilePicker);
 
         refreshUnopenableNote();
+        refreshSyncStopped();
         const resetBtn = el('importexport-reset-sync-btn');
         if (resetBtn && !resetBtn.dataset.bound) {
             resetBtn.dataset.bound = '1';
             resetBtn.addEventListener('click', () => { doResetSync(); });
+            el('importexport-unopenable-delete')?.addEventListener('click', () => { deleteUnopenableMessages(); });
+            document.addEventListener('inbox:unopenable', refreshUnopenableNote);
+            el('importexport-sync-stopped-retry')?.addEventListener('click', () => { retryStoppedSync(); });
+            el('importexport-sync-stopped-feedback')?.addEventListener('click', () => { document.getElementById('feedback-launcher')?.click(); });
+            document.addEventListener('sync:status', refreshSyncStopped);
         }
 
         const exportBtn = el('importexport-export-btn');

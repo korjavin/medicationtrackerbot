@@ -6,16 +6,26 @@ preconditions:
 steps:
   - On Today, tap Take for a due dose
   - Log a weight; add a note
+  - Update the stock of a medication; log a meal read by the AI; add equipment, a gym, a plan or an exercise; start a workout and add a new exercise to it; import a plan or a gym
+  - Delete a weight, wait until its Undo message is gone; delete two more and close the app at once each time, then start it again
 invariants:
   - 'One message for each failed save: "This may not have been saved. Check that it''s there before you save it again."; when the phone says that space ran out, also "Your phone may be full."'
-  - The message never says that nothing was saved and never asks to try again
+  - The message never says that nothing was saved and never asks to try again, and no second message ("Stock wasn't updated. Try again.") comes with it
+  - 'A failed delete says "This may not have been deleted. If it''s still there, delete it again."; several that the next start finishes get one message: "Some entries you deleted may still be there. Check your lists and delete them again if needed."'
+  - Deleting a dose again after that message gives its unit back to the stock only once
+  - Saving a plan without one of its days, or un-ticking a tracker, is a save and gets the text of a save
+  - When Take for several doses fails on a later one, the doses already saved do not ring again, on the phone or in Telegram; a dose that was not saved goes on ringing
+  - The same for Undo and Snooze of several doses; a dose that was undone rings again, in Telegram too, and one that was snoozed waits for its snooze to end
+  - A meal read by the AI that is logged again after the message has every item once, as the review shows it then; an item renamed, changed or removed after the message is stored that way
+  - The sheet of a scanned workout stays open with the corrections; logged again, there is one workout with the values it shows then
+  - Heart-rate or oxygen readings that were saved after all are still there after the next import of the same day
   - The weight sheet stays open and the note stays in its field, with what was typed
   - Behind the message the app shows what is stored, so an entry that was saved after all is there
   - If the connection to the database is closed, the app does not open the database for this
   - An app without an account whose database connection closed reloads by itself; after that only the message of local-reload-says-so is there
   - A save that the app or the server refuses for another reason keeps its own text
 covered_by:
-  web: web/static/js/tests/cloud.local-mode.test.js#a save the store itself fails
+  web: web/static/js/tests/cloud.local-mode.test.js#a save the store
   android: manual  # web-rendered in every shell; data/logic: the web test above
   ios: manual  # as for Android
-source: [bd med-9h3o]
+source: [bd med-9h3o, bd med-e20g]

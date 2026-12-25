@@ -880,6 +880,9 @@ function setFoodStatsPeriod(period) {
     loadFoodLogs();
 }
 
+// Number of the read of the Food list last started / last drawn, as on Today.
+let _foodListReads = { started: 0, drawn: 0 }; // module-state: order of the Food list's reads
+
 async function loadFoodLogs() {
     const list = document.getElementById('food-list');
 
@@ -903,14 +906,24 @@ async function loadFoodLogs() {
     // mirrors the always-fetch-both shape; the macros toggle reads from
     // the same cache without invalidating it.
     const cacheKey = `food_${dateStr}_v2`;
-    const cached = await window.DataStore.getCached(cacheKey);
+    const began = ++_foodListReads.started;
+    let mine = began;
+    let cached = await window.DataStore.getCached(cacheKey);
     // The day changed meanwhile: these rows must not stand under another date.
     const left = () => dateFilter.value !== dateStr;
     if (left()) return;
+    // A newer read is on screen: nothing older goes over it, no cached day and no
+    // skeleton either (bd med-4g8q).
+    const overtaken = () => mine < _foodListReads.drawn;
+    const paint = (day) => {
+        if (left() || overtaken()) return;
+        _foodListReads.drawn = mine;
+        _renderFoodData(day.groups, day.weekStats, window.FoodLog.macrosRange, dateStr);
+        renderFoodDayStatus(day.incomplete === true);
+    };
     if (cached) {
-        _renderFoodData(cached.groups, cached.weekStats, window.FoodLog.macrosRange, dateStr);
-        renderFoodDayStatus(cached.incomplete === true);
-    } else {
+        paint(cached);
+    } else if (!overtaken()) {
         list.replaceChildren(createSkeleton('row', 3));
     }
 
@@ -923,34 +936,44 @@ async function loadFoodLogs() {
         ? `&tz=${encodeURIComponent(tzName)}`
         : `&tz_offset=${tzOffset}`;
 
-    try {
-        let groups = [];
-        // apiCall serves /api/food/log from the local vault via the cloud
-        // shim (cachedFetch's raw-network path 404s on the account
-        // subdomain, so the bot-mode branch was removed).
-        const raw = await apiCall(`/api/food/log?date=${dateStr}${tzParams}`, 'GET');
-        groups = Array.isArray(raw) ? raw : [];
-
-        const weekStats = await apiCall(`/api/food/stats?date=${dateStr}&days=7${tzParams}`, 'GET');
-
-        const persistedWeekStats = weekStats != null
-            ? weekStats
-            : (cached && cached.weekStats != null ? cached.weekStats : null);
-        // Tag the v2 cache row under the `food` family so `invalidateTags(['food'])`
-        // (mutation refresh, change-poll) evicts it alongside `food_<date>_day`.
-        // The key already matches the `food_` family prefix registered at boot.
-        const incomplete = await fetchFoodDayIncomplete(dateStr, !!(cached && cached.incomplete === true));
-        await window.DataStore.setCachedWithTags(cacheKey, { groups: groups || [], weekStats: persistedWeekStats, incomplete }, ['food']);
-        if (left()) return;
-
-        _renderFoodData(groups || [], persistedWeekStats, window.FoodLog.macrosRange, dateStr);
-        renderFoodDayStatus(incomplete);
-    } catch (e) {
-        console.error(e);
-        if (!cached && !left()) {
-            list.replaceChildren(createErrorState('Failed to load food logs.', () => loadFoodLogs()));
+    // One save starts several of these loads: through DataStore an older one is
+    // neither cached nor drawn over a newer one or a pending write (bd med-4g8q).
+    // The tag evicts the row with `invalidateTags(['food'])`, like `food_<date>_day`.
+    mine = ++_foodListReads.started; // a new read: it may be newer than what was drawn since
+    await window.DataStore.loadSWR({
+        key: cacheKey,
+        tags: ['food'],
+        fetcher: async () => {
+            // apiCall serves /api/food/log from the local vault via the cloud
+            // shim (cachedFetch's raw-network path 404s on the account
+            // subdomain, so the bot-mode branch was removed).
+            const raw = await apiCall(`/api/food/log?date=${dateStr}${tzParams}`, 'GET');
+            // A failed read is no answer: the cached day stays.
+            if (!Array.isArray(raw) && cached) return null;
+            // Without the week totals or the flag the meals still show; the last
+            // known ones stand in for them, null when there are none.
+            const weekStats = await apiCall(`/api/food/stats?date=${dateStr}&days=7${tzParams}`, 'GET').catch(() => null);
+            return {
+                groups: Array.isArray(raw) ? raw : [],
+                weekStats: weekStats ?? cached?.weekStats ?? null,
+                incomplete: await fetchFoodDayIncomplete(dateStr, cached?.incomplete === true)
+            };
+        },
+        // Drawn above already, unless the row only came up since.
+        onCached: (day) => {
+            if (cached) return;
+            cached = day;
+            paint(day);
+        },
+        onFresh: paint,
+        onError: (e) => {
+            console.error(e);
+            // Not over a day drawn since this load began, however late its read failed.
+            if (!cached && !left() && _foodListReads.drawn < began) {
+                list.replaceChildren(createErrorState('Failed to load food logs.', () => loadFoodLogs()));
+            }
         }
-    }
+    });
     await loadFoodIncompleteNudge();
 }
 
@@ -1218,15 +1241,17 @@ async function loadFoodTargets() {
     }
 
     try {
-        const targets = await apiCall('/api/food/settings/targets', 'GET');
-        window.FoodLog.targets = {
-            calories: targets?.calories || 0,
-            carbs: targets?.carbs || 0,
-            protein: targets?.protein || 0,
-            fat: targets?.fat || 0
-        };
-
-        await window.DataStore.setCached('food_targets', window.FoodLog.targets);
+        const fresh = await window.DataStore.fetchFresh('food_targets', async () => {
+            const targets = await apiCall('/api/food/settings/targets', 'GET');
+            return {
+                calories: targets?.calories || 0,
+                carbs: targets?.carbs || 0,
+                protein: targets?.protein || 0,
+                fat: targets?.fat || 0
+            };
+        });
+        if (!fresh) return; // overtaken by a save, which has set them
+        window.FoodLog.targets = fresh;
 
         const calsInput = document.getElementById('food-target-calories');
         const carbsInput = document.getElementById('food-target-carbs');
@@ -1315,7 +1340,8 @@ function _foodLogDeleteOptimistic(id) {
         const dayKey = typeof todayFoodKey === 'function'
             ? todayFoodKey(new Date(`${dayStr}T00:00:00`))
             : `food_${dayStr}_day`;
-        out.push({ key: `food_${dayStr}_v2`, mutator, tags: ['food'] });
+        // readThrough: a day not cached yet must still open during the Undo window.
+        out.push({ key: `food_${dayStr}_v2`, mutator, tags: ['food'], opts: { readThrough: true } });
         out.push({ key: dayKey, mutator, tags: ['food'] });
     }
     return out;
@@ -1334,7 +1360,7 @@ function deleteFoodLog(id) {
 // The server delete. Optimistic: drop the row from the day caches before
 // awaiting the DELETE; rollback restores the prior snapshot on failure.
 // Resolves true on success.
-async function _deleteFoodLogApi(id) {
+async function _deleteFoodLogApi(id, opts) {
     const handles = [];
     if (window.DataStore && typeof window.DataStore.applyOptimistic === 'function') {
         for (const o of _foodLogDeleteOptimistic(id)) {
@@ -1344,7 +1370,7 @@ async function _deleteFoodLogApi(id) {
 
     let res;
     try {
-        res = await apiCall(`/api/food/log/${id}`, 'DELETE');
+        res = await apiCall(`/api/food/log/${id}`, 'DELETE', null, { ...opts, deleting: true });
     } catch (e) {
         for (const h of handles) { try { await h.rollback(); } catch (_) { /* best-effort */ } }
         throw e;

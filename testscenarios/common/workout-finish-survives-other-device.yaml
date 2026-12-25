@@ -1,0 +1,19 @@
+id: workout-finish-survives-other-device
+title: A finished workout stays finished when another device did not know about it
+platforms: [web, android, ios]
+preconditions:
+  - Two devices on one account, both show today's workout of a rotating plan as not started
+steps:
+  - Take the second device offline; on the first one start, log a set and finish the workout
+  - On the second device tap Start (another time Skip, or Next day), then bring it online and let both sync
+  - Repeat with the second device's clock ahead, and with the second device syncing first
+invariants:
+  - The workout reads as completed on both devices, with the first device's finish time, day and sets
+  - Reopening or skipping it on a device that shows it as finished still works, on both devices
+  - Deleting or reopening it on the first device before the second one syncs also stands
+  - Restoring a file with Merge brings the finish when only the file has it
+covered_by:
+  web: web/cloud/js/tests/workout.two-devices.test.js#a finished workout and a device that did not know
+  android: manual  # data/logic shared by every shell: the web test above
+  ios: manual  # data/logic shared by every shell: the web test above
+source: [bd med-ds3k]

@@ -1,0 +1,29 @@
+id: log-dose-asks-planned
+title: Log a dose near an open planned dose asks whether it was that dose, so it is never taken twice
+platforms: [web, android, ios]
+preconditions:
+  - A medicine planned daily at 08:00 with tracked stock; today's 08:00 dose not taken or skipped
+steps:
+  - Meds → My meds → the medicine → Log a dose, enter 09:10, tap Log twice quickly
+  - Tap Cancel; tap Log again and choose the 08:00 dose
+  - The next day do the same and choose the extra dose
+  - Log a dose more than 12 hours after or more than 4 hours before the planned time
+  - For a medicine planned at 01:00, log a dose the evening before at 22:30 and choose tomorrow's dose
+  - Set the phone's text size to its largest (in a browser, the page zoom to 200%), log near an open dose again and drag the question up and down
+invariants:
+  - 'The question "Was this your 08:00 dose?" comes before anything is saved, with no answer preselected; a quick second tap beside it does not close it'
+  - Cancel saves nothing; the sheet stays open with the entered time
+  - Yes marks the planned dose taken at the entered time; no second entry on the Timeline, the stock goes down by one, Today no longer offers Take and its reminders stop, in the app and in Telegram
+  - No logs an extra dose and the planned dose stays open
+  - Only the nearest planned dose is asked about; when that one is taken or skipped, when it is outside the 12 h / 4 h, for an as-needed medicine, or when the look-up fails, the dose is logged without a question
+  - A dose after midnight logged the evening before is called tomorrow's in the question, the answers and the message
+  - At the largest text size the question opens at its top; both answers and Cancel can be reached and tapped, by scrolling when it is taller than the screen
+  - An assistant's log is stored as an extra dose; its answer names the planned dose that is still open. When the person says it was that dose, the planned one is taken at the logged time, the extra is marked skipped and the stock is down by one
+  - When the dose was taken elsewhere while the question was open, Yes says "Already taken" and the time recorded there stays
+  - When the dose was skipped elsewhere while the question was open, Yes saves nothing, the sheet stays open and the message names the medicine and the dose's time, never an internal id
+  - A look-up that hangs holds the log up for 2 seconds at most; a sheet closed meanwhile asks and saves nothing
+covered_by:
+  web: web/static/js/tests/cloud.shim-contract.meds-history.test.js#Log a dose near an open planned dose
+  android: manual  # web-rendered in every shell; logic: the web test above
+  ios: manual  # web-rendered in every shell; logic: the web test above
+source: [bd med-qwkt, bd med-jza7]

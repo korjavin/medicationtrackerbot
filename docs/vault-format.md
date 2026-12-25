@@ -74,8 +74,9 @@ Replace-only is what the backup-file Restore does (Settings → Restore offers n
 The mode-switch pickups (local ↔ account) ask Merge / Replace. `importAll` also takes
 `{mode:'merge'}` (bd med-o7zq.38, `mergeRecords` in `web/domain/vault.js`):
 the union by recordId where the receiver wins every collision, except that a
-live floored placeholder (`clientTs` 0) yields to the file's row, and a dose both
-sides hold keeps the later answer (below); a receiver
+live floored placeholder (`clientTs` 0) yields to the file's row, a dose both
+sides hold keeps the later answer (below), and a live workout the file has finished
+(`completed_at`) and the receiver has not is the file's row (bd med-ds3k); a receiver
 tombstone holds its slot, a file tombstone lands only in an empty one, and an
 Apple Health row also holds its canonical `-hk-` id. So the file's copy is
 dropped for every deterministic id the receiver already has: singletons
@@ -240,8 +241,11 @@ is called out as unix-seconds or milliseconds, it is an **RFC3339 string**.
 ```
 
 - **medication** — `id` (number, FK glue), `name`, `dosage`, `schedule`, `archived`
-  (bool), `supplement` (bool), `start_date` (RFC3339|null), `end_date`
-  (RFC3339|null), `rxcui` (str), `normalized_name` (str), `inventory_count`
+  (bool), `supplement` (bool), `start_date` / `end_date`
+  (str|null) — the instant bounds the doses, the text before the `T` is the day shown. A day picked
+  in the form is stored with minutes and offset, no seconds (bd med-69lj): `2026-12-31T00:00+01:00` /
+  `2026-12-31T23:59+01:00`. A value sent with a time is kept as sent, and older records hold
+  `…T00:00:00.000Z` or a bare day, so accept every ISO 8601 form — `rxcui` (str), `normalized_name` (str), `inventory_count`
   (num|null), `tz_shift_policy` (`flexible`|`medium`|`strict`), `created_at` (RFC3339),
   optional `pack_size` (positive integer|null, bd med-wi09.13), optional `ema` (the saved
   EU register reference, bd med-3u28.10: `{for_name, substances, revision, data_date,
@@ -256,7 +260,8 @@ is called out as unix-seconds or milliseconds, it is an **RFC3339 string**.
   `source` is `tz_step` — such a dose that loses its plan link is permanently invisible
   to every medication read. Cloud merge fields (bd med-wi09.11, all optional — a row
   without `rev` is legacy): `rev` (number), `acted_at` (RFC3339), `via`
-  (`app`|`mcp`|`telegram`|`native`), `tz` (IANA zone of the action), `merged_tz`
+  (`app`|`mcp`|`telegram`|`native`, or `mcp-remove` on a coming dose the assistant took
+  off the plan, bd med-kjl9), `tz` (IANA zone of the action), `merged_tz`
   (the same, on a dose a merge brought in from another zone; `tz` is then absent and
   names no zone for its day, bd med-1kro), `snoozed_at` (RFC3339), and on occasion `note` (str), `undone_at`
   (RFC3339, when a take of this dose was last undone or set to skipped; never cleared, read by
@@ -420,7 +425,9 @@ Workout entities carry a numeric body `id` (FK glue; `-1` is the ad-hoc sentinel
   active-gym singleton, present only when the account has one; a file without
   it clears the active gym on the replace import.
 - **rotation** — `group_id`, `current_variant_id`, `last_session_date` (RFC3339|null),
-  `updated_at`. No stored `id`; re-mints deterministically as `rotation-<groupId>`
+  `updated_at`, `moved_by_session_ids` (num[], optional: the last 10 sessions whose skip or
+  completion moved the plan on, newest first; med-909d; absent in older files).
+  No stored `id`; re-mints deterministically as `rotation-<groupId>`
   (one row per group) on cloud import.
 - **session** — `id`, `user_id`, `group_id` (`-1` = ad-hoc), `variant_id` (`-1` ad-hoc),
   `scheduled_date` (RFC3339 carrying the **local** offset, e.g.

@@ -205,10 +205,18 @@ final class Shell: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegat
             copyDiagnostics()
         }
         #if DEBUG
-        if let link = Shell.qaCapture { capture(link) } // nothing committed yet: only the slot
+        let qaErase = defaults.bool(forKey: "wgQAEraseLocal")
+        if let link = Shell.qaCapture {
+            capture(link) // nothing committed yet: only the slot
+        } else if qaErase || defaults.string(forKey: LocalOrigin.qaSceneKey) != nil {
+            // The slot outlives the launch, so the link of add-device-from-link
+            // would open its join dialog over the scenes after it (bd med-7hr6).
+            // A link opened during this launch still lands in the slot.
+            setInvite(nil)
+        }
         // native-local-erased: local.erase's wipe on the seeded store before
         // the first page, which then has nothing left (W1).
-        if UserDefaults.standard.bool(forKey: "wgQAEraseLocal") {
+        if qaErase {
             Task {
                 let left = await Shell.eraseLocalOrigin(proceed: { true })
                 diag("qa local erase \(left.map(String.init) ?? "cancelled")")
@@ -393,22 +401,28 @@ final class Shell: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegat
     func didEnterBackground() {
         if local { LocalOrigin.includeInBackup() }
         lock.background()
-        if concealed {
-            // A share, export or print sheet would stay over the lock screen (a
-            // vault export in it); closing it deletes the temp file.
-            let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene
-            scene?.windows.first?.rootViewController?.dismiss(animated: false)
-            Downloads.shared.dropExports()
-            PhotoPicker.drop()
-            UIPrintInteractionController.shared.dismiss(animated: false)
-        }
+        if concealed { closeSheets() }
+    }
+
+    /// A share, export or print sheet would stay over the lock screen (a
+    /// vault export in it); closing it deletes the temp file.
+    private func closeSheets() {
+        let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene
+        scene?.windows.first?.rootViewController?.dismiss(animated: false)
+        Downloads.shared.dropExports()
+        PhotoPicker.drop()
+        UIPrintInteractionController.shared.dismiss(animated: false)
     }
 
     /// The app became active (after applySettings): the lock prompts once per
     /// launch or return from the background.
     func didBecomeActive() {
         let setting = UserDefaults.standard.bool(forKey: LocalLock.settingKey)
-        if let attempt = lock.activate(local: local, setting: setting) { authenticate(attempt) }
+        let wasOpen = !concealed
+        if let attempt = lock.activate(local: local, setting: setting) {
+            if wasOpen { closeSheets() } // switched on in iPhone Settings: the background left them open
+            authenticate(attempt)
+        }
         // Notifications newly allowed (the reminders Enable's system prompt, or
         // iOS Settings): the token arrives and the page hears 'token' (bd med-erq1.4).
         Task { await registerPush() }

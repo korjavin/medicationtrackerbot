@@ -1,0 +1,71 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The Today widget (screens-meds-widget.html). It follows the phone's theme, unlike the app, which is
+     dark only: light here, dark in values-night. Colours and text in the phone's system font. -->
+<resources>
+    <!-- The picker's description is the privacy line, read before adding (WD11). -->
+    <string name="widget_description">Shows your medicine names, workout names and measurement times on the home screen, also while the app is locked.</string>
+
+    <!-- wg-paper, wg-ink, wg-teal, wg-clay-deep, ink at 0.16 -->
+    <color name="wd_bg">#F4FBF7</color>
+    <color name="wd_fg_1">@color/wg_ink</color>
+    <color name="wd_fg_2">#2D544F</color>
+    <color name="wd_danger">#A8442C</color>
+    <color name="wd_line">#290F5042</color>
+    <color name="wd_ok">#1F6B52</color>
+    <color name="wd_btn">#CFE6DD</color>
+
+    <style name="Widget.Wd.Frame" parent="">
+        <item name="android:background">@drawable/widget_bg</item>
+        <item name="android:padding">14dp</item>
+        <item name="android:clipToOutline">true</item>
+    </style>
+    <style name="Widget.Wd.Strong" parent="">
+        <item name="android:fontFamily">sans-serif</item>
+        <item name="android:textFontWeight">600</item>
+        <item name="android:textColor">@color/wd_fg_1</item>
+        <item name="android:ellipsize">end</item>
+        <item name="android:includeFontPadding">false</item>
+    </style>
+    <style name="Widget.Wd.Name" parent="Widget.Wd.Strong">
+        <item name="android:textSize">16sp</item>
+        <item name="android:lineHeight">21sp</item>
+        <item name="android:maxLines">1</item>
+    </style>
+    <style name="Widget.Wd.Head" parent="Widget.Wd.Strong">
+        <item name="android:textSize">12sp</item>
+        <item name="android:lineHeight">18sp</item>
+        <item name="android:maxLines">1</item>
+    </style>
+    <style name="Widget.Wd.Meta" parent="">
+        <item name="android:fontFamily">sans-serif</item>
+        <item name="android:textSize">13sp</item>
+        <item name="android:lineHeight">18sp</item>
+        <item name="android:textColor">@color/wd_fg_2</item>
+        <item name="android:ellipsize">end</item>
+        <item name="android:includeFontPadding">false</item>
+    </style>
+    <!-- 48dp high; the background, colour and word are set per row (TodayWidget.button). -->
+    <style name="Widget.Wd.Button" parent="android:Widget.Material.Button">
+        <item name="android:fontFamily">sans-serif</item>
+        <item name="android:textFontWeight">600</item>
+        <item name="android:textSize">15sp</item>
+        <item name="android:textColor">@color/wd_fg_1</item>
+        <item name="android:textAllCaps">false</item>
+        <item name="android:maxLines">1</item>
+        <item name="android:minWidth">80dp</item>
+        <item name="android:minHeight">48dp</item>
+        <item name="android:paddingHorizontal">16dp</item>
+        <item name="android:paddingVertical">0dp</item>
+        <item name="android:stateListAnimator">@null</item>
+        <item name="android:background">@drawable/widget_btn</item>
+    </style>
+    <!-- Never cut with "…": the end is the important part. -->
+    <style name="Widget.Wd.Note" parent="Widget.Wd.Meta">
+        <item name="android:textColor">@color/wd_danger</item>
+        <item name="android:ellipsize">none</item>
+    </style>
+    <style name="Widget.Wd.Updated" parent="Widget.Wd.Meta">
+        <item name="android:textSize">12sp</item>
+        <item name="android:maxLines">1</item>
+    </style>
+</resources>

@@ -29,6 +29,13 @@
         <receiver
             android:name=".QaPush"
             android:exported="true" />
+        <!-- android-qa's home screen for the Today widget (bd med-3p2h.2, QaWidgetHost.kt); its own task,
+             so the app's page keeps running behind it. -->
+        <activity
+            android:name=".QaWidgetHost"
+            android:taskAffinity="${applicationId}.qawidget"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar"
+            android:exported="true" />
         <activity
             android:name=".LocalSpikeActivity"
             android:label="Local spike"

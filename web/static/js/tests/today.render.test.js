@@ -1129,7 +1129,7 @@ describe('Trackers card', () => {
 
         toasts[0].opts.action.onClick();
         await vi.waitFor(() => expect(cached('tracker-w').progress.total).toBe(5));
-        expect(env.window.apiCall).toHaveBeenLastCalledWith('/api/trackers/tracker-w/log/trackerlog-b', 'DELETE');
+        expect(env.window.apiCall).toHaveBeenLastCalledWith('/api/trackers/tracker-w/log/trackerlog-b', 'DELETE', null, { deleting: true });
         expect(cached('tracker-w').todayLogs.map((l) => l.id)).toEqual(['trackerlog-a']);
         expect(tile('tracker-w').querySelector('.wg-trk__val').textContent).toBe('5/ 8 glasses');
     });
@@ -1224,7 +1224,7 @@ describe('Trackers card', () => {
 
         toasts[0].opts.action.onClick();
         await vi.waitFor(() => expect(cached('tracker-n').todayLogs).toEqual([]));
-        expect(env.window.apiCall).toHaveBeenLastCalledWith(`/api/trackers/tracker-n/log/${encodeURIComponent(logId)}`, 'DELETE');
+        expect(env.window.apiCall).toHaveBeenLastCalledWith(`/api/trackers/tracker-n/log/${encodeURIComponent(logId)}`, 'DELETE', null, { deleting: false });
         expect(n().querySelector('.wg-trk__val').textContent).toBe('3days clean');
         expect(n().querySelector('.wg-chip')).toBeNull();
     });
@@ -1263,7 +1263,7 @@ describe('Trackers card', () => {
 
         tile('tracker-v').querySelector('[data-action="tracker-tap"]').click();
         await vi.waitFor(() => expect(cached('tracker-v').todayLogs).toEqual([]));
-        expect(env.window.apiCall).toHaveBeenLastCalledWith(`/api/trackers/tracker-v/log/${encodeURIComponent(logId)}`, 'DELETE');
+        expect(env.window.apiCall).toHaveBeenLastCalledWith(`/api/trackers/tracker-v/log/${encodeURIComponent(logId)}`, 'DELETE', null, { deleting: false });
         expect(tile('tracker-v').querySelector('.wg-trk__val').textContent).toBe('Not yet');
         expect(cached('tracker-v').progress.total).toBe(0);
     });
@@ -1303,7 +1303,7 @@ describe('Trackers card', () => {
 
         sheet().querySelector('[data-log-id="trackerlog-a"] [data-action="tracker-delete-log"]').click();
         await vi.waitFor(() => expect(toasts.find((t) => t.message === 'Removed +5 glasses')).toBeTruthy());
-        expect(env.window.apiCall).toHaveBeenCalledWith('/api/trackers/tracker-w/log/trackerlog-a', 'DELETE');
+        expect(env.window.apiCall).toHaveBeenCalledWith('/api/trackers/tracker-w/log/trackerlog-a', 'DELETE', null, { deleting: true });
         expect(cached('tracker-w').progress.total).toBe(2);
         expect(cached('tracker-w').todayLogs.map((l) => l.id)).toEqual(['trackerlog-p1']);
         toasts.find((t) => t.message === 'Removed +5 glasses').opts.action.onClick();
@@ -1311,6 +1311,19 @@ describe('Trackers card', () => {
         // Undo re-logs the same amount at its original time; the 14:00 entry is untouched.
         expect(env.window.apiCall).toHaveBeenLastCalledWith('/api/trackers/tracker-w/log', 'POST', { amount: 5, at: at(9, 15) });
         await vi.waitFor(() => expect(cached('tracker-w').todayLogs.map((l) => l.id).sort()).toEqual(['trackerlog-p1', 'trackerlog-p2']));
+    });
+
+    it('log sheet: the Delete button of a done check is a delete, not an un-tick (med-vbx2)', async () => {
+        setup([{
+            id: 'tracker-v', name: 'Vitamins', emoji: '', kind: 'check', unit: null, step: 1,
+            target: { op: 'atLeast', value: 1, period: 'day' }, progress: { total: 1, target: 1, met: true },
+            todayLogs: [{ id: 'trackerlog-v', trackerId: 'tracker-v', done: true }], earlierLogs: [],
+        }]);
+        env.window.apiCall = vi.fn(async (url, method) => (method === 'GET' ? [] : true));
+        tile('tracker-v').querySelector('[data-action="tracker-more"]').click();
+        env.window.document.querySelector('#today-tracker-sheet [data-log-id="trackerlog-v"] [data-action="tracker-delete-log"]').click();
+        await vi.waitFor(() => expect(env.window.apiCall)
+            .toHaveBeenCalledWith('/api/trackers/tracker-v/log/trackerlog-v', 'DELETE', null, { deleting: true }));
     });
 
     it('log sheet: a mis-tap from an earlier day is removable later; the tile takes the server row; Undo re-logs it (med-s00k)', async () => {
@@ -1339,7 +1352,7 @@ describe('Trackers card', () => {
         serverRow = { ...READING, progress: { total: 1, target: 1, met: true }, earlierLogs: [X] };
         earlier().querySelector('[data-log-id="trackerlog-y"] [data-action="tracker-delete-log"]').click();
         await vi.waitFor(() => expect(toasts.find((t) => t.message === 'Removed +1')).toBeTruthy());
-        expect(env.window.apiCall).toHaveBeenCalledWith('/api/trackers/tracker-r/log/trackerlog-y', 'DELETE');
+        expect(env.window.apiCall).toHaveBeenCalledWith('/api/trackers/tracker-r/log/trackerlog-y', 'DELETE', null, { deleting: true });
         await vi.waitFor(() => expect(cached('tracker-r').progress.total).toBe(1));
         expect(tile('tracker-r').querySelector('.wg-trk__val').textContent).toBe('1/ 1 this month');
         await vi.waitFor(() => expect(earlier().querySelectorAll('[data-log-id]')).toHaveLength(1));
@@ -1567,7 +1580,7 @@ describe('Trackers card', () => {
         env.window.safeConfirm = vi.fn(async () => true);
         await vi.waitFor(() => expect(tile('tracker-q').querySelector('.wg-trk__name').textContent).toBe('Dry month'));
         tile('tracker-q').querySelector('[data-action="tracker-goal-archive"]').click();
-        await vi.waitFor(() => expect(env.window.apiCall).toHaveBeenCalledWith('/api/trackers/tracker-q', 'DELETE'));
+        await vi.waitFor(() => expect(env.window.apiCall).toHaveBeenCalledWith('/api/trackers/tracker-q', 'DELETE', null, { deleting: true }));
         expect(env.window.safeConfirm.mock.calls[0][2]).toMatchObject({ title: 'Archive Dry month?', confirmLabel: 'Archive' });
         await vi.waitFor(() => expect(tile('tracker-q')).toBeNull());
     });
@@ -1634,7 +1647,7 @@ describe('Trackers card', () => {
         expect(editor().querySelector('.wg-sheethead__title').textContent).toBe('Coffee');
         expect(editor().textContent).toContain('No reminder for limits');
         editor().querySelector('[data-action="tracker-archive"]').click();
-        await vi.waitFor(() => expect(env.window.apiCall).toHaveBeenCalledWith('/api/trackers/tracker-k', 'DELETE'));
+        await vi.waitFor(() => expect(env.window.apiCall).toHaveBeenCalledWith('/api/trackers/tracker-k', 'DELETE', null, { deleting: true }));
         expect(env.window.safeConfirm.mock.calls[0][2]).toMatchObject({ title: 'Archive Coffee?', confirmLabel: 'Archive' });
         await vi.waitFor(() => expect(cached('tracker-k')).toBeUndefined());
         expect(tile('tracker-k')).toBeNull();
@@ -1753,6 +1766,60 @@ describe('AI trial card', () => {
 // bd med-ta2n.4 — W4 "Keep your week safe": local mode's card + sheet. The
 // clock rules live behind GET /api/protection/status (cloud.local-mode suite
 // drives them with a fake clock over the real store); Today renders its answer.
+describe('DL17 "your records are back" note', () => {
+    let env;
+    const note = () => env.document.querySelector('[data-section="records-back"]');
+    const shown = () => !!note() && !note().classList.contains('hidden');
+    const paint = () => env.render(baseState(), env.document.getElementById('today-content'), { now: NOW });
+    const flush = () => new Promise((r) => setTimeout(r, 0));
+    async function setup(answer, { local = true } = {}) {
+        env = loadRenderEnv();
+        if (local) env.document.documentElement.classList.add('wg-local-vault');
+        env.window.MedTrackerCloudReady = Promise.resolve();
+        env.window.CloudVault = { recordsBack: vi.fn(async () => answer), closeRecordsBack: vi.fn(async () => {}) };
+        paint();
+        expect(shown()).toBe(false);
+        await flush();
+    }
+    afterEach(() => { if (env) env.cleanup(); env = null; });
+
+    it.each([
+        [{ partial: false, changed: false }, 'Your records are back. Check your last entry, it may be missing.'],
+        [{ partial: true, changed: false }, 'Some of your records are back. Entries can be missing or old. Check your medicines, doses and stock.'],
+        [{ partial: false, changed: true }, 'Your records are back. Check your last entry, it may be missing. If you changed a setting or plan just now, change it again.'],
+        [{ partial: true, changed: true }, 'Some of your records are back. Entries can be missing or old. Check your medicines, doses and stock. If you changed a setting or plan just now, change it again.'],
+        [{ partial: false, behind: true, changed: false }, 'Your records are back, but some may be missing or old. Check your medicines, doses and stock.'],
+        [{ partial: false, behind: true, changed: true }, 'Your records are back, but some may be missing or old. Check your medicines, doses and stock. If you changed a setting or plan just now, change it again.'],
+        [{ partial: true, behind: true, changed: false }, 'Some of your records are back. Entries can be missing or old. Check your medicines, doses and stock.'],
+    ])('%o: right above Next up, over re-renders, until it is closed', async (answer, text) => {
+        await setup(answer);
+        expect(shown()).toBe(true);
+        expect(note().textContent).toBe(text);
+        expect(note().getAttribute('role')).toBe('status');
+        expect(note().nextElementSibling.getAttribute('data-section')).toBe('next-up');
+        paint();
+        expect(shown()).toBe(true); // at once, no second read
+        expect(note().textContent).toBe(text);
+        expect(env.window.CloudVault.closeRecordsBack).not.toHaveBeenCalled();
+        note().querySelector('[aria-label="Close"]').click();
+        expect(shown()).toBe(false);
+        expect(env.window.CloudVault.closeRecordsBack).toHaveBeenCalledTimes(1);
+        paint();
+        await flush();
+        expect(shown()).toBe(false);
+        expect(env.window.CloudVault.recordsBack).toHaveBeenCalledTimes(1);
+    });
+
+    it('no rebuild: no note; with an account it is not even asked', async () => {
+        await setup(null);
+        expect(shown()).toBe(false);
+        env.cleanup();
+        await setup({ partial: false, changed: false }, { local: false });
+        expect(note()).toBeNull();
+        expect(env.window.CloudVault.recordsBack).not.toHaveBeenCalled();
+    });
+});
+
 describe('W4 protect-your-data card', () => {
     let env;
     let api;
@@ -2143,5 +2210,97 @@ describe('W3 Start here', () => {
         root.querySelector('[data-action="start-here-medication"]').click();
         expect(onAddBp).toHaveBeenCalledTimes(1);
         expect(onAddMedication).toHaveBeenCalledTimes(1);
+    });
+});
+
+// Kit SP1 (bd med-ggsf). CloudVault.syncStopped: null, 'full' or 'refused'.
+describe('"Sync has stopped"', () => {
+    const NOW = new Date('2026-07-02T08:00:00');
+    let env;
+    let cause;
+    const note = () => env.document.querySelector('[data-section="sync-stopped"]');
+    const shown = () => !!note() && !note().classList.contains('hidden');
+    const paint = () => env.render(baseState(), env.document.getElementById('today-content'), { now: NOW });
+    const flush = () => new Promise((r) => setTimeout(r, 0));
+    async function setup(first, { local = false } = {}) {
+        env = loadRenderEnv();
+        cause = first;
+        if (local) env.document.documentElement.classList.add('wg-local-vault');
+        env.window.MedTrackerCloudReady = Promise.resolve();
+        env.window.CloudVault = { syncStopped: vi.fn(async () => cause) };
+        paint();
+        expect(shown()).toBe(false);
+        await flush();
+    }
+    const moveTo = async (next) => {
+        cause = next;
+        env.document.dispatchEvent(new env.window.CustomEvent('sync:status'));
+        await flush();
+    };
+    afterEach(() => { if (env) env.cleanup(); env = null; });
+
+    it('the same words for every cause, above Next up, no close button; it comes and goes with the stop', async () => {
+        await setup(null);
+        expect(shown()).toBe(false);
+        for (const why of ['full', 'refused']) {
+            await moveTo(why);
+            expect(shown()).toBe(true);
+            expect(note().querySelector('.wg-note__body > span').textContent).toBe('Sync has stopped. What you log now is only on this device. Your other devices and Telegram may remind you of doses you’ve already taken here. Doses you confirmed in Telegram may still look due here, so check your chat before you take one.');
+        }
+        expect(note().getAttribute('role')).toBe('status');
+        const nextUp = env.document.querySelector('[data-section="next-up"]');
+        expect(note().compareDocumentPosition(nextUp) & env.window.Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+        expect([...note().querySelectorAll('button')].map((b) => b.textContent)).toEqual(['What to do']);
+        paint();
+        expect(shown()).toBe(true); // at once
+        await moveTo(null);
+        expect(shown()).toBe(false);
+    });
+
+    // bd med-pzc6: CloudVault.restoreRefused(), { paused, … } or null.
+    it('a restore the server refused has words of its own, unless entries are refused too', async () => {
+        await setup(null);
+        const words = () => note().querySelector('.wg-note__body > span').textContent;
+        let restore = { paused: false };
+        env.window.CloudVault.restoreRefused = async () => restore;
+        await moveTo(null);
+        expect(shown()).toBe(true);
+        expect(words()).toBe('The backup you restored is only on this device. Your other devices don’t have those records.');
+        await moveTo('full');
+        expect(words()).toMatch(/^Sync has stopped. What you log now is only on this device./);
+        restore = { paused: true };
+        await moveTo('refused');
+        expect(words()).toBe('Sync has stopped. What you log here doesn’t reach your other devices, and what you log there doesn’t show here. Telegram may remind you of doses you’ve already taken here. Doses you confirmed in Telegram, from a notification or on another device may still look due here, so check before you take one.');
+        paint();
+        expect(words()).toMatch(/what you log there doesn’t show here/); // at once
+        // An older read that ends late does not paint over a newer one.
+        let late;
+        env.window.CloudVault.restoreRefused = () => new Promise((resolve) => { late = resolve; });
+        env.document.dispatchEvent(new env.window.CustomEvent('sync:status'));
+        await vi.waitFor(() => expect(late).toBeTypeOf('function'));
+        env.window.CloudVault.restoreRefused = async () => restore;
+        await moveTo('refused');
+        late(null);
+        await flush();
+        expect(words()).toMatch(/what you log there doesn’t show here/);
+        restore = null;
+        await moveTo(null);
+        expect(shown()).toBe(false);
+    });
+
+    it('What to do opens Backup & import', async () => {
+        await setup('full');
+        env.window.switchTab = vi.fn();
+        env.window.SettingsView = { openSettingsPage: vi.fn() };
+        note().querySelector('button').click();
+        await flush();
+        expect(env.window.switchTab).toHaveBeenCalledWith('settings');
+        expect(env.window.SettingsView.openSettingsPage).toHaveBeenCalledWith('backup');
+    });
+
+    it('without an account it is not even asked', async () => {
+        await setup('full', { local: true });
+        expect(note()).toBeNull();
+        expect(env.window.CloudVault.syncStopped).not.toHaveBeenCalled();
     });
 });

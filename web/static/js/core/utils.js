@@ -35,13 +35,24 @@ function safeToast(msg, type, opts) {
     return null;
 }
 
+// The one message after a failed write whose screen has a text of its own
+// (`own` shows it). When the storage failed it, the entry may be stored all the
+// same: its text comes instead, never a "try again", and the open tab reads
+// again what is stored (bd med-e20g). `e` is what apiCall threw with
+// { throwUnsure: true }, or null after a null answer.
+function tellWriteFailed(e, own) {
+    if (!e || !e.saveUnsure) { own(); return; }
+    safeAlert(e.message);
+    if (window.DataStore) window.DataStore.requestTabRefresh([], 'save-unsure');
+}
+
 // deleteWithUndo — the one row-delete path (kit rule 3: a row delete never
 // asks first; it undoes from a toast). The row leaves the cached payloads at
 // once through DataStore.applyOptimistic; the server delete runs only when
 // the Undo window closes (or the page is being hidden, so closing the app
 // still deletes). Undo rolls the snapshots back and sends nothing.
 //   opts.message    — toast text ("Reading deleted")
-//   opts.optimistic — [{ key, mutator, tags }] applied via applyOptimistic
+//   opts.optimistic — [{ key, mutator, tags, opts }] applied via applyOptimistic
 //   opts.remove()   — performs the delete; resolve truthy on success. Falsy
 //                     or a throw rolls the snapshots back (the row returns).
 // One Undo window at a time: a new delete flushes the previous one first, so
@@ -65,7 +76,7 @@ function deleteWithUndo(opts) {
         const hs = [];
         if (!ds || typeof ds.applyOptimistic !== 'function') return hs;
         for (const x of optimistic) {
-            try { hs.push(await ds.applyOptimistic(x.key, x.mutator, x.tags || [])); }
+            try { hs.push(await ds.applyOptimistic(x.key, x.mutator, x.tags || [], x.opts)); }
             catch (e) { console.error('deleteWithUndo: optimistic remove failed', e); }
         }
         return hs;
@@ -186,9 +197,11 @@ const PENDING_DELETE_GRACE_MS = 10000;
 // Boot: run deletes a page owed but never finished. A replay that already
 // landed is a harmless repeat (delete/archive are idempotent). Each entry
 // leaves the journal only once its delete succeeds; a failing one is retried
-// on later boots, three tries at most.
+// on later boots, three tries at most. Those the storage failed (saveUnsure)
+// get one message together.
 async function replayPendingDeletes() {
     let waiting = false;
+    const unsure = [];
     for (const e of _pendingDeletesRead()) {
         const fn = e && PENDING_DELETE_REPLAY.includes(e.fn) ? window[e.fn] : null;
         if (typeof fn !== 'function') { _pendingDeletesDrop(e && e.id); continue; }
@@ -197,10 +210,18 @@ async function replayPendingDeletes() {
             continue;
         }
         let ok = false;
-        try { ok = !!(await fn(e.arg)); } catch (err) { console.error('replayPendingDeletes failed', e.fn, err); }
+        try { ok = !!(await fn(e.arg, { throwUnsure: true })); } catch (err) {
+            console.error('replayPendingDeletes failed', e.fn, err);
+            if (err && err.saveUnsure) unsure.push(err);
+        }
         const tries = (Number(e.tries) || 0) + 1;
         if (ok || tries >= 3) _pendingDeletesDrop(e.id);
         else _pendingDeletesWrite(_pendingDeletesRead().map((x) => (x && x.id === e.id ? { ...x, tries } : x)));
+    }
+    if (unsure.length === 1) safeAlert(unsure[0].message);
+    else if (unsure.length) {
+        safeAlert('Some entries you deleted may still be there. Check your lists and delete them again if needed.'
+            + (unsure.some((err) => err.phoneFull) ? ' Your phone may be full.' : ''));
     }
     // Young entries: their tab finishes (or Undoes) them; if it died, take over.
     if (waiting) setTimeout(replayPendingDeletes, PENDING_DELETE_GRACE_MS);
@@ -244,7 +265,8 @@ function safePrompt(msg, opts) {
 // tappable options in the confirm modal shell. choices: [{ value, label, sub,
 // selected, disabled }]. Resolves the picked choice's value, or null on
 // cancel. opts: { title, cancelLabel, icon, tone, hint (a line under the
-// list) }. With opts.confirmLabel
+// list), focusCancel, tapPause (for 1.5 s a tap beside the dialog does nothing:
+// the second tap of a double tap that opened it) }. With opts.confirmLabel
 // (D1 "choose + Continue"): a tap only selects, the preselected choice is
 // opts.selected (or the one marked selected), and the confirm button settles
 // the selected value.
@@ -619,7 +641,11 @@ function _mountConfirmModal(msg, onResult, opts = {}) {
     }
     cancelBtn.addEventListener('click', () => settle(cancelValue));
     if (confirmBtn) confirmBtn.addEventListener('click', submit);
-    backdrop.addEventListener('click', () => settle(cancelValue));
+    const pauseEnds = opts.tapPause ? performance.now() + 1500 : 0;
+    backdrop.addEventListener('click', (e) => {
+        if (performance.now() < pauseEnds || pressedInPause(e, pauseEnds)) return;
+        settle(cancelValue);
+    });
     doc.addEventListener('keydown', onKeydown, true);
 
     doc.body.appendChild(backdrop);
@@ -636,7 +662,9 @@ function _mountConfirmModal(msg, onResult, opts = {}) {
         || (choiceMode ? modal.querySelector('.mt-confirm-modal__choice[aria-pressed="true"]') : null)
         || (startAtFirst ? modal.querySelector('.mt-confirm-modal__choice:not(:disabled)') : null)
         || (focusCancel ? cancelBtn : confirmBtn) || cancelBtn;
-    try { focusEl.focus(); } catch (_) { /* ignore */ }
+    // Cancel comes last: in a dialog taller than the screen its focus must not
+    // scroll the question away (med-qwkt).
+    try { focusEl.focus({ preventScroll: focusEl === cancelBtn }); } catch (_) { /* ignore */ }
     if (input) { try { input.select(); } catch (_) { /* ignore */ } }
 }
 

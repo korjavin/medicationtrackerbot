@@ -16,11 +16,12 @@ import { holdTapPause } from './helpers/frontend-harness.js';
 import { mergeTzFloor } from '../../../domain/settings.js';
 import { mergeRecords, recordsToVault, vaultToRecords } from '../../../domain/vault.js';
 import { createApiRouter, materializationSettled } from '../../../cloud/js/apishim.js';
-import { createIntakeDomain, foldAdherence, mergeIntake } from '../../../domain/medintake.js';
+import { createIntakeDomain, foldAdherence, mergeIntake, REMOVAL_VIA } from '../../../domain/medintake.js';
 import { createMedicationsDomain } from '../../../domain/medications.js';
 import { createEMACatalogue } from '../../../domain/ema-catalogue.js';
-import { sortByEffective } from '../../../domain/medschedule.js';
+import { planDoses, sortByEffective } from '../../../domain/medschedule.js';
 import { computeReminderHorizon } from '../../../domain/reminders.js';
+import { computeReminderEntries, openMedSlots } from '../../../cloud/js/reminders.js';
 import { boundary } from '../../../domain/lineage.js';
 
 const EMA_ASSET = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../data/ema-article57-rev90-v1.json');
@@ -379,7 +380,7 @@ describe('cloud medication identity through the real RxNorm port', () => {
         const [before] = await env.records.list('medication');
         expect(await window.apiCall('/api/medications/1', 'POST', {
             name: 'Lipitor', dosage: '20mg', schedule: saved.schedule, supplement: true, tz_shift_policy: 'strict',
-        })).toEqual({ status: 'updated' });
+        })).toEqual({ status: 'updated', changed: [{ field: 'dosage', old: '10mg', new: '20mg' }], inventory_count: null });
         const [after] = await env.records.list('medication');
         expect(JSON.stringify({ ...after, clientTs: 1, dosage: '10mg' })).toBe(JSON.stringify(before));
     });
@@ -1307,7 +1308,8 @@ describe('ledger v2 — doses regenerated from the cut (bd med-wi09.12)', () => 
             intake: [pending(slot(SLOT_MS), SLOT_MS)]
         });
         const domain = createIntakeDomain({ records, now: () => day(18, 9), timeZone: TZ });
-        await createIntakeDomain({ records, now: () => SLOT_MS - HOUR, timeZone: TZ }).triggerNextIntake();
+        await createIntakeDomain({ records, now: () => SLOT_MS - HOUR, timeZone: TZ })
+            .confirmSchedule({ scheduledAt: new Date(SLOT_MS).toISOString(), medicationIds: [7] });
         const rows = await records.list('intake');
         expect(rows).toHaveLength(1);
         expect(rows[0].status).toBe('TAKEN');
@@ -1328,13 +1330,54 @@ describe('ledger v2 — doses regenerated from the cut (bd med-wi09.12)', () => 
         expect(horizon(await records.listRaw('intake'))).toHaveLength(0);
     });
 
+    it.each(['app', 'mcp', 'telegram', 'native'])('a take via %s beats the assistant\'s removal at the same rev, whichever came first (bd med-kjl9)', (via) => {
+        const row = (over) => ({ ...pending(slot(day(19, 8)), day(19, 8)), rev: 1, ...over });
+        for (const [takenAt, removedAt] of [[day(18, 8), day(18, 9)], [day(18, 9), day(18, 8)]]) {
+            const take = row({ status: 'TAKEN', taken_at: iso(takenAt), acted_at: iso(takenAt), clientTs: takenAt, via });
+            const removal = row({ status: 'SKIPPED', acted_at: iso(removedAt), clientTs: removedAt, via: REMOVAL_VIA });
+            expect(mergeIntake(take, removal)).toEqual(take);
+            expect(mergeIntake(removal, take)).toEqual(take);
+        }
+    });
+
+    it('medications.intake.delete: skips the planned doses it names, names a taken one, writes nothing else (bd med-kjl9)', async () => {
+        const at = day(18, 9);
+        const [past, next, orphan, snoozed, taken] = [slot(day(18, 8)), slot(day(19, 8)), slot(day(19, 15)), slot(day(20, 8)), slot(day(21, 8))];
+        const records = createInMemoryRecordsPort({
+            medication: [med()], ledgercut: [cutRow(day(18, 0))],
+            intake: [
+                pending(orphan, day(19, 15)),
+                pending(snoozed, day(20, 8), { snoozed_until: iso(day(20, 9)) }),
+                pending('intake-manual-1-1', day(19, 10), { status: 'UNTAKEN', rev: 2, via: 'app' }),
+                pending(taken, day(21, 8), { status: 'TAKEN', taken_at: iso(day(18, 7)), rev: 1, via: 'app' }),
+            ],
+        });
+        const domain = createIntakeDomain({ records, now: () => at, timeZone: TZ, via: 'mcp' });
+        const stored = new Map((await records.listRaw('intake')).map((r) => [r.recordId, { ...r }]));
+        const ids = [past, next, orphan, snoozed, taken, slot(day(19, 16)), next, 'intake-manual-1-1'];
+        expect(await domain.deleteFutureIntakes(ids)).toEqual({
+            status: 'skipped', skipped_count: 2, requested_count: 8,
+            doses: [
+                ...[day(19, 8), day(20, 8)].map((ms) => ({ medication: 'Metformin', scheduled_at: iso(ms), status: 'SKIPPED' })),
+                { medication: 'Metformin', scheduled_at: iso(day(21, 8)), status: 'TAKEN', taken_at: iso(day(18, 7)) },
+            ],
+        });
+        const rows = new Map((await records.listRaw('intake')).map((r) => [r.recordId, r]));
+        expect(rows.get(next)).toMatchObject({ status: 'SKIPPED', rev: 1, via: 'mcp-remove' });
+        for (const id of [orphan, taken, 'intake-manual-1-1']) expect(rows.get(id)).toEqual(stored.get(id));
+        expect([...rows.keys()].sort()).toEqual([next, orphan, snoozed, taken, 'intake-manual-1-1'].sort());
+        expect((await domain.occurrences({ fromMs: day(19, 0), toMs: day(19, 9) })).map((r) => [r.state, r.via])).toEqual([['skipped', 'mcp']]);
+        // Asked again: nothing left to do.
+        expect(await domain.deleteFutureIntakes(ids)).toMatchObject({ status: 'unchanged', skipped_count: 0, doses: [{ status: 'TAKEN' }] });
+    });
+
     it('a deleted dose stays deleted once it comes due: the tombstone hides the regenerated slot', async () => {
         const SLOT_MS = day(18, 8);
         const records = createInMemoryRecordsPort({ medication: [med()], ledgercut: [cutRow(day(18, 0))] });
         let at = day(18, 7); // an hour before the slot
         const domain = createIntakeDomain({ records, now: () => at, timeZone: TZ });
-        // A forecast dose with no row: delete writes the tombstone at its id.
-        expect((await domain.deleteFutureIntakes([slot(SLOT_MS)])).deleted_count).toBe(1);
+        // What medications.intake.delete left at a planned slot before bd med-kjl9.
+        await records.del('intake', slot(SLOT_MS));
 
         at = day(18, 9);
         expect(await domain.occurrences({ fromMs: day(18, 0), toMs: at })).toEqual([]);
@@ -1357,6 +1400,196 @@ describe('ledger v2 — doses regenerated from the cut (bd med-wi09.12)', () => 
         nowMs = day(21, 13);
         expect(shape(await doses(day(18, 0), day(22, 10)))).toEqual([[iso(day(22, 8)), 'upcoming']]);
         expect(await env.records.list('intake')).toEqual([]);
+    });
+
+    // bd med-2ss1: a stored open row (snoozed, undone, an old client's PENDING)
+    // follows the archive's history row like a derived dose; nothing deletes it.
+    describe('archiving a medicine with stored open doses', () => {
+        const SLOT = slot(day(20, 8));
+        const seed = () => ({ medication: [med()], ledgercut: [cutRow(day(18, 0))] });
+        const doseAt = (records, at, via) => createIntakeDomain({ records, now: () => at, timeZone: TZ, ...(via ? { via } : {}) });
+        const save = async (records, at, over) => createMedicationsDomain({ records, now: () => at, timeZone: TZ, rxnorm: null })
+            .update(7, { ...(await records.list('medication'))[0], ...over });
+        const OPEN = {
+            snoozed: (records) => doseAt(records, day(20, 9)).act({ occIds: [SLOT], action: 'snooze', minutes: 600 }),
+            undone: async (records) => {
+                await doseAt(records, day(20, 9)).act({ occIds: [SLOT], action: 'take' });
+                await doseAt(records, day(20, 9, 5)).act({ occIds: [SLOT], action: 'undo' });
+            },
+            'old PENDING': (records) => records.put('intake', pending(SLOT, day(20, 8))),
+        };
+        const stored = async (records) => (await records.listRaw('intake')).map((i) => [i.recordId, !!i.deleted, i.status]);
+
+        it.each(Object.keys(OPEN).flatMap((state) => [['take', state], ['skip', state]]))('a %s on another device survives (%s here)', async (action, state) => {
+            const here = createInMemoryRecordsPort(seed());
+            await OPEN[state](here);
+            const there = createInMemoryRecordsPort({ ...seed(), intake: await here.listRaw('intake') });
+            expect(await doseAt(there, day(20, 10)).act({ occIds: [SLOT], action })).toMatchObject({ updated: 1 });
+            await save(here, day(20, 10, 30), { archived: true });
+
+            const [mine, theirs] = [(await here.listRaw('intake'))[0], (await there.listRaw('intake'))[0]];
+            const merged = mergeIntake(mine, theirs);
+            expect(mergeIntake(theirs, mine)).toEqual(merged);
+            await here.put('intake', merged);
+            for (const r of await there.listRaw('stock')) await here.put('stock', r);
+            const seen = await doseAt(here, day(20, 11)).occurrences({ fromMs: day(20, 0), toMs: day(20, 23) });
+            expect(shape(seen)).toEqual([[iso(day(20, 8)), action === 'take' ? 'taken' : 'skipped']]);
+            const [m] = await createMedicationsDomain({ records: here, now: () => day(20, 11), timeZone: TZ, rxnorm: null }).list({ archived: true });
+            expect(m.inventory_count).toBe(action === 'take' ? 29 : 30);
+        });
+
+        it.each(Object.keys(OPEN))('no reader shows, rings or takes the cancelled dose, nor after it is active again (%s)', async (state) => {
+            open(seed(), day(20, 12));
+            const { records } = env;
+            await OPEN[state](records);
+            const row = await stored(records);
+            const body = (archived) => ({
+                name: 'Metformin', dosage: '500mg', schedule: DAILY('08:00'), tz_shift_policy: 'flexible', inventory_count: 30, archived
+            });
+            const api = env.window.apiCall;
+            const horizon = async () => (await computeReminderEntries({}, { records, timeZone: TZ })).filter((e) => e.kind === 'medication');
+            vi.useFakeTimers({ toFake: ['Date'], now: nowMs });
+            try {
+                // Control: the stored row is the open dose before the archive.
+                expect(shape(await doses(day(20, 0), day(20, 12)))).toEqual([[iso(day(20, 8)), state === 'snoozed' ? 'snoozed' : 'due']]);
+                expect(await openMedSlots({}, [day(20, 8)], { records, timeZone: TZ })).toEqual(new Set(state === 'snoozed' ? [] : [day(20, 8)]));
+                if (state === 'snoozed') expect((await horizon()).map((e) => e.fireAtUnix)).toContain(day(20, 19) / 1000);
+
+                await api('/api/medications/7', 'POST', body(true));
+                expect(await stored(records)).toEqual(row);
+                const quiet = async () => {
+                    expect(await doses(day(18, 0), nowMs)).toEqual([]);
+                    expect(await api('/api/history?days=7')).toEqual([]);
+                    expect(await openMedSlots({}, [day(20, 8)], { records, timeZone: TZ })).toEqual(new Set());
+                    const domain = doseAt(records, nowMs, 'telegram');
+                    expect(await domain.dueToday(nowMs)).toEqual([]);
+                    expect(await domain.listWindow({ fromMs: day(18, 0), toMs: nowMs })).toEqual([]); // the brief, analyses
+                    expect(await domain.doseLog({ fromMs: day(18, 0), toMs: nowMs })).toEqual([]); // gamification
+                    await expect(domain.confirm(SLOT, nowMs)).rejects.toMatchObject({ code: 'not_pending' }); // a Telegram tap
+                    expect(await domain.act({ occIds: [SLOT], action: 'take' })).toMatchObject({ updated: 0, failed: 1 });
+                    expect(await domain.confirmSchedule({ scheduledAt: iso(day(20, 8)), medicationIds: [7] })).toMatchObject({ failed: 1 });
+                };
+                await quiet();
+                expect(await horizon()).toEqual([]);
+                expect(await api('/api/medications/upcoming')).toEqual([]);
+                // The settled-day cache must follow too.
+                nowMs = day(21, 7);
+                vi.setSystemTime(nowMs);
+                await quiet();
+
+                await api('/api/medications/7', 'POST', body(false));
+                await quiet();
+                expect((await horizon()).map((e) => e.fireAtUnix)).not.toContain(day(20, 8) / 1000);
+                expect(shape(await doses(day(18, 0), day(21, 12)))).toEqual([[iso(day(21, 8)), 'upcoming']]);
+                expect(await stored(records)).toEqual(row);
+            } finally {
+                vi.useRealTimers();
+            }
+        });
+
+        it('a stored open dose whose time passed while archived stays hidden; one still ahead at the unarchive is planned again', async () => {
+            const records = createInMemoryRecordsPort({
+                ...seed(), intake: [pending(slot(day(21, 8)), day(21, 8)), pending(slot(day(22, 8)), day(22, 8))],
+            });
+            await save(records, day(20, 7), { archived: true });
+            const seen = async (at) => shape(await doseAt(records, at).occurrences({ fromMs: day(20, 0), toMs: day(22, 12) }));
+            expect(await seen(day(21, 12))).toEqual([]);
+            await save(records, day(21, 13), { archived: false });
+            expect(await seen(day(21, 14))).toEqual([[iso(day(22, 8)), 'upcoming']]);
+            expect(await seen(day(22, 9))).toEqual([[iso(day(22, 8)), 'due']]);
+        });
+
+        it('a taken dose undone after the archive is not due while archived, and open again once active', async () => {
+            const records = createInMemoryRecordsPort(seed());
+            await doseAt(records, day(20, 9)).act({ occIds: [SLOT], action: 'take' });
+            await save(records, day(20, 10), { archived: true });
+            await doseAt(records, day(20, 11)).act({ occIds: [SLOT], action: 'undo' });
+            const seen = async () => shape(await doseAt(records, day(20, 13)).occurrences({ fromMs: day(20, 0), toMs: day(20, 13) }));
+            expect(await seen()).toEqual([]);
+            await save(records, day(20, 12), { archived: false });
+            expect(await seen()).toEqual([[iso(day(20, 8)), 'due']]);
+            // Archived once more after the undo: gone for good.
+            await save(records, day(20, 12, 10), { archived: true });
+            await save(records, day(20, 12, 20), { archived: false });
+            expect(await seen()).toEqual([]);
+        });
+
+        it('confirming by medicine and time passes a cancelled row and takes the visible one of the same slot', async () => {
+            const step = `${SLOT}-tz_step`;
+            const undone = (recordId, at) => pending(recordId, day(20, 8), { status: 'UNTAKEN', rev: 2, via: 'app', acted_at: iso(at) });
+            const records = createInMemoryRecordsPort({ ...seed(), intake: [undone(SLOT, day(20, 9)), undone(step, day(20, 10, 30))] });
+            await save(records, day(20, 10), { archived: true });
+            await save(records, day(20, 11), { archived: false });
+            const domain = doseAt(records, day(20, 12));
+            expect((await domain.occurrences({ fromMs: day(20, 0), toMs: day(20, 12) })).map((o) => [o.occId, o.state])).toEqual([[step, 'due']]);
+            expect(await domain.confirmSchedule({ scheduledAt: iso(day(20, 8)), medicationIds: [7] })).toEqual({ status: 'confirmed' });
+            expect((await records.listRaw('intake')).map((i) => [i.recordId, i.status])).toEqual([[SLOT, 'UNTAKEN'], [step, 'TAKEN']]);
+        });
+
+        it('two devices un-archive one after the other: the dose the archive cancelled stays hidden', async () => {
+            const records = createInMemoryRecordsPort(seed());
+            await OPEN.undone(records);
+            await save(records, day(20, 10), { archived: true });
+            await save(records, day(20, 10, 30), { archived: false });
+            const again = (await records.list('medsched')).find((h) => h.archived === false);
+            await records.put('medsched', { ...again, recordId: `${again.recordId}b`, from: iso(day(20, 10, 40)) });
+            expect(await doseAt(records, day(20, 12)).occurrences({ fromMs: day(20, 0), toMs: day(20, 12) })).toEqual([]);
+        });
+
+        it('a manual log set back to not taken still blocks deleting its medicine', async () => {
+            const log = pending('intake-manual-1-a', day(20, 9), { status: 'UNTAKEN', rev: 2, via: 'app', acted_at: iso(day(20, 9, 5)) });
+            const records = createInMemoryRecordsPort({ ...seed(), intake: [log] });
+            await save(records, day(20, 10), { archived: true });
+            await expect(createMedicationsDomain({ records, now: () => day(20, 11), timeZone: TZ, rxnorm: null }).remove(7))
+                .rejects.toMatchObject({ code: 'has_intake_history' });
+        });
+
+        it('a snooze another device made after the archive is no action: the dose stays cancelled', async () => {
+            const here = createInMemoryRecordsPort(seed());
+            const there = createInMemoryRecordsPort(seed());
+            await save(here, day(20, 10), { archived: true });
+            await doseAt(there, day(20, 10, 30)).act({ occIds: [SLOT], action: 'snooze', minutes: 60 });
+            await here.put('intake', (await there.listRaw('intake'))[0]);
+            await save(here, day(20, 11), { archived: false });
+            expect(await doseAt(here, day(20, 13)).occurrences({ fromMs: day(20, 0), toMs: day(20, 13) })).toEqual([]);
+        });
+
+        it('a medicine archived before archive rows existed: the archived flag hides its stored open dose', async () => {
+            const records = createInMemoryRecordsPort({
+                medication: [{ ...med(), archived: true }], ledgercut: [cutRow(day(18, 0))], intake: [pending(SLOT, day(20, 8), { status: 'UNTAKEN', rev: 2, via: 'app', acted_at: iso(day(20, 9)) })],
+            });
+            const seen = async () => shape(await doseAt(records, day(20, 13)).occurrences({ fromMs: day(20, 0), toMs: day(20, 13) }));
+            expect(await seen()).toEqual([]);
+            // Its first un-archive records that archive, at the medicine's last write
+            // (clientTs 1): the undo came later, so the dose is open again.
+            await save(records, day(20, 12), { archived: false });
+            expect(await seen()).toEqual([[iso(day(20, 8)), 'due']]);
+        });
+
+        it('a medicine with only open rows can be deleted, one with a taken or skipped dose cannot; its open rows are no doses', async () => {
+            for (const [state, action] of [['undone'], ['snoozed'], ['old PENDING', 'take'], ['old PENDING', 'skip']]) {
+                const records = createInMemoryRecordsPort(seed());
+                await OPEN[state](records);
+                if (action) await doseAt(records, day(20, 10)).act({ occIds: [SLOT], action });
+                await save(records, day(20, 11), { archived: true });
+                const remove = createMedicationsDomain({ records, now: () => day(20, 12), timeZone: TZ, rxnorm: null }).remove(7);
+                if (action) await expect(remove).rejects.toMatchObject({ code: 'has_intake_history' });
+                else {
+                    await remove;
+                    expect(await records.list('medsched')).toEqual([]);
+                    const empty = async (r) => expect(await doseAt(r, day(20, 12)).occurrences({ fromMs: day(18, 0), toMs: day(22, 0) })).toEqual([]);
+                    await empty(records);
+                    // The dose is kept, for a Take from another device; the export carries it.
+                    const all = async (r) => (await Promise.all(['medication', 'medsched', 'intake', 'stock', 'ledgercut'].map((t) => r.listRaw(t)))).flat();
+                    expect((await records.listRaw('intake')).map((i) => !!i.deleted)).toEqual([false]);
+                    const back = vaultToRecords(JSON.parse(JSON.stringify(recordsToVault(await all(records), { now: day(20, 12) }))), { now: day(20, 12) });
+                    expect(back.filter((r) => r.recordType === 'intake' && !r.deleted).map((r) => r.recordId)).toEqual([SLOT]);
+                    const restored = createInMemoryRecordsPort({ ledgercut: [cutRow(day(18, 0))] });
+                    for (const r of back) await restored.put(r.recordType, r);
+                    await empty(restored);
+                }
+            }
+        });
     });
 
     it('a Telegram confirm and an in-app take of the same regenerated dose land on one id', async () => {
@@ -1540,6 +1773,7 @@ describe('ledger v2 — doses regenerated from the cut (bd med-wi09.12)', () => 
             listRaw: async (type) => rows(type),
             put: async (type, r) => put(type, r),
             putIfAbsent: async (type, r) => store.get(`${type}|${r.recordId}`) || put(type, r),
+            putIfUnchanged: async (type, r, expected) => (store.get(`${type}|${r.recordId}`)?.clientTs === expected.clientTs ? put(type, r) : store.get(`${type}|${r.recordId}`)),
             del: async (type, id) => put(type, { recordId: id, clientTs: Date.now(), deleted: true }),
             changesSince: (type, token) => (typeof token !== 'string'
                 ? { token: String(journal.length), ids: null }
@@ -1899,21 +2133,16 @@ describe('one occurrence projection — every reader agrees (bd med-wi09.1)', ()
         expect(atAct.groups.flatMap((g) => g.intakeIds).length).toBe(badge - 1);
     });
 
-    // bd med-wi09.18 — trigger-next-intake (MCP op, voice) writes the cluster
-    // the Home card shows, read off the same projection rows; the raw planner
-    // disagrees with them whenever a stored row keeps or cancels a dose.
-    describe('trigger-next-intake confirms the cluster next-intake shows (bd med-wi09.18)', () => {
+    // The cluster the Home card shows is read off the projection rows; the raw
+    // planner disagrees whenever a stored row keeps or cancels a dose.
+    describe('next-intake reads the projection (bd med-wi09.18)', () => {
         const EARLY = at(6);
         const reload = (seed) => {
             env.cleanup();
             env = loadCloudShimFrontendEnv({ seedRecords: seed, now: () => EARLY, timeZone: TZ });
         };
-        const trigger = () => env.window.apiCall('/api/medications/trigger-next-intake', 'POST', {});
-        const intakeRows = async () => (await env.records.list('intake'))
-            .map((i) => [i.recordId, i.medication_id, i.scheduled_at, i.status, i.source])
-            .sort((a, b) => a[0].localeCompare(b[0]));
 
-        it('a kept 08:00 is written, not the edited 09:00; cancelled and archived doses are not', async () => {
+        it('a kept 08:00 is shown, not the edited 09:00; cancelled and archived doses are not', async () => {
             reload({
                 medication: [
                     // Edited 08:00 → 09:00 after today's 08:00 row was stored untaken.
@@ -1936,18 +2165,9 @@ describe('one occurrence projection — every reader agrees (bd med-wi09.1)', ()
             expect(next).toEqual({
                 scheduled_at: iso(at(8)), medication_ids: [1], medication_names: ['Metformin'], medication_scheduled_at: [iso(at(8))]
             });
-
-            const res = await trigger();
-            expect(res).toMatchObject({
-                status: 'confirmed', scheduled_at: next.scheduled_at, medication_count: 1, medication_names: ['Metformin']
-            });
-            expect(await intakeRows()).toEqual([
-                [slotId(1, at(8)), 1, iso(at(8)), 'TAKEN', 'schedule'],
-                [slotId(3, at(8)), 3, iso(at(8)), 'PENDING', 'schedule']
-            ]);
         });
 
-        it('a two-med cluster 5 min apart: each confirmed at its own instant, tz_step kept', async () => {
+        it('a two-med cluster 5 min apart: each at its own instant, also a tz_step', async () => {
             const step = at(8) + 5 * 60_000;
             reload({
                 medication: [
@@ -1966,13 +2186,6 @@ describe('one occurrence projection — every reader agrees (bd med-wi09.1)', ()
             expect(next).toMatchObject({
                 scheduled_at: iso(at(8)), medication_ids: [1, 2], medication_scheduled_at: [iso(at(8)), iso(step)]
             });
-
-            const res = await trigger();
-            expect(res).toMatchObject({ scheduled_at: iso(at(8)), medication_count: 2 });
-            expect(await intakeRows()).toEqual([
-                [slotId(1, at(8)), 1, iso(at(8)), 'TAKEN', 'schedule'],
-                [slotId(2, step), 2, iso(step), 'TAKEN', 'tz_step']
-            ]);
         });
     });
 });
@@ -2137,6 +2350,23 @@ describe('stock ledger (bd med-wi09.13)', () => {
         }
     });
 
+    // bd med-vd9k: a pulled edit can land while the restock is being saved.
+    it('an edit that lands inside the restock is kept as it is, and the refill shows', async () => {
+        clock = T(12);
+        open({ medication: [med()] });
+        const edited = med({ dosage: '850mg', clientTs: T(11) });
+        const cas = env.records.putIfUnchanged.bind(env.records);
+        const spy = vi.spyOn(env.records, 'putIfUnchanged').mockImplementationOnce(async (...args) => {
+            await env.records.put('medication', edited);
+            return cas(...args);
+        });
+        const res = await env.window.apiCall('/api/medications/1/restock', 'POST', { quantity: 20 });
+        expect(spy).toHaveBeenCalledTimes(1);
+        expect(res.inventory_count).toBe(30);
+        expect((await env.records.list('medication'))[0]).toMatchObject({ dosage: '850mg', inventory_count: 10, clientTs: T(11) });
+        expect(await derived()).toBe(30);
+    });
+
     it('moving taken_at across a count changes the stock: a dose before the count is already in it', async () => {
         clock = T(12);
         open({ medication: [med()], stock: [audit(10, T(10))] });
@@ -2266,6 +2496,97 @@ describe('stock ledger (bd med-wi09.13)', () => {
         expect(m.pack_size).toBeUndefined();
         expect(m.inventory_count).toBe(10);
     });
+
+    // bd med-f840 (testscenarios/common/assistant-changes-one-field.yaml).
+    describe('an update changes only the fields it is sent', () => {
+        const DATES = { start_date: '2026-06-01T00:00+00:00', end_date: '2026-09-01T23:59+00:00' };
+        const stored = async () => (await env.records.list('medication')).find((m) => m.recordId === 1);
+        const post = (body) => env.window.apiCall('/api/medications/1', 'POST', body);
+        const history = async () => (await env.records.list('medsched')).length;
+        const update = (body) => createMedicationsDomain({ records: env.records, now: () => clock, timeZone: 'UTC', rxnorm: null }).update(1, body);
+        let before;
+        beforeEach(async () => {
+            clock = T(12);
+            open({ medication: [med({ ...DATES, archived: false, supplement: true, pack_size: 28, tz_shift_policy: 'strict', rxcui: '', normalized_name: '' }), med({ recordId: 2, dosage: '850mg' })] });
+            before = await stored();
+        });
+
+        it('the editor\'s full body is stored field by field, empties included', async () => {
+            const body = { name: ' Metformin XR ', dosage: '', schedule: AS_NEEDED, archived: false, supplement: false, inventory_count: null, pack_size: null, tz_shift_policy: 'medium', start_date: null, end_date: null };
+            await post(body);
+            expect(await stored()).toEqual({ ...before, ...body, name: 'Metformin XR', clientTs: clock });
+        });
+
+        it.each([
+            ['nothing', {}],
+            ['an empty name and schedule', { name: ' ', schedule: '' }],
+            ['an empty start date', { start_date: '' }],
+            ['an empty end date', { end_date: '' }],
+            ['an empty pack size', { pack_size: '' }],
+            ['an empty time-zone policy', { tz_shift_policy: '' }],
+            ['null where null has no meaning', { name: null, dosage: null, schedule: null, archived: null, supplement: null, tz_shift_policy: null }],
+        ])('%s keeps every field and writes no history', async (_name, body) => {
+            const rows = await history();
+            expect(await post(body)).toEqual({ status: 'updated', changed: [], inventory_count: 10 });
+            expect(await stored()).toEqual({ ...before, clientTs: clock });
+            expect(await history()).toBe(rows);
+        });
+
+        // bd med-8tj5: the domain refuses it, not only the operation's "required".
+        it.each([[{}], [{ schedule: null }], [{ schedule: '' }]])('a new medicine without a schedule is refused: %j', async (body) => {
+            const domain = createMedicationsDomain({ records: env.records, now: () => clock, timeZone: 'UTC', rxnorm: null });
+            await expect(domain.create({ name: 'Zinc', dosage: '10mg', ...body })).rejects.toThrow(/^Nothing was saved: schedule must be/);
+            expect(await env.records.list('medication')).toHaveLength(2);
+        });
+
+        it('an imported row with an unknown policy and no dates takes a new dosage', async () => {
+            await env.records.put('medication', { recordId: 1, clientTs: 2, deleted: false, name: 'Metformin', schedule: AS_NEEDED, tz_shift_policy: 'odd', created_at: iso(T(0)) });
+            const rows = await history();
+            expect((await post({})).changed).toEqual([]);
+            expect((await post({ dosage: '1g' })).changed).toEqual([{ field: 'dosage', old: null, new: '1g' }]);
+            expect(await stored()).toMatchObject({ name: 'Metformin', dosage: '1g', tz_shift_policy: 'odd', archived: false, start_date: null, end_date: null });
+            expect(await history()).toBe(rows);
+        });
+
+        it('a number starts the stock of an untracked medicine, and the answer has it', async () => {
+            await post({ inventory_count: null });
+            clock += 1000;
+            expect(await post({ inventory_count: 30 })).toMatchObject({ changed: [{ field: 'inventory_count', old: null, new: 30 }], inventory_count: 30 });
+            expect((await env.window.apiCall('/api/medications')).find((m) => m.id === 1).inventory_count).toBe(30);
+        });
+
+        it('an empty count starts no stock tracking', async () => {
+            await post({ inventory_count: null });
+            expect(await post({ inventory_count: '' })).toEqual({ status: 'updated', changed: [], inventory_count: null });
+        });
+
+        it('a started stock is answered as the app shows it, a dose stamped a little ahead included', async () => {
+            await post({ inventory_count: null });
+            await env.records.put('intake', takenRow(clock + 120_000));
+            clock += 1000;
+            const answer = await post({ inventory_count: 30 });
+            expect(answer.inventory_count).toBe(29);
+            expect((await env.window.apiCall('/api/medications')).find((m) => m.id === 1).inventory_count).toBe(29);
+        });
+
+        it.each([[{ type: 'daily', times: ['08:00'] }], [false], [0]])('a schedule that is not a string is refused: %j', async (schedule) => {
+            await expect(update({ dosage: '1g', schedule })).rejects.toMatchObject({ status: 400 });
+            expect(await stored()).toEqual(before);
+        });
+
+        it('the duplicate check reads the row as it would be stored', async () => {
+            await expect(update({ dosage: '850mg' })).rejects.toMatchObject({ code: 'duplicate' });
+            expect(await stored()).toEqual(before);
+        });
+
+        it('one date that does not fit the kept one is refused; both together are stored', async () => {
+            await expect(update({ end_date: '2026-05-01' })).rejects.toThrow(/^Nothing was saved: the end date/);
+            await expect(update({ start_date: '2026-10-01' })).rejects.toMatchObject({ status: 400 });
+            expect(await stored()).toEqual(before);
+            await update({ start_date: '2026-04-01', end_date: '2026-05-01' });
+            expect((await stored()).end_date).toBe('2026-05-01T23:59+00:00');
+        });
+    });
 });
 
 // bd med-1kro — a Merge of two stores that lived in different time zones. Both
@@ -2292,9 +2613,19 @@ describe('Merge across time zones shows no dose that was never planned (bd med-1
     const load = (rows) => createInMemoryRecordsPort(Object.fromEntries(
         TYPES.map((type) => [type, rows.filter((r) => r.recordType === type)])));
     const meds = (records, zone, now) => createMedicationsDomain({ records, now: () => now, timeZone: zone, rxnorm: null });
-    const addMed = async (records, zone, from, name, times, policy = 'flexible') => (await meds(records, zone, at(from)).create({
-        name, dosage: '1', schedule: daily(...times), tz_shift_policy: policy,
-    })).id;
+    // A medicine's id is its creation instant plus three random digits: on a clock
+    // that stands still two stores drew the same id in 1 of 1000 runs, and the
+    // Merge saw one medicine. Fixed digits: a pair at one instant fails every time.
+    const addMed = async (records, zone, from, name, times, policy = 'flexible') => {
+        const digits = vi.spyOn(Math, 'random').mockReturnValue(0.5);
+        try {
+            return (await meds(records, zone, at(from)).create({
+                name, dosage: '1', schedule: daily(...times), tz_shift_policy: policy,
+            })).id;
+        } finally {
+            digits.mockRestore();
+        }
+    };
     const intake = (records, zone, now) => createIntakeDomain({ records, now: () => now, timeZone: zone });
     // Every dose that came due in the last 12 h is acted on at `now`, by the
     // projection's own ids.
@@ -2327,7 +2658,7 @@ describe('Merge across time zones shows no dose that was never planned (bd med-1
     // The Berlin account: its own 09:00 medicine, taken daily up to 10 Dec.
     const berlinAccount = async () => {
         const account = store();
-        await addMed(account, BERLIN, '2026-12-01T06:00:00Z', 'Account', ['09:00']);
+        await addMed(account, BERLIN, '2026-12-01T05:59:00Z', 'Account', ['09:00']);
         await takeDaily(account, BERLIN, '2026-12-01', '2026-12-10', '08:10');
         return account;
     };
@@ -2653,7 +2984,7 @@ describe('Merge across time zones shows no dose that was never planned (bd med-1
         await addMed(phone, SYDNEY, '2026-12-01T06:00:00Z', 'Phone', ['09:00']);
         await takeDaily(phone, SYDNEY, '2026-12-01', '2026-12-08', '22:10'); // the mornings of 2–9 Dec
         const account = store();
-        await addMed(account, TOKYO, '2026-12-01T06:00:00Z', 'Account', ['09:00']);
+        await addMed(account, TOKYO, '2026-12-01T05:59:00Z', 'Account', ['09:00']);
         const first = load(await merge(account, phone, at('2026-12-10T15:30:00Z'), TOKYO)); // 11 Dec in both zones
         const third = store();
         await addMed(third, NEW_YORK, '2026-12-01T12:00:00Z', 'Third', ['09:00']);
@@ -3249,6 +3580,44 @@ describe('Merge across time zones shows no dose that was never planned (bd med-1
             }
         });
 
+        // bd med-2ss1: archiving deletes nothing, so the rule above decides here too.
+        it.each([
+            ['snoozed', ['snooze 08:30'], 'taken'],
+            ['undone', ['take 08:05', 'undo 08:10'], 'taken'],
+            ['undone after the phone took it', ['take 08:05', 'undo 10:30'], 'undone'],
+            ['taken', ['take 08:05'], 'taken'],
+            ['undone after the archive', ['take 08:05', 'archive 10:30', 'undo 11:00'], 'undone'],
+        ])('%s in the account, whose medicine was then archived / taken on the phone', async (_, mine, state) => {
+            const { account, phone, id } = await pair();
+            const slot = slotAt(id, '08:00');
+            const archive = async (hhmm) => meds(account, BERLIN, time(hhmm)).update(id, { ...(await account.list('medication'))[0], archived: true });
+            for (const step of mine) {
+                if (step.startsWith('archive')) await archive(step.split(' ')[1]);
+                else await run(account, BERLIN, slot, [step]);
+            }
+            if (!mine.some((s) => s.startsWith('archive'))) await archive('11:00');
+            await run(phone, BERLIN, slot, ['take 10:00']);
+            for (const [here, there] of [[account, phone], [phone, account]]) {
+                const once = await merge(here, there, NOON);
+                const merged = load(once);
+                const [dose] = (await merged.list('intake')).filter((i) => i.recordId === slot);
+                expect(dose.status).toBe(state === 'taken' ? 'TAKEN' : 'UNTAKEN');
+                // In the phone the medicine stays active: a Merge keeps the receiver's own.
+                const active = here === phone;
+                expect((await merged.list('medication')).find((m) => m.name === 'Same').archived).toBe(!active);
+                if (state === 'taken') expect(await list(merged, BERLIN, NOON, ...DAY_10)).toEqual(['Same 12-10T08:00 taken']);
+                else if (!active) expect(await list(merged, BERLIN, NOON, ...DAY_10)).toEqual([]);
+                expect((await meds(merged, BERLIN, NOON).list({ archived: true })).find((m) => m.name === 'Same').inventory_count)
+                    .toBe(state === 'taken' ? 29 : 30);
+                expect(ofMeds(await merge(merged, there, NOON + 60_000))).toEqual(ofMeds(await dump(merged)));
+                // The account's other device still holds the open row: the merged answer wins there too.
+                if (state === 'taken' && here === account) {
+                    const other = (await account.list('intake')).find((i) => i.recordId === slot);
+                    expect(mergeIntake(other, dose)).toMatchObject({ status: 'TAKEN' });
+                }
+            }
+        });
+
         // A strict medicine moved Berlin → Tokyo: an approved plan moves its next dose.
         const planPair = async () => {
             const account = store();
@@ -3323,15 +3692,15 @@ describe('Merge across time zones shows no dose that was never planned (bd med-1
             expect((await planSeen(load(await merge(store(), p.phone, now, TOKYO)), now)).slice(1)).toEqual(want.slice(1));
         });
 
-        it('a plan dose undone in the account, whose medicine was then archived, stays taken when the phone took it', async () => {
-            for (const mine of [['take 1', 'undo 30'], ['snooze 1']]) {
+        it('a plan dose undone or snoozed in the account, whose medicine was then archived, and taken on the phone: the later answer', async () => {
+            for (const [mine, taken] of [[['take 1', 'undo 30'], false], [['take 0', 'undo 1'], true], [['snooze 1'], true]]) {
                 const p = await planPair();
                 await answer(p.account, p, mine);
                 await answer(p.phone, p, ['take 2']);
                 const now = p.planned + 3600_000;
                 const { recordId, ...m } = (await p.account.list('medication'))[0];
                 await meds(p.account, TOKYO, now).update(recordId, { ...m, archived: true });
-                expect(await p.account.listRaw('intake')).toMatchObject([{ recordId: p.slot, deleted: true }]);
+                expect(await p.account.listRaw('intake')).toMatchObject([{ recordId: p.slot, deleted: false }]);
                 const seen = async (records) => [
                     await list(records, TOKYO, now, ...PLAN_DAY),
                     (await meds(records, TOKYO, now).list({ archived: true })).find((x) => x.name === 'Same').inventory_count,
@@ -3339,7 +3708,7 @@ describe('Merge across time zones shows no dose that was never planned (bd med-1
                 // The phone's file names the slot id, or no id at all (an older app).
                 for (const mergeIn of [merge, mergeOldFile]) {
                     const once = load(await mergeIn(p.account, p.phone, now, TOKYO));
-                    expect(await seen(once), mine.join()).toEqual([[`Same ${p.step.plannedAt.slice(5, 16)} taken`], 29]);
+                    expect(await seen(once), mine.join()).toEqual(taken ? [[`Same ${p.step.plannedAt.slice(5, 16)} taken`], 29] : [[], 30]);
                     expect(ofMeds(await mergeIn(once, p.phone, now + 60_000, TOKYO))).toEqual(ofMeds(await dump(once)));
                 }
             }
@@ -4036,8 +4405,15 @@ describe('testscenarios: meds release flows (editor → Today → Timeline)', ()
         const acts = [];
         window.apiCall = async (p, method, body, ...rest) => {
             if (p === '/api/doses/act') { acts.push(body); await held; }
+            if (p === '/api/today/start-here' && holdDrawing) { const wait = holdDrawing; holdDrawing = null; await wait; }
             return realApiCall(p, method, body, ...rest);
         };
+        // A drawing of Today begun with the dose still due; it ends last, after
+        // take, Undo and take again (bd med-4g8q).
+        let endOldDrawing;
+        let holdDrawing = new Promise((r) => { endOldDrawing = r; });
+        const oldDrawing = window.TodayLoader._todayRender(window.todayFoodKey(new Date(clock)));
+        await vi.waitFor(() => expect(holdDrawing).toBeNull());
         const toast = vi.spyOn(window, 'safeToast');
         take.click();
         await vi.waitFor(() => expect(acts).toHaveLength(1));
@@ -4074,6 +4450,13 @@ describe('testscenarios: meds release flows (editor → Today → Timeline)', ()
         // Take again for the rest of the flow.
         (await openToday(window))[0].querySelector('[data-action="take"]').click();
         await vi.waitFor(async () => expect((await env.records.list('intake')).filter((i) => i.status === 'TAKEN')).toHaveLength(1));
+        await materializationSettled();
+        await vi.waitFor(() => expect(nextUp(window)).toHaveLength(0));
+        endOldDrawing();
+        await oldDrawing;
+        expect(nextUp(window)).toHaveLength(0);
+        expect((await env.records.list('intake')).filter((i) => i.status === 'TAKEN')).toHaveLength(1);
+        expect(await stock()).toBe(9);
         await materializationSettled();
         expect(await stock()).toBe(9);
         window.apiCall = realApiCall;
@@ -4690,6 +5073,432 @@ describe('testscenarios: meds release flows (editor → Today → Timeline)', ()
         it('untaken 08:00 instead: 09:00 replaces it though already past; 21:00 replaces 20:00', async () => {
             const window = await setup({ takeFirst: false });
             expect(todayRows(window)).toEqual(['09:00 due', '21:00 upcoming']);
+        });
+    });
+});
+
+// bd med-69lj (testscenarios/common/meds-course-last-day-in-full.yaml): the form
+// saved a picked day as 00:00 UTC, so a course lost every dose of its last day,
+// and west of UTC began an evening early.
+describe('a course\'s first and last day are planned in full', () => {
+    const DAILY = JSON.stringify({ type: 'daily', times: ['08:00', '21:00'] });
+    const ZONES = [['Europe/Berlin', '+01:00'], ['America/New_York', '-05:00']];
+    const local = (ms, timeZone) => new Date(ms).toLocaleString('sv', { timeZone }).slice(5, 16);
+
+    describe('medications.create / update', () => {
+        const open = (timeZone) => {
+            const records = createInMemoryRecordsPort();
+            return { records, meds: createMedicationsDomain({ records, now: () => Date.parse('2026-12-24T12:00:00Z'), timeZone, rxnorm: null }) };
+        };
+        const stored = async (records) => {
+            const [{ start_date, end_date }] = await records.list('medication');
+            return [start_date, end_date];
+        };
+        const med = { name: 'Amoxicillin', dosage: '500mg', schedule: DAILY };
+
+        it.each(ZONES)('bare days are the first and the last minute in %s, and the plan has every dose between', async (timeZone, offset) => {
+            const { records, meds } = open(timeZone);
+            const want = [`2026-12-29T00:00${offset}`, `2026-12-31T23:59${offset}`];
+            const { id } = await meds.create({ ...med, start_date: '2026-12-29', end_date: '2026-12-31' });
+            expect(await stored(records)).toEqual(want);
+            await meds.update(id, { ...med });
+            expect(await stored(records)).toEqual(want); // left out = kept (bd med-f840)
+            await meds.update(id, { ...med, start_date: null, end_date: null });
+            expect(await stored(records)).toEqual([null, null]);
+            await meds.update(id, { ...med, start_date: '2026-12-29', end_date: '2026-12-31' });
+            expect(await stored(records)).toEqual(want);
+
+            const doses = new Set();
+            for (let now = Date.parse('2026-12-27T00:00Z'); now < Date.parse('2027-01-03T00:00Z'); now += 86400000) {
+                planDoses({ medications: await records.list('medication'), timeZone, now, window: 86400000 })
+                    .forEach((d) => doses.add(local(d.scheduledAtMs, timeZone)));
+            }
+            expect([...doses].sort()).toEqual(['12-29 08:00', '12-29 21:00', '12-30 08:00', '12-30 21:00', '12-31 08:00', '12-31 21:00']);
+        });
+
+        it.each([
+            ['Europe/Berlin', '2027-03-28', 'T00:00+01:00', 'T23:59+02:00'],
+            ['Europe/Berlin', '2026-10-25', 'T00:00+02:00', 'T23:59+01:00'],
+            ['Asia/Kolkata', '2026-12-31', 'T00:00+05:30', 'T23:59+05:30'],
+            ['UTC', '2026-12-31', 'T00:00+00:00', 'T23:59+00:00'],
+            // Midnight is skipped: 00:00 -> 01:00 that day (tzdata: Egypt, last Friday of April).
+            ['Africa/Cairo', '2026-04-24', 'T01:00+03:00', 'T23:59+03:00'],
+        ])('each end has its own offset when the clocks change: %s %s', async (timeZone, day, start, end) => {
+            const { records, meds } = open(timeZone);
+            await meds.create({ ...med, start_date: day, end_date: day });
+            expect(await stored(records)).toEqual([day + start, day + end]);
+        });
+
+        it.each([
+            '2026-12-31T00:00:00.000Z', '2026-12-31T23:59-05:00', '2026-12-31T12:00', '2026-12-31T23:59:59Z', ' 2026-12-31', '2026-13-45',
+        ])('anything but a bare day is stored as sent: "%s"', async (value) => {
+            const { records, meds } = open('Europe/Berlin');
+            const { id } = await meds.create({ ...med, start_date: value, end_date: value });
+            expect(await stored(records)).toEqual([value, value]);
+            await meds.update(id, { ...med, start_date: value, end_date: value });
+            expect(await stored(records)).toEqual([value, value]);
+        });
+    });
+
+    // bd med-8tj5: such a row looked like any other, and never rang.
+    describe('a stored schedule the app cannot plan', () => {
+        const json = (type, times, days) => JSON.stringify({ type, times, days });
+        const DAY = 86400000;
+        const day = (n) => new Date(Date.now() + n * DAY).toISOString();
+        let env;
+        const open = async (rows, intake = []) => {
+            env = loadCloudShimFrontendEnv({
+                now: () => Date.now(), timeZone: 'UTC',
+                seedRecords: {
+                    medication: rows.map((row, i) => ({
+                        recordId: i + 1, clientTs: 1, deleted: false, name: `Med ${i + 1}`, dosage: '10 mg', archived: false, inventory_count: 30, created_at: day(-90), ...row,
+                    })),
+                    intake,
+                },
+            });
+            installApiCache(env.window);
+            env.window.safeAlert = vi.fn();
+            await env.window.loadMeds();
+        };
+        afterEach(() => { env.cleanup(); env = null; });
+        const row = (id) => env.document.querySelector(`#med-list .wg-meds-row[data-med-id="${id}"]`);
+        const shown = (id) => [
+            row(id).closest('[data-group]').dataset.group,
+            row(id).querySelector('.wg-meds-row__schedule').textContent,
+            Array.from(row(id).querySelectorAll('.wg-chip--warn, .wg-chip--danger')).map((c) => c.textContent),
+        ];
+
+        it('its row says what rings: nothing, or something else than was meant', async () => {
+            const NOTHING = ['scheduled', 'Set when you take it · 30 left', ['No reminders']];
+            const check = (text) => ['scheduled', `${text} · 30 left`, ['Check schedule']];
+            const cases = [
+                ...[null, json('daily', [{ toString: null }]), '', '08:00, 20:00', '9:00', '09:00:00', 'null', '5', json('daily'), json('daily', []), json('daily', ['9:00', '9pm']), json('daily', '09:00'),
+                    json('weekly', ['09:00']), json('weekly', ['09:00'], ['Mon', '4', 7])].map((s) => [s, NOTHING]),
+                ...['25:00', json('daily', ['25:00']), json('daily', ['09:75'])].map((s) => [s, check('Set when you take it')]),
+                [json('daily', ['09:00', '9pm']), check('09:00')],
+                ...[[1, 4], ['Mon'], {}].map((days) => [json('daily', ['09:00'], days), check('Every day 09:00')]),
+                [json('monthly', ['09:00']), check('Every day 09:00')],
+                [json(undefined, ['09:00']), check('Every day 09:00')],
+                ...[json('weekly', ['09:00', '25:00'], [1, 'Thu']), json('weekly', ['09:00'], [1, 7])].map((s) => [s, check('Mondays 09:00')]),
+                // Nothing wrong with these.
+                ['09:00', ['scheduled', '09:00 · 30 left · lasts 30 days', []]],
+                [json('daily', ['09:00'], [0, 1, 2, 3, 4, 5, 6]), ['scheduled', '09:00 · 30 left · lasts 30 days', []]],
+                [json('weekly', ['09:00'], [1, 4]), ['scheduled', 'Mon, Thu 09:00 · 30 left · lasts 105 days', []]],
+                [json('as_needed', ['09:00']), ['as-needed', '30 left', []]],
+            ];
+            await open(cases.map(([schedule]) => ({ schedule, ...(schedule?.includes('as_needed') ? { created_at: day(-1) } : {}) })));
+            expect(cases.map(([schedule], i) => [schedule, shown(i + 1)])).toEqual(cases);
+        });
+
+        it('taken when needed is no fault, times or not: the list answer carries no warning', async () => {
+            await open([{ schedule: json('as_needed', ['09:00']) }, { schedule: json('as_needed') }, { schedule: '9:00' }]);
+            const list = await env.window.apiCall('/api/medications');
+            expect(Object.fromEntries(list.map((m) => [m.id, m.schedule_warning]))).toEqual({ 1: undefined, 2: undefined, 3: 'no_reminders' });
+        });
+
+        it('the stock sheet says no use a day and no days left while the schedule is in doubt', async () => {
+            await open([{ schedule: json('daily', ['09:00', '9pm']) }, { schedule: '9:00' }, { schedule: '09:00' }]);
+            const has = (id) => {
+                env.window.openStockSheet(env.window.medications.find((m) => m.id === id));
+                return env.document.querySelector('#stock-sheet .wg-meds-stocksheet__has').textContent;
+            };
+            expect([1, 2, 3].map(has)).toEqual(['App has 30', 'App has 30', 'App has 30 · 1 a day · lasts 30 days']);
+        });
+
+        it('low or out of stock: before that chip, and Update stays; an ended course and an untracked one', async () => {
+            await open([
+                { schedule: '9:00', inventory_count: 0 },
+                { schedule: json('daily', ['09:00', '9pm']), inventory_count: 2 },
+                { schedule: '9:00', end_date: day(-3) },
+                { schedule: '9:00', inventory_count: null, start_date: day(20) },
+                { schedule: '09:00', start_date: day(20) },
+                { schedule: '9:00', archived: true },
+            ], [{ recordId: 'intake-manual-1', clientTs: 1, deleted: false, medication_id: 3, source: 'manual', status: 'TAKEN', scheduled_at: day(-4), taken_at: day(-4) }]);
+            expect(shown(1)).toEqual(['refill', 'Set when you take it', ['No reminders', 'Out']]);
+            expect(shown(2)).toEqual(['refill', '09:00 · 2 left', ['Check schedule', 'Low']]);
+            [1, 2].forEach((id) => expect(row(id).querySelector('.wg-meds-stock__update')).not.toBeNull());
+            expect(shown(3)[2]).toEqual([]);
+            expect(shown(4)).toEqual(['scheduled', 'Set when you take it · stock not tracked', ['No reminders']]);
+            expect(shown(5)[2]).toEqual([]);
+            expect(row(6).querySelector('.wg-chip--warn')).toBeNull();
+        });
+
+        const field = (id) => env.document.getElementById(id);
+        const times = () => Array.from(env.document.querySelectorAll('.med-time-input')).map((i) => i.value);
+        const save = async () => { await env.window.saveMedication(); await new Promise((r) => { setTimeout(r, 20); }); };
+        const stored = async () => (await env.records.list('medication'))[0].schedule;
+
+        it.each([
+            ['an unknown type', json('monthly', ['09:00'])],
+            ['no type', json(undefined, ['09:00'])],
+            ['seconds', json('daily', ['09:00:00'])],
+            ['seconds, bare', '09:00:00'],
+            ['daily with only some days', json('daily', ['09:00'], [1, 4])],
+        ])('%s: the editor opens it as Daily at 09:00, and Save repairs it', async (_name, schedule) => {
+            await open([{ schedule }]);
+            row(1).click();
+            expect(env.document.querySelector('[data-schedule-type="daily"]').getAttribute('aria-pressed')).toBe('true');
+            expect(times()).toEqual(['09:00']);
+            await save();
+            expect(await stored()).toBe('{"type":"daily","times":["09:00"]}');
+            expect(shown(1)).toEqual(['scheduled', '09:00 · 30 left · lasts 30 days', []]);
+        });
+
+        it('Save takes the chip away at once, before the answer is in', async () => {
+            await open([{ schedule: json('monthly', ['09:00']) }]);
+            expect(shown(1)[2]).toEqual(['Check schedule']);
+            row(1).click();
+            const real = env.window.offlineAwareApiCall;
+            let answer;
+            const held = new Promise((r) => { answer = r; });
+            const sent = vi.fn();
+            env.window.offlineAwareApiCall = async (path, method, ...rest) => {
+                if (method === 'POST') { sent(path); await held; }
+                return real(path, method, ...rest);
+            };
+            const saving = save();
+            await vi.waitFor(() => expect(sent).toHaveBeenCalledWith('/api/medications/1'));
+            expect(await stored()).toBe(json('monthly', ['09:00']));
+            await env.window.loadMeds(); // the open tab's own repaint on datastore:changed
+            expect(shown(1)).toEqual(['scheduled', '09:00 · 30 left · lasts 30 days', []]);
+            answer();
+            await saving;
+            expect(await stored()).toBe('{"type":"daily","times":["09:00"]}');
+        });
+
+        it.each([null, '', '08:00, 20:00', '9:00', 'null', '5', json('daily', '09:00'), json('daily', [900]), json('daily', [{ toString: null }])])('unreadable times: the editor opens it with no time, asks for one, and Save repairs it: %j', async (schedule) => {
+            await open([{ schedule }]);
+            row(1).click();
+            expect(times()).toEqual(['']);
+            await save();
+            expect(env.window.safeAlert).toHaveBeenCalledWith('At least one time is required!');
+            expect(await stored()).toBe(schedule);
+            env.document.querySelector('.med-time-input').value = '10:00';
+            await save();
+            expect(await stored()).toBe('{"type":"daily","times":["10:00"]}');
+            expect(shown(1)[2]).toEqual([]);
+        });
+
+        it('unreadable days: the editor opens it as Weekly with none picked, asks for one, and Save repairs it', async () => {
+            // "4" never rang on a Thursday, so Save must not start it there.
+            await open([{ schedule: json('weekly', ['09:00'], ['Mon', null, '4']) }]);
+            row(1).click();
+            expect([field('schedule-type').value, times()]).toEqual(['weekly', ['09:00']]);
+            await save();
+            expect(env.window.safeAlert).toHaveBeenCalledWith('Select at least one day!');
+            env.document.querySelector('#days-container .wg-pick[data-day="1"]').click();
+            await save();
+            expect(JSON.parse(await stored())).toEqual({ type: 'weekly', times: ['09:00'], days: [1] });
+            expect(shown(1)).toEqual(['scheduled', 'Mondays 09:00 · 30 left · lasts 210 days', []]);
+        });
+    });
+
+    describe('the medicine editor', () => {
+        const NOW = Date.parse('2099-12-28T17:00:00Z'); // My meds goes by the real clock: a course far ahead has not ended
+        const settle = () => new Promise((r) => { setTimeout(r, 20); });
+        let env;
+        let clock;
+        const open = (timeZone, at = NOW) => {
+            clock = at;
+            env = loadCloudShimFrontendEnv({ now: () => clock, timeZone });
+            installApiCache(env.window);
+            env.window.safeAlert = vi.fn();
+            return env;
+        };
+        afterEach(() => { env.cleanup(); env = null; });
+
+        const stored = async () => {
+            const [{ start_date, end_date }] = await env.records.list('medication');
+            return [start_date, end_date];
+        };
+        const doses = async (timeZone) => (await env.window.apiCall('/api/medications/upcoming?days=7'))
+            .map((d) => local(Date.parse(d.scheduled_at), timeZone));
+        const LAST_DAYS = ['12-30 08:00', '12-30 21:00', '12-31 08:00', '12-31 21:00'];
+
+        it.each(ZONES)('Add with a start and an end day: every dose of both days, "until" the picked day (%s)', async (timeZone, offset) => {
+            const { window, document } = open(timeZone);
+            const sent = vi.spyOn(window, 'offlineAwareApiCall');
+            window.showAddModal();
+            document.getElementById('med-name').value = 'Amoxicillin';
+            document.getElementById('schedule-type').value = 'daily';
+            document.querySelectorAll('.time-row').forEach((row) => row.remove());
+            ['08:00', '21:00'].forEach((t) => window.addTimeInput(t));
+            document.getElementById('med-start-date').value = '2099-12-30';
+            document.getElementById('med-end-date').value = '2099-12-31';
+            await window.saveMedication();
+            await settle();
+
+            expect(sent.mock.calls.find(([path, method]) => path === '/api/medications' && method === 'POST')[2])
+                .toMatchObject({ start_date: '2099-12-30', end_date: '2099-12-31' });
+            expect(await stored()).toEqual([`2099-12-30T00:00${offset}`, `2099-12-31T23:59${offset}`]);
+            expect(await doses(timeZone)).toEqual(LAST_DAYS);
+            const reminders = computeReminderHorizon({ medications: await env.records.list('medication'), timeZone, now: NOW });
+            expect(reminders.filter((e) => e.kind === 'medication').map((e) => local(e.fireAtUnix * 1000, timeZone))).toEqual(LAST_DAYS);
+            await window.loadMeds();
+            const day = (d) => new Date(2099, 11, d).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+            expect(document.querySelector('.wg-section[data-group="scheduled"]').textContent).toContain(`${day(30)} – ${day(31)}`);
+        });
+
+        it.each(ZONES.flatMap(([timeZone, offset]) => [
+            [timeZone, 'a new value', offset, `2099-12-30T00:00${offset}`, `2099-12-31T23:59${offset}`],
+            [timeZone, 'an older record', offset, '2099-12-30T00:00:00.000Z', '2099-12-31T00:00:00.000Z'],
+        ]))('Edit and Save with nothing changed keeps both days (%s, %s)', async (timeZone, _, offset, start, end) => {
+            const { window, document } = open(timeZone);
+            const { id } = await window.apiCall('/api/medications', 'POST', { name: 'Amoxicillin', dosage: '', schedule: DAILY, start_date: start, end_date: end });
+            expect(await stored()).toEqual([start, end]);
+            await window.loadMeds();
+            window.showEditModal(id);
+            expect(['med-start-date', 'med-end-date'].map((i) => document.getElementById(i).value)).toEqual(['2099-12-30', '2099-12-31']);
+            await window.saveMedication();
+            await settle();
+            expect(await stored()).toEqual([`2099-12-30T00:00${offset}`, `2099-12-31T23:59${offset}`]);
+            expect(await doses(timeZone)).toEqual(LAST_DAYS);
+        });
+
+        // Opens `stored` in the editor and saves; what changed in the dose rows.
+        const resave = async (timeZone, now, { start = null, end }, edit = () => {}, pinned = null, raw = false) => {
+            const { window, document } = open(timeZone, Date.parse('2026-12-28T05:00:00Z')); // when it is added
+            if (pinned) await env.records.put('settings', { recordId: 'settings', clientTs: now, deleted: false, timezone: pinned });
+            vi.spyOn(window.Date, 'now').mockReturnValue(now); // the page's own clock
+            const { id } = await window.apiCall('/api/medications', 'POST', { name: 'Amoxicillin', dosage: '', schedule: DAILY, start_date: start, end_date: end });
+            if (raw) { // as stored then: create() makes a bare day a moment now
+                const [med] = await env.records.list('medication');
+                await env.records.put('medication', { ...med, start_date: start, end_date: end, clientTs: med.clientTs + 1 });
+            }
+            clock = now;
+            const rows = async () => {
+                const got = await window.apiCall(`/api/doses?from=${new Date(now - 4 * 86400000).toISOString()}&to=${new Date(now + 3 * 86400000).toISOString()}`);
+                return (got.items || got.doses || got).map((r) => `${local(Date.parse(r.plannedAt), timeZone)} ${r.state}`).sort();
+            };
+            const before = await rows();
+            await window.loadMeds();
+            window.showEditModal(id);
+            edit(document);
+            await window.saveMedication();
+            await settle();
+            const after = await rows();
+            return { before, after, added: after.filter((r) => !before.includes(r)), removed: before.filter((r) => !after.includes(r)) };
+        };
+
+        it.each(ZONES)('an old course that has ended: Save with nothing changed keeps its bytes and adds no due dose (%s)', async (timeZone) => {
+            const course = { start: '2026-12-29T00:00:00.000Z', end: '2026-12-31T00:00:00.000Z' };
+            const got = await resave(timeZone, Date.parse('2027-01-01T17:00:00Z'), course);
+            expect(await stored()).toEqual([course.start, course.end]);
+            expect(got.before.length).toBeGreaterThan(0);
+            expect(got.after).toEqual(got.before);
+        });
+
+        it('an end an assistant wrote as a moment stays that moment', async () => {
+            const got = await resave('America/New_York', Date.parse('2026-12-30T17:00:00Z'), { end: '2027-01-01T04:59:59Z' });
+            expect(await stored()).toEqual([null, '2027-01-01T04:59:59Z']);
+            expect(got.before).toContain('12-31 21:00 upcoming');
+            expect(got.after).toEqual(got.before);
+        });
+
+        it.each(ZONES)('an old course still running gets its whole last day, its past start stays (%s)', async (timeZone, offset) => {
+            const got = await resave(timeZone, Date.parse('2026-12-30T17:00:00Z'), { start: '2026-12-29T00:00:00.000Z', end: '2026-12-31T00:00:00.000Z' });
+            expect(await stored()).toEqual(['2026-12-29T00:00:00.000Z', `2026-12-31T23:59${offset}`]);
+            expect(got.removed).toEqual([]);
+            expect(got.added.filter((r) => !r.endsWith('upcoming'))).toEqual([]);
+            expect(got.after.slice(-2)).toEqual(['12-31 08:00 upcoming', '12-31 21:00 upcoming']);
+        });
+
+        it.each(ZONES)('a one-day course: the timeline has both its doses, none the day before or after (%s)', async (timeZone) => {
+            await resave(timeZone, Date.parse('2027-01-01T17:00:00Z'), { start: '2026-12-31', end: '2026-12-31' });
+            await env.window.loadTimeline({ anchor: true });
+            const rows = [...env.document.querySelectorAll('#med-timeline-list .wg-timeline__row')];
+            expect(rows.map((r) => local(Number(r.dataset.occIds.split('-').pop()) * 1000, timeZone)).sort()).toEqual(['12-31 08:00', '12-31 21:00']);
+        });
+
+        it.each(ZONES)('on its last day an old course gets the rest of that day too (%s)', async (timeZone, offset) => {
+            const got = await resave(timeZone, Date.parse('2026-12-31T17:00:00Z'), { start: '2026-12-29T00:00:00.000Z', end: '2026-12-31T00:00:00.000Z' });
+            expect((await stored())[1]).toBe(`2026-12-31T23:59${offset}`);
+            expect(got.removed).toEqual([]);
+            // West of UTC the old end was already the evening before (19:00), so that evening's dose comes back too.
+            expect(got.added).toEqual([...(offset === '-05:00' ? ['12-30 21:00 due'] : []), '12-31 08:00 due', '12-31 21:00 upcoming']);
+        });
+
+        it('an old start still ahead becomes the picked day', async () => {
+            await resave('America/New_York', Date.parse('2026-12-30T17:00:00Z'), { start: '2026-12-31T00:00:00Z', end: '2027-01-02T00:00:00.000Z' });
+            expect(await stored()).toEqual(['2026-12-31T00:00-05:00', '2027-01-02T23:59-05:00']);
+        });
+
+        it('"today" is the tracked zone\'s, not the device\'s', async () => {
+            // 31 Dec in New York and Berlin, 1 Jan already in Auckland: the course has ended.
+            const end = '2026-12-31T00:00:00.000Z';
+            await resave('America/New_York', Date.parse('2026-12-31T17:00:00Z'), { end }, () => {}, 'Pacific/Auckland');
+            expect(await stored()).toEqual([null, end]);
+        });
+
+        // An assistant stored bare days before bd med-ls9g.
+        it.each(ZONES)('a bare end day already over is kept by every save, one still ahead becomes the whole day (%s)', async (timeZone, offset) => {
+            const times = (document) => { document.querySelector('.med-time-input').value = '08:30'; };
+            for (const [now, edit, want] of [
+                ['2027-01-01T17:00:00Z', undefined, '2026-12-31'],
+                ['2027-01-01T17:00:00Z', times, '2026-12-31'],
+                ['2026-12-31T17:00:00Z', undefined, `2026-12-31T23:59${offset}`],
+            ]) {
+                const got = await resave(timeZone, Date.parse(now), { end: '2026-12-31' }, edit, null, true);
+                expect((await stored())[1]).toBe(want);
+                if (want === '2026-12-31') expect(got.added).toEqual([]);
+                env.cleanup();
+            }
+            open(timeZone);
+        });
+
+        it('Save on one medicine, then another opened before it is through: each keeps its own', async () => {
+            const { window, document } = open('Europe/Berlin');
+            const add = async (name) => (await window.apiCall('/api/medications', 'POST',
+                { name, dosage: '1mg', schedule: DAILY, end_date: '2099-12-31T00:00:00.000Z' })).id;
+            const [a, b] = [await add('Amoxicillin'), await add('Bisoprolol')];
+            await window.loadMeds();
+
+            const real = window.apiCall;
+            let answer;
+            const held = new Promise((r) => { answer = r; });
+            window.apiCall = async (path, ...rest) => { if (path === '/api/settings') await held; return real(path, ...rest); };
+
+            window.showEditModal(a);
+            document.getElementById('med-dosage').value = '2mg';
+            const saving = window.saveMedication();
+            window.showEditModal(b);
+            document.getElementById('med-dosage').value = '9mg'; // typed, not saved
+            document.getElementById('med-end-date').value = '2099-12-30';
+            answer();
+            await saving;
+            await settle();
+
+            const meds = Object.fromEntries((await env.records.list('medication')).map((m) => [m.recordId, [m.name, m.dosage, m.end_date]]));
+            expect(meds[a]).toEqual(['Amoxicillin', '2mg', '2099-12-31T23:59+01:00']);
+            expect(meds[b]).toEqual(['Bisoprolol', '1mg', '2099-12-31T00:00:00.000Z']);
+            expect(document.getElementById('med-modal').classList.contains('hidden')).toBe(false);
+            expect(document.getElementById('med-dosage').value).toBe('9mg');
+        });
+
+        it('a value stored in another zone keeps its bytes when nothing changed', async () => {
+            const [start, end] = ['2026-12-29T00:00+01:00', '2026-12-31T23:59+01:00'];
+            const got = await resave('America/New_York', Date.parse('2026-12-30T17:00:00Z'), { start, end });
+            expect(await stored()).toEqual([start, end]);
+            expect(got.after).toEqual(got.before);
+        });
+
+        it.each(ZONES)('an end day picked anew is stored also when it is already over (%s)', async (timeZone, offset) => {
+            await resave(timeZone, Date.parse('2026-12-30T17:00:00Z'), { end: '2027-01-02T00:00:00.000Z' }, (document) => {
+                document.getElementById('med-end-date').value = '2026-12-29';
+            });
+            expect(await stored()).toEqual([null, `2026-12-29T23:59${offset}`]);
+        });
+
+        it.each(ZONES)('a day picked anew is the whole day, whatever was stored (%s)', async (timeZone, offset) => {
+            let sent;
+            await resave(timeZone, Date.parse('2026-12-30T17:00:00Z'), { start: '2026-12-29T00:00:00.000Z', end: '2027-01-01T04:59:59Z' }, (document) => {
+                sent = vi.spyOn(env.window, 'offlineAwareApiCall');
+                document.getElementById('med-start-date').value = '2026-12-28';
+                document.getElementById('med-end-date').value = '2027-01-02';
+            });
+            expect(sent.mock.calls.find(([path, method]) => path.startsWith('/api/medications/') && method === 'POST')[2])
+                .toMatchObject({ start_date: '2026-12-28', end_date: '2027-01-02' });
+            expect(await stored()).toEqual([`2026-12-28T00:00${offset}`, `2027-01-02T23:59${offset}`]);
         });
     });
 });

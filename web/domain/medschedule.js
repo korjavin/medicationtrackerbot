@@ -95,6 +95,15 @@ export function localWallToUtcMs(wallAsUtc, timeZone) {
   return wallAsUtc - (valid.length ? Math.max(...valid) : before);
 }
 
+// "2026-12-31T23:59" with the offset `timeZone` has then: "2026-12-31T23:59+01:00".
+// The text keeps the said day and time, the instant is localWallToUtcMs's.
+export function wallWithOffset(wall, timeZone) {
+  const wallMs = Date.parse(`${wall}Z`);
+  const offset = Math.round((wallMs - localWallToUtcMs(wallMs, timeZone)) / 60000);
+  const hhmm = new Date(Math.abs(offset) * 60000).toISOString().slice(11, 16);
+  return `${wall}${offset < 0 ? '-' : '+'}${hhmm}`;
+}
+
 function weekdayAllowed(weekday, days) {
   return Array.isArray(days) && days.includes(weekday);
 }
@@ -215,6 +224,41 @@ export function scheduleYieldsDoses(schedule) {
   if (!cfg.times.some((ts) => parseTimeOfDay(ts) !== null)) return false;
   if (cfg.type === 'weekly') return WEEKDAYS.some((d) => weekdayAllowed(d, cfg.days));
   return true;
+}
+
+// "9:00" and "09:00:00" are as clear as "09:00"; null for anything else.
+function clearTime(ts) {
+  const m = typeof ts === 'string' ? /^(\d{1,2}):(\d\d)(:00)?$/.exec(ts) : null;
+  return m && Number(m[1]) < 24 && Number(m[2]) < 60 ? `${m[1].padStart(2, '0')}:${m[2]}` : null;
+}
+
+// The text to store for a new or changed schedule, or null when it does not
+// say plainly when to ring (bd med-8tj5). Stricter than the readers above: they
+// have to live with what is stored, skip a "9pm" beside a good time, ring
+// "25:00" at 01:00 and a daily one with days on every day.
+export function checkedSchedule(schedule) {
+  const bare = clearTime(schedule);
+  if (bare) return bare;
+  let cfg;
+  try { cfg = typeof schedule === 'string' ? JSON.parse(schedule) : null; } catch { return null; }
+  if (!cfg) return null;
+  const sent = cfg.times ?? [];
+  const days = cfg.days ?? [];
+  if (!Array.isArray(sent) || !Array.isArray(days) || !days.every((d) => WEEKDAYS.includes(d))) return null;
+  // Times on it were meant to ring, and it never does.
+  if (cfg.type === 'as_needed') return sent.length ? null : schedule;
+  const times = sent.map(clearTime);
+  const picked = new Set(days).size;
+  if (!times.length || times.includes(null) || (cfg.type === 'daily' ? picked % 7 !== 0 : cfg.type !== 'weekly' || !picked)) return null;
+  return times.every((t, i) => t === sent[i]) ? schedule : JSON.stringify({ ...cfg, times });
+}
+
+// What is wrong with a stored schedule: 'no_reminders' when nothing is ever
+// planned from it, 'check_schedule' when it rings but does not say so plainly;
+// null when it is fine, or as needed.
+export function scheduleWarning(schedule) {
+  if ((schedule && checkedSchedule(schedule) === schedule) ||parseSchedule(schedule)?.type === 'as_needed') return null;
+  return scheduleYieldsDoses(schedule) ? 'check_schedule' : 'no_reminders';
 }
 
 // Ported from internal/store/medication/repo.go:394 (calculateDailyUsage).

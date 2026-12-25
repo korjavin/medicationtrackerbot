@@ -122,11 +122,14 @@ class LocalLock(on: Boolean) {
 
     companion object {
         /**
-         * How long an answer given while the activity was stopped waits for its return. 5 s: a PIN screen of
-         * its own hands back at once, and the slowest emulator took 2 s from an answer to the next step, so a
-         * slow phone still fits; short enough that whoever gave the PIN still holds the phone.
+         * How long an answer given while the activity was stopped waits for its return. 10 s (Miles, bd
+         * med-frxn): a PIN screen of its own hands back at once and the slowest emulator took 2 s, so a much
+         * slower phone still opens. The price: whoever opens the app that soon after a yes gets in.
          */
-        const val AWAY_MS = 5_000L
+        const val AWAY_MS = 10_000L
+
+        /** lock.set's error when the choice could not be stored (a full phone); nothing changed. iOS answers the same. */
+        const val NOT_STORED = "not stored"
 
         /** The persisted choice in the "shell" prefs; absent (every install before .9) is off. */
         const val KEY = "wgLocalLock"

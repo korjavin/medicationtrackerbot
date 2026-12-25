@@ -9,8 +9,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
 
@@ -285,10 +287,10 @@ func TestInbox_ByteCapsResponse(t *testing.T) {
 	}
 }
 
-// TestInbox_ClearAll is the recovery escape hatch: DELETE /api/inbox drops the
-// whole backlog, returns the count, and is account-scoped so it cannot touch
-// another account's mailbox (med-eas.51).
-func TestInbox_ClearAll(t *testing.T) {
+// TestInbox_OldClearKeepsMessages: an older client's "Reset local sync" calls
+// DELETE /api/inbox. It gets the answer it reads and no message is lost (bd
+// med-rxhu); deleting the account still removes them, that account's only.
+func TestInbox_OldClearKeepsMessages(t *testing.T) {
 	store := setupStore(t)
 	accountA, claimA := setupInvite(t, store)
 	accountB, claimB := setupInvite(t, store)
@@ -320,7 +322,6 @@ func TestInbox_ClearAll(t *testing.T) {
 		t.Fatalf("SealAndQueue B: %v", err)
 	}
 
-	// Clear A's mailbox: returns the count and empties it.
 	r := httptest.NewRequest(http.MethodDelete, "/api/inbox", nil)
 	r.Host = hostA
 	r.AddCookie(sessionA)
@@ -329,20 +330,21 @@ func TestInbox_ClearAll(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("DELETE /api/inbox = %d: %s", rec.Code, rec.Body.String())
 	}
-	var res clearInboxResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &res); err != nil {
-		t.Fatalf("unmarshal clear response: %v", err)
+	if got := strings.TrimSpace(rec.Body.String()); got != `{"cleared":0}` {
+		t.Fatalf("answer = %s, want {\"cleared\":0}", got)
 	}
-	if res.Cleared != 3 {
-		t.Fatalf("cleared = %d, want 3", res.Cleared)
-	}
-	if got := listInbox(t, h, hostA, sessionA); len(got.Events) != 0 {
-		t.Fatalf("account A mailbox not empty after clear: %d", len(got.Events))
+	if got := listInbox(t, h, hostA, sessionA); len(got.Events) != 3 {
+		t.Fatalf("%d of A's 3 messages left", len(got.Events))
 	}
 
-	// Account B's event is untouched — clear is scoped.
+	if err := store.DeleteAccountByID(ctx, accountA.ID); err != nil {
+		t.Fatalf("DeleteAccountByID: %v", err)
+	}
+	if left, err := store.ListInboxEvents(ctx, accountA.ID, 10); err != nil || len(left) != 0 {
+		t.Fatalf("after the account delete: %d messages left, err %v", len(left), err)
+	}
 	if got := listInbox(t, h, hostB, sessionB); len(got.Events) != 1 {
-		t.Fatalf("clear on A affected B: %d events", len(got.Events))
+		t.Fatalf("deleting A touched B: %d events", len(got.Events))
 	}
 }
 
@@ -353,6 +355,7 @@ func TestInbox_RequiresSession(t *testing.T) {
 		{http.MethodPut, "/api/inbox/key"},
 		{http.MethodDelete, "/api/inbox/1"},
 		{http.MethodDelete, "/api/inbox"},
+		{http.MethodPost, "/api/inbox/1/claim"},
 	} {
 		r := httptest.NewRequest(tc.method, tc.path, bytes.NewReader([]byte(`{}`)))
 		r.Host = host
@@ -364,7 +367,61 @@ func TestInbox_RequiresSession(t *testing.T) {
 	}
 }
 
-// Guards the base64 wire encoding of `ct` — the JS drain does fromBase64 on it.
+// bd med-w6gx.62: the claim's wire answers, and that the holder and the claims
+// themselves stay out of the log. The branches of the UPDATE are covered in
+// cloudstore's TestClaimInboxEvent.
+func TestInbox_Claim(t *testing.T) {
+	h, host, accountID, session, store := inboxTestServer(t)
+	ctx := context.Background()
+	priv, _ := ecdh.X25519().GenerateKey(rand.Reader)
+	putInboxKey(t, h, host, session, priv.PublicKey().Bytes())
+	if err := SealAndQueue(ctx, store, accountID, []byte("x"), time.Now().UTC()); err != nil {
+		t.Fatalf("SealAndQueue: %v", err)
+	}
+	id := listInbox(t, h, host, session).Events[0].ID
+
+	var log bytes.Buffer
+	captureSlog(t, slog.NewJSONHandler(&log, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	claim := func(id any, body, wantState string, wantCode int) {
+		t.Helper()
+		r := httptest.NewRequest(http.MethodPost, fmt.Sprintf("/api/inbox/%v/claim", id), strings.NewReader(body))
+		r.Host = host
+		r.AddCookie(session)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		var res struct{ State string }
+		_ = json.Unmarshal(rec.Body.Bytes(), &res)
+		if rec.Code != wantCode || res.State != wantState {
+			t.Fatalf("claim %v %s = %d %q, want %d %q", id, body, rec.Code, res.State, wantCode, wantState)
+		}
+	}
+
+	claim(id, `{"holder":"page-one-secret"}`, "mine", 200)
+	claim(id, `{"holder":"page-two-secret"}`, "held", 409)
+	claim(id, `{"holder":"page-two-secret","closed":true}`, "held", 409)
+	claim(id, `{"holder":"page-one-secret","closed":true}`, "mine", 200)
+	// The holder goes away: its last renew is now longer ago than the TTL.
+	if _, err := store.ClaimInboxEvent(ctx, accountID, id, "page-one-secret", true, time.Now().Add(-2*inboxClaimTTL), inboxClaimTTL); err != nil {
+		t.Fatal(err)
+	}
+	claim(id, `{"holder":"page-two-secret"}`, "abandoned", 410)
+
+	claim("nope", `{"holder":"page-one-secret"}`, "", 400)
+	claim(id, `{}`, "", 400)
+	claim(id, `not json`, "", 400)
+	claim(id, `{"holder":"`+strings.Repeat("h", maxInboxHolderLen+1)+`"}`, "", 400)
+
+	if code := ackInbox(t, h, host, session, id); code != http.StatusNoContent {
+		t.Fatalf("ack of a claimed event = %d", code)
+	}
+	claim(id, `{"holder":"page-one-secret"}`, "gone", 404)
+
+	if out := log.String(); strings.Contains(out, "secret") || strings.Contains(out, "claim") {
+		t.Fatalf("the log shows a claim or its holder:\n%s", out)
+	}
+}
+
+// Guards the base64 wire encoding of `ct`— the JS drain does fromBase64 on it.
 func TestInbox_CTIsBase64OnTheWire(t *testing.T) {
 	h, host, accountID, session, store := inboxTestServer(t)
 

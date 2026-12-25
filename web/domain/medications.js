@@ -23,7 +23,9 @@
 // Intake records (owned by web/domain's Task 3 intake state machine) are
 // only *read* here, to compute last_taken_at and to cancel pending intakes
 // on archive — this module never writes intake status.
-import { getDaysOfStockRemaining, listLowOnStock, historyRecordId } from './medschedule.js';
+import {
+  checkedSchedule, getDaysOfStockRemaining, listLowOnStock, historyRecordId, localDateTimeParts, localWallToUtcMs, scheduleWarning, wallWithOffset,
+} from './medschedule.js';
 import { boundary, loadHistory } from './lineage.js';
 import {
   createStockDomain, deriveStock, withDerivedStock, STOCK_RECORD_TYPE,
@@ -55,6 +57,8 @@ function medschedRecord(medId, { schedule, tz_shift_policy: policy }, fromIso, c
   };
 }
 
+// What update's answer reports on; matches the body of medications.update.
+const UPDATE_FIELDS = ['name', 'dosage', 'schedule', 'archived', 'supplement', 'start_date', 'end_date', 'inventory_count', 'pack_size', 'tz_shift_policy'];
 const VALID_TZ_POLICIES = new Set(['flexible', 'medium', 'strict']);
 const DEFAULT_LOW_STOCK_THRESHOLD_DAYS = 7;
 
@@ -76,6 +80,39 @@ function toISOStringOrNull(v) {
   if (v instanceof Date) return v.toISOString();
   if (typeof v === 'number') return new Date(v).toISOString();
   return v;
+}
+
+// A course's start or end. A bare day ("2026-12-31") is that whole day in the
+// planner's zone: it is stored as its first or last minute with that minute's
+// offset, "2026-12-31T00:00+01:00" / "2026-12-31T23:59+01:00" (bd med-69lj). The
+// planner reads the instant, the screens the day before the "T". Anything else,
+// a value with a time above all, is stored as sent.
+const BARE_DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+function courseEdge(v, time, timeZone) {
+  const midnight = BARE_DAY.test(v) ? Date.parse(`${v}T00:00Z`) : NaN;
+  if (Number.isNaN(midnight)) return toISOStringOrNull(v);
+  if (time !== '00:00') return wallWithOffset(`${v}T${time}`, timeZone);
+  // Where the clocks skip midnight that day, the first minute is 01:00.
+  const { hour, minute } = localDateTimeParts(localWallToUtcMs(midnight, timeZone), timeZone);
+  return wallWithOffset(`${v}T${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`, timeZone);
+}
+
+// An assistant fills the fields it does not use with "" (bd med-6479): left out.
+// Not the dosage: the editor may clear that one.
+const sentFields = (body) => Object.fromEntries(Object.entries(body || {}).filter(([field, v]) => v !== '' || field === 'dosage'));
+
+// A schedule the app cannot plan is a medicine that never rings, or rings at
+// another time (bd med-8tj5). The operation's schema only warns.
+function scheduleToStore(schedule) {
+  const text = checkedSchedule(schedule);
+  if (text === null) {
+    throw Object.assign(new Error('Nothing was saved: schedule must be a JSON-encoded string the app can plan, for example '
+      + '{"type":"daily","times":["09:00","21:00"]} for every day, or {"type":"weekly","days":[1,4],"times":["09:00"]} for some days of the week '
+      + '(0=Sunday to 6=Saturday); {"type":"as_needed"} only for a medicine without set times, it never reminds. '
+      + 'Every time is HH:MM from 00:00 to 23:59. Correct it and call again.'), { code: 'bad_request', status: 400 });
+  }
+  return text;
 }
 
 // Ported from handleCreate/handleUpdateMedication's inline tz_shift_policy
@@ -133,6 +170,9 @@ function toResponse(record, intakes = [], sources = null) {
     created_at: record.created_at,
     tz_shift_policy: record.tz_shift_policy || 'flexible',
   };
+  // My meds marks such a row (bd med-8tj5); derived, never stored.
+  const warning = scheduleWarning(record.schedule);
+  if (warning) resp.schedule_warning = warning;
   if (record.rxcui) resp.rxcui = record.rxcui;
   if (record.normalized_name) resp.normalized_name = record.normalized_name;
   if (record.pack_size) resp.pack_size = record.pack_size;
@@ -214,7 +254,8 @@ function notFound(message) {
 // injected ports:
 //   records — { list(type), put(type, record), del(type, id) }
 //   now()   — current time in ms epoch
-//   timeZone — IANA zone string (reserved for callers; unused directly here)
+//   timeZone — IANA zone string the doses are planned in; a course's bare
+//               start or end day is that day there (courseEdge)
 //   rxnorm  — { searchRxNorm(name) -> {rxcui, normalizedName} } — browser impl
 //               does real RxNav fetches (Task 6), tests inject a fake. It
 //               resolves null when no lookup was performed (failed, or EU
@@ -312,23 +353,11 @@ export function createMedicationsDomain({
     return { for_name: name, substances: group.substances, revision, data_date: dataDate, sha256 };
   }
 
-  // Ported from handleUpdateMedication's archive branch: delete pending
-  // intakes for the medication (client has no reminder-message cleanup to
-  // mirror — that's Telegram-specific).
-  async function cancelPendingIntakesForMedication(medId) {
-    const intakes = await records.list(INTAKE_RECORD_TYPE);
-    for (const intake of intakes) {
-      if (!intake.deleted && String(intake.medication_id) === String(medId)
-        && (intake.status === 'PENDING' || intake.status === 'UNTAKEN')) {
-        await records.del(INTAKE_RECORD_TYPE, intake.recordId);
-      }
-    }
-  }
-
-  async function create(input) {
+  async function create(body) {
+    const input = sentFields(body);
+    const schedule = scheduleToStore(input.schedule);
     const name = (input && input.name ? String(input.name) : '').trim();
     const dosage = input && input.dosage ? String(input.dosage) : '';
-    const schedule = input && input.schedule ? String(input.schedule) : '';
     const tzShiftPolicy = normalizeTzPolicy(input && input.tz_shift_policy);
 
     const all = await records.list(MEDICATION_RECORD_TYPE);
@@ -352,8 +381,8 @@ export function createMedicationsDomain({
       schedule,
       archived: false,
       supplement: !!(input && input.supplement),
-      start_date: toISOStringOrNull(input && input.start_date),
-      end_date: toISOStringOrNull(input && input.end_date),
+      start_date: courseEdge(input && input.start_date, '00:00', timeZone),
+      end_date: courseEdge(input && input.end_date, '23:59', timeZone),
       rxcui: rxcui || '',
       normalized_name: normalizedName || '',
       inventory_count: startCount,
@@ -370,37 +399,44 @@ export function createMedicationsDomain({
     return { id: record.recordId, status: 'created' };
   }
 
-  // update mirrors handleUpdateMedication's full-replace semantics exactly,
-  // including its quirks: name/dosage/schedule/archived/start_date/end_date/
-  // tz_shift_policy are all unconditionally overwritten (rxcui/normalized_name
-  // too, except that an unchanged name keeps them when no lookup ran)
-  // from the input (an omitted start_date/end_date clears it; an omitted
-  // tz_shift_policy resets to "flexible") — only `supplement` and `pack_size`
-  // are preserved when the input omits them.
-  // inventory_count is tracking, not a count (bd med-wi09.13): null/omitted
+  // update changes only the fields the input names (bd med-f840: "raise the dose"
+  // must not end a course's end date). null clears start_date, end_date and
+  // pack_size; for the other fields it is the same as left out, and so is an
+  // empty text in any field (bd med-6479: an assistant fills what it does not
+  // use), but for dosage: the editor may clear that one.
+  // The answer names what changed, from the stored row to the new one, and has
+  // the stock (null = not tracked).
+  // inventory_count is tracking, not a count (bd med-wi09.13): null
   // stops tracking; a number on an untracked med starts it at that count (an
   // audit); on a tracked med the number is ignored — the stock moves only
   // through the ledger (restock / stock-audit), so an editor that read the
   // count before a dose landed cannot set it back.
-  async function update(id, input) {
+  async function update(id, body) {
+    const input = sentFields(body);
     const all = await records.list(MEDICATION_RECORD_TYPE);
     const existing = all.find((m) => String(m.recordId) === String(id) && !m.deleted);
     if (!existing) throw notFound('medication not found');
 
-    const name = (input && input.name ? String(input.name) : '').trim();
-    const dosage = input && input.dosage ? String(input.dosage) : '';
-    const schedule = input && input.schedule ? String(input.schedule) : '';
-    const archived = !!(input && input.archived);
-    const tzShiftPolicy = normalizeTzPolicy(input && input.tz_shift_policy);
+    const name = String(input.name || '').trim() || existing.name || '';
+    const dosage = String(input.dosage ?? existing.dosage ?? '');
+    // Sent back as it is stored, it is not checked: archive and the editor send every field.
+    const sentSchedule = input.schedule ?? existing.schedule;
+    const schedule = sentSchedule === existing.schedule ? String(existing.schedule || '') : scheduleToStore(sentSchedule);
+    const archived = !!(input.archived ?? existing.archived);
+    // A kept policy is not checked: an odd imported one must not stop a new dosage.
+    const tzShiftPolicy = (input.tz_shift_policy ?? null) === null ? existing.tz_shift_policy || 'flexible' : normalizeTzPolicy(input.tz_shift_policy);
+    const start = input.start_date === undefined ? existing.start_date ?? null : courseEdge(input.start_date, '00:00', timeZone);
+    const end = input.end_date === undefined ? existing.end_date ?? null : courseEdge(input.end_date, '23:59', timeZone);
 
     assertNoDuplicate(all, name, dosage, id);
+    // One date sent has to fit the one that is kept. The editor sends both, and
+    // stores them as entered.
+    if ((input.start_date === undefined) !== (input.end_date === undefined) && start && end && Date.parse(end) < Date.parse(start)) {
+      throw Object.assign(new Error(`Nothing was saved: the end date (${end}) would be before the start date (${start}). Send both dates.`), { code: 'bad_request', status: 400 });
+    }
 
     const { rxcui, normalizedName, performed } = await searchRxNorm(name);
-    const ema = await emaFor(existing, name, input && input.ema_substances);
-
-    if (archived) {
-      await cancelPendingIntakesForMedication(id);
-    }
+    const ema = await emaFor(existing, name, input.ema_substances);
 
     // An unchanged name keeps its saved US match only when no lookup ran (EU
     // register picked, no port) or it failed. A lookup that ran and found no
@@ -410,6 +446,9 @@ export function createMedicationsDomain({
     const keepMatch = !performed && name.toLowerCase() === String(existing.name || '').trim().toLowerCase();
 
     const nowMs = now();
+    // The end as stored, of a course that is over, stays as stored: widened to
+    // the whole day it would bring that day's past doses back as due.
+    const over = !!end && input.end_date === existing.end_date && Date.parse(end) < nowMs;
     const updated = {
       ...existing,
       clientTs: nowMs,
@@ -417,31 +456,35 @@ export function createMedicationsDomain({
       dosage,
       schedule,
       archived,
-      start_date: toISOStringOrNull(input && input.start_date),
-      end_date: toISOStringOrNull(input && input.end_date),
+      start_date: start,
+      end_date: over ? existing.end_date : end,
       rxcui: keepMatch ? (existing.rxcui || '') : rxcui || '',
       normalized_name: keepMatch ? (existing.normalized_name || '') : normalizedName || '',
       tz_shift_policy: tzShiftPolicy,
     };
     if (ema !== undefined) updated.ema = ema; // a malformed falsy value stays as it was
     else delete updated.ema;
-    const wantCount =input && input.inventory_count !== undefined && input.inventory_count !== null
-      ? Number(input.inventory_count) : null;
+    const wantCount = Number(input.inventory_count);
     const wasTracked = existing.inventory_count !== null && existing.inventory_count !== undefined;
-    const startTracking = wantCount !== null && !wasTracked;
-    if (wantCount === null) updated.inventory_count = null;
+    const startTracking = input.inventory_count !== undefined && input.inventory_count !== null && !wasTracked;
+    if (input.inventory_count === null) updated.inventory_count = null;
     else if (startTracking) {
       if (!Number.isInteger(wantCount) || wantCount < 0) {
         throw Object.assign(new Error('inventory_count must be a whole number, 0 or more'), { code: 'invalid_count' });
       }
       updated.inventory_count = wantCount;
     }
-    if (input && input.supplement !== undefined && input.supplement !== null) {
+    if (input.supplement !== undefined && input.supplement !== null) {
       updated.supplement = !!input.supplement;
     }
-    if (input && input.pack_size !== undefined) updated.pack_size = normalizePackSize(input.pack_size);
+    if (input.pack_size !== undefined) updated.pack_size = normalizePackSize(input.pack_size);
+    const src = await stock.sources();
+    const [was, is] = [existing, updated].map((m) => toResponse(m, src.intakes, src));
     await records.put(MEDICATION_RECORD_TYPE, updated);
-    if (startTracking) await stock.audit(existing.recordId, wantCount);
+    if (startTracking) is.inventory_count = (await stock.audit(existing.recordId, wantCount)).inventory_count;
+    const said = (v) => (v === '' ? null : v ?? null); // an empty text and a missing one are the same
+    const changed = UPDATE_FIELDS.map((field) => ({ field, old: said(was[field]), new: said(is[field]) }))
+      .filter((c) => c.old !== c.new);
     if ((existing.schedule || '') !== schedule || (existing.tz_shift_policy || 'flexible') !== tzShiftPolicy) {
       // Floored backfill of the pre-history generation (no-op when the base
       // row already exists), then the edit itself at a real stamp.
@@ -458,8 +501,10 @@ export function createMedicationsDomain({
     }
     if (archived !== !!existing.archived) {
       // The archive flip is history too (bd med-wi09.12): doses are derived,
-      // so this row — not a tombstone per stored dose — is what cancels the
-      // open ones and keeps the archived days empty (lineage.js regenerate).
+      // so this row is what cancels the open ones and keeps the archived days
+      // empty (lineage.js regenerate; stored open rows: medintake.js
+      // projectOccurrences). Never a tombstone per stored dose: that would also
+      // delete a Take another device has not synced yet (bd med-2ss1).
       // Un-archiving a med archived before these rows existed first records
       // that archive, at the med's last write.
       const own = (await records.list(MEDSCHED_RECORD_TYPE)).filter((h) => String(h.medication_id) === String(existing.recordId));
@@ -470,11 +515,13 @@ export function createMedicationsDomain({
       await records.put(MEDSCHED_RECORD_TYPE, { ...medschedRecord(existing.recordId, updated, new Date(nowMs).toISOString(), nowMs, undefined), archived });
     }
 
-    return { status: 'updated' };
+    return { status: 'updated', changed, inventory_count: is.inventory_count ?? null };
   }
 
   // remove mirrors handleDeleteMedication: only archived medications can be
-  // hard-deleted, and only if no intake (of any status) references them.
+  // hard-deleted, and only if no answered dose (taken, skipped, a manual log)
+  // references them. Open rows stay stored, hidden by the projection: a
+  // tombstone would delete another device's Take too (bd med-2ss1).
   async function remove(id) {
     const all = await records.list(MEDICATION_RECORD_TYPE);
     const med = all.find((m) => String(m.recordId) === String(id) && !m.deleted);
@@ -486,7 +533,8 @@ export function createMedicationsDomain({
     }
 
     const intakes = await records.list(INTAKE_RECORD_TYPE);
-    const hasHistory = intakes.some((i) => !i.deleted && String(i.medication_id) === String(id));
+    const hasHistory = intakes.some((i) => !i.deleted && String(i.medication_id) === String(id)
+      && (i.status === 'TAKEN' || i.status === 'SKIPPED' || String(i.recordId).startsWith('intake-manual-')));
     if (hasHistory) {
       const err = new Error('Cannot delete medication with intake history');
       err.code = 'has_intake_history';
@@ -524,13 +572,13 @@ export function createMedicationsDomain({
 
   // POST /restock — a refill row in the stock ledger (stock.js). An untracked
   // med starts tracking at that amount, like the old COALESCE-to-0 restock.
-  async function restock(medId, quantity, note) {
-    return stock.refill(medId, quantity, note);
+  async function restock(medId, quantity, note, saidAt) {
+    return stock.refill(medId, quantity, note, saidAt);
   }
 
   // POST /stock-audit — a count: the new starting point for the stock.
-  async function stockAudit(medId, count) {
-    return stock.audit(medId, count);
+  async function stockAudit(medId, count, saidAt) {
+    return stock.audit(medId, count, saidAt);
   }
 
   // listRestocks mirrors handleListRestocks: newest-first for one medication —

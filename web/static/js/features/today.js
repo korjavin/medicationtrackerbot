@@ -20,8 +20,8 @@
     const SLEEP_RECENT_MS = 2 * 24 * 60 * 60 * 1000; // sleep entry older than ~2d is stale
     const OVERDUE_GRACE_MS = 5 * 60 * 1000; // next med treated as overdue after 5 min
     const NEXT_INTAKE_WINDOW_MS = 12 * 60 * 60 * 1000; // GET /api/medications/next-intake looks this far ahead
-    // The card groups doses within this of its earliest slot — the server's
-    // forecastClusterWindow / triggerNextIntakeClusterWindow (10 minutes).
+    // The card groups doses within this of its earliest slot, like
+    // CLUSTER_WINDOW_MS in web/domain/medintake.js (10 minutes).
     const NEXT_INTAKE_CLUSTER_MS = 10 * 60 * 1000;
     const MED_LOOKAHEAD_MS = 2 * 60 * 60 * 1000; // Next up shows a future dose only within 2h; earlier it lives on Meds
     const MED_TAKE_WINDOW_MS = 60 * 60 * 1000; // one-tap Take window, = meds.js MEDS_NEXT_TAKE_WINDOW_MS (kit TD1)
@@ -1351,7 +1351,9 @@
     }
 
     // Count: delete that one log. Check: write done:false for its day.
-    async function unlogTracker(t, log, quiet) {
+    // An un-ticked check is a save to the person and keeps the save's message;
+    // the sheet's Delete button passes `deleting`.
+    async function unlogTracker(t, log, quiet, deleting = t.kind !== 'check') {
         const api = trackersApi();
         if (!api) return null;
         // Undoing the slip the domain already counted (cleanDays 0 from the
@@ -1359,7 +1361,7 @@
         // A streak's bestDays / goal come along (that slip may have cut the best run).
         const refetchClean = trackerIsLimit(t) && Number((t.progress || {}).cleanDays) === 0;
         const res = await trackerWrite(patchTracker(t.id, dropLog(log.id)), patchTracker(t.id, addLog(log)),
-            () => api(`/api/trackers/${encodeURIComponent(t.id)}/log/${encodeURIComponent(log.id)}`, 'DELETE'),
+            () => api(`/api/trackers/${encodeURIComponent(t.id)}/log/${encodeURIComponent(log.id)}`, 'DELETE', null, { deleting }),
             refetchClean ? async () => {
                 const fp = (await serverTrackerRow(api, t.id) || {}).progress || {};
                 if (fp.cleanDays === undefined) return null;
@@ -1385,7 +1387,7 @@
         const without = (x) => ({ ...x, earlierLogs: (x.earlierLogs || []).filter((l) => l.id !== log.id) });
         const res = await trackerWrite(patchTracker(t.id, without),
             patchTracker(t.id, (x) => ({ ...without(x), earlierLogs: [log, ...without(x).earlierLogs] })),
-            () => api(`/api/trackers/${tid}/log/${encodeURIComponent(log.id)}`, 'DELETE'),
+            () => api(`/api/trackers/${tid}/log/${encodeURIComponent(log.id)}`, 'DELETE', null, { deleting: true }),
             () => refreshTrackerRow(api, t.id));
         if (res && !quiet) {
             const what = t.kind === 'check' ? (trackerIsLimit(t) ? 'slip' : 'done day') : `+${fmtNum(log.amount)}`;
@@ -1767,6 +1769,102 @@
         return section;
     }
 
+    // ---- "Your records are back" (kit DL17, bd med-4kmt.14.6) ----------------
+    //
+    // After a rebuild from the app's own log: above Next up until the person
+    // closes it, over restarts too. CloudVault.recordsBack() answers
+    // { partial, behind, changed } or null (sync.js readRecordsBack); it only
+    // changes with a rebuild, which reloads, so it is read once per page.
+    let recordsBack; // undefined: not read yet
+    let recordsBackRead = null;
+
+    function paintRecordsBack(note = doc().querySelector('[data-section="records-back"]')) {
+        if (!note) return;
+        note.classList.toggle('hidden', !recordsBack);
+        if (!recordsBack) return;
+        const { partial, behind, changed } = recordsBack;
+        const [lead, text] = partial ? ['Some of your records are back.', ' Entries can be missing or old. Check your medicines, doses and stock.']
+            : behind ? ['Your records are back, but some may be missing or old.', ' Check your medicines, doses and stock.']
+                : ['Your records are back.', ' Check your last entry, it may be missing.'];
+        note.querySelector('.wg-note__body > span').replaceChildren(
+            el('b', '', lead),
+            text + (changed ? ' If you changed a setting or plan just now, change it again.' : ''),
+        );
+    }
+
+    function renderRecordsBack() {
+        if (recordsBack === null || !isLocalVault()) return null;
+        const note = el('div', 'wg-note wg-note--info hidden');
+        note.setAttribute('data-section', 'records-back');
+        note.setAttribute('role', 'status');
+        const body = el('div', 'wg-note__body');
+        body.appendChild(el('span'));
+        note.append(ico('info'), body, btn(null, {
+            ghost: true, iconOnly: true, sm: true, icon: 'x', aria: 'Close', action: 'records-back-close',
+            onClick: () => {
+                recordsBack = null;
+                paintRecordsBack();
+                // Not stored: the note is there again at the next start.
+                window.CloudVault.closeRecordsBack().catch(() => {});
+            },
+        }));
+        paintRecordsBack(note);
+        recordsBackRead ??= Promise.resolve(window.MedTrackerCloudReady)
+            .then(() => window.CloudVault.recordsBack())
+            .then((answer) => { recordsBack = answer || null; paintRecordsBack(); })
+            .catch(() => { recordsBackRead = null; }); // the next render asks again
+        return note;
+    }
+
+    // ---- "Sync has stopped" (kit SP1, bd med-ggsf) ---------------------------
+    //
+    // The same words for every cause but a restore the server refused (bd
+    // med-pzc6), CloudVault.restoreRefused(): then either only its records are
+    // missing elsewhere, or nothing goes either way. No close button: it goes
+    // when syncing works again. Both are asked once per page (cloud only) and
+    // again on cloud-boot's 'sync:status'; the answer outlives a redraw.
+    let syncStopped; // undefined: not read yet
+    let syncStoppedReads = 0; // only the latest read paints
+
+    async function readSyncStopped() {
+        const read = ++syncStoppedReads;
+        await window.MedTrackerCloudReady;
+        const restore = await window.CloudVault?.restoreRefused?.();
+        const cause = await window.CloudVault?.syncStopped?.();
+        if (read !== syncStoppedReads) return;
+        syncStopped = restore?.paused ? 'both-ways' : cause || (restore ? 'restore' : null);
+        const note = doc().querySelector('[data-section="sync-stopped"]');
+        if (note) paintSyncStopped(note);
+    }
+
+    function paintSyncStopped(note) {
+        note.classList.toggle('hidden', !syncStopped);
+        const [title, text] = syncStopped === 'restore'
+            ? ['The backup you restored is only on this device.', 'Your other devices don’t have those records.']
+            : ['Sync has stopped.', syncStopped === 'both-ways'
+                ? 'What you log here doesn’t reach your other devices, and what you log there doesn’t show here. Telegram may remind you of doses you’ve already taken here. Doses you confirmed in Telegram, from a notification or on another device may still look due here, so check before you take one.'
+                : 'What you log now is only on this device. Your other devices and Telegram may remind you of doses you’ve already taken here. Doses you confirmed in Telegram may still look due here, so check your chat before you take one.'];
+        note.querySelector('.wg-note__body > span').replaceChildren(el('b', '', title), ` ${text}`);
+    }
+
+    function renderSyncStopped() {
+        if (isLocalVault()) return null;
+        const note = el('div', 'wg-note wg-note--warn');
+        note.setAttribute('data-section', 'sync-stopped');
+        note.setAttribute('role', 'status');
+        const body = el('div', 'wg-note__body');
+        body.append(el('span'), btn('What to do', { sm: true, action: 'sync-stopped-open', onClick: openBackupPage }));
+        note.append(ico('alert'), body);
+        paintSyncStopped(note);
+        if (syncStopped === undefined) {
+            syncStopped = null;
+            const read = () => { readSyncStopped().catch((e) => console.error('[today] sync status failed', e)); };
+            doc().addEventListener('sync:status', read);
+            read();
+        }
+        return note;
+    }
+
     // ---- Protect-your-data card (W4, bd med-ta2n.4) -------------------------
     //
     // Local mode only: the records live on this device alone until a backup
@@ -2085,7 +2183,7 @@
             for (const log of logs) {
                 list.appendChild(trackerLogRow(t, log,
                     t.kind === 'check' ? (trackerIsLimit(t) ? 'Slip' : 'Done') : fmtTimeHM(log.at),
-                    () => unlogTracker(t, log)));
+                    () => unlogTracker(t, log, false, true)));
             }
             section.appendChild(list);
         }
@@ -2740,7 +2838,7 @@
         return trackerWrite(
             (prev) => (Array.isArray(prev) ? prev.filter((x) => x.id !== t.id) : prev),
             (cur) => (cur.some((x) => x.id === t.id) ? cur : sortTrackers([...cur, t])),
-            () => api(`/api/trackers/${encodeURIComponent(t.id)}`, 'DELETE'));
+            () => api(`/api/trackers/${encodeURIComponent(t.id)}`, 'DELETE', null, { deleting: true }));
     }
 
     // Manage: every active tracker (tap = edit) plus New tracker.
@@ -3115,7 +3213,7 @@
                     const names = doses.filter((d) => occIds.includes(d.occId)).map((d) => d.name).filter(Boolean);
                     win.safeToast(`${names.join(', ') || 'Medication'} taken`, 'success', {
                         detail: `${fmtTimeHM(v.scheduledAt)} dose · logged ${fmtTimeHM(new Date(Date.now()).toISOString())}`,
-                        action: { label: 'Undo', onClick: () => win._tlAct('undo', [{ occIds }]) },
+                        action: { label: 'Undo', onClick: () => win._tlAct('undo', [{ occIds }], doses) },
                         duration: 8000, tapPause: true,
                     });
                 });
@@ -3141,7 +3239,7 @@
                     const n = occIds.length;
                     win.safeToast(`${n} dose${n === 1 ? '' : 's'} ${action === 'take' ? 'marked taken' : 'skipped'}`, 'success', {
                         ...(action === 'take' ? { detail: 'At their planned times' } : {}),
-                        action: { label: 'Undo', onClick: () => win._tlAct('undo', [{ occIds }]) },
+                        action: { label: 'Undo', onClick: () => win._tlAct('undo', [{ occIds }], doses) },
                         duration: 8000, tapPause: true,
                     });
                 });
@@ -3264,6 +3362,10 @@
 
         const startKeys = startHereKeys(state && state.startHere);
         const next = renderNextUp(state, h, nowMs, startKeys.length > 0, !tzSun);
+        const stopped = renderSyncStopped();
+        if (stopped) { root.appendChild(stopped); }
+        const back = renderRecordsBack();
+        if (back) { root.appendChild(back); }
         if (next.node) { root.appendChild(next.node); }
         // A running tap pause outlives this redraw (meds.js, bd med-jr5c).
         if (typeof window !== 'undefined' && typeof window._paintDosePause === 'function') window._paintDosePause(root);

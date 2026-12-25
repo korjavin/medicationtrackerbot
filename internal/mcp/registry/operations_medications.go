@@ -35,9 +35,9 @@ func MedicationOperations() []*Operation {
   }
 }`),
 			Description:     "List the user's medications. By default returns only active medications; pass archived=true for the full set. Use this to find an existing medication's id before update/delete/restock.",
-			ResponseSummary: "JSON array of Medication rows with id, name, dosage, schedule, archived, supplement, start_date, end_date, inventory_count, rxcui, normalized_name, and optional read-only ema (a saved EU register reference {for_name, substances, revision, data_date, sha256}; dated, not a verification; meaningful only while for_name equals name).",
+			ResponseSummary: "JSON array of Medication rows with id, name, dosage, schedule, archived, supplement, start_date, end_date, last_taken_at (RFC3339 or null), last_taken_ago (how long ago that was, counted at the answer's counted_at), inventory_count, rxcui, normalized_name, and optional read-only ema (a saved EU register reference {for_name, substances, revision, data_date, sha256}; dated, not a verification; meaningful only while for_name equals name).",
 			ResponseExample: `[
-  {"id": 1, "name": "Mounjaro", "dosage": "5 mg", "schedule": "{\"type\":\"weekly\",\"days\":[6],\"times\":[\"10:00\"]}", "archived": false, "supplement": false, "start_date": "2026-05-09T00:00:00Z", "end_date": null, "inventory_count": 4, "rxcui": "2601723", "normalized_name": "tirzepatide"}
+  {"id": 1, "name": "Mounjaro", "dosage": "5 mg", "schedule": "{\"type\":\"weekly\",\"days\":[6],\"times\":[\"10:00\"]}", "archived": false, "supplement": false, "start_date": "2026-05-09T00:00:00Z", "end_date": null, "last_taken_at": "2026-05-16T10:05:00Z", "last_taken_ago": "3 days 2 h ago", "inventory_count": 4, "rxcui": "2601723", "normalized_name": "tirzepatide"}
 ]`,
 			Example: `result = api.call("medications.list")
 output(result)`,
@@ -56,9 +56,9 @@ output(result)`,
   }
 }`),
 			Description:     "List intake log rows over a recent window, filterable by med_id. Each row's status is one of 'PENDING' (not yet due), 'TAKEN' (logged), 'SKIPPED' (user explicitly skipped), or 'MISSED' (passed without action). Use this to find intake_id values for medications.snooze / medications.skip / medications.cancel_intake.",
-			ResponseSummary: "JSON array of IntakeLog rows with id, medication_id, scheduled_at (RFC3339), taken_at (RFC3339 or null), status (PENDING|TAKEN|SKIPPED|MISSED).",
+			ResponseSummary: "JSON array of IntakeLog rows with id, medication_id, scheduled_at (RFC3339), taken_at (RFC3339 or null), taken_ago (how long ago that was, counted at the answer's counted_at), status (PENDING|TAKEN|SKIPPED|MISSED).",
 			ResponseExample: `[
-  {"id": 5012, "medication_id": 1, "scheduled_at": "2026-04-29T10:00:00Z", "taken_at": "2026-04-29T10:05:00Z", "status": "TAKEN"},
+  {"id": 5012, "medication_id": 1, "scheduled_at": "2026-04-29T10:00:00Z", "taken_at": "2026-04-29T10:05:00Z", "taken_ago": "14 h 5 min ago", "status": "TAKEN"},
   {"id": 5013, "medication_id": 1, "scheduled_at": "2026-05-06T10:00:00Z", "taken_at": null, "status": "PENDING"}
 ]`,
 			Example: `result = api.call("medications.history", params={"days": 7})
@@ -132,7 +132,7 @@ output(result)`,
     "supplement":      {"type": ["boolean", "null"], "description": "Optional flag marking the entry as a supplement instead of a medication"},
     "start_date":      {"type": ["string", "null"], "description": "RFC3339 timestamp; doses before this are not scheduled"},
     "end_date":        {"type": ["string", "null"], "description": "RFC3339 timestamp; doses after this are not scheduled (use to cap a fixed-duration course)"},
-    "tz_shift_policy": {"type": "string", "enum": ["", "flexible", "medium", "strict"], "description": "How to reconcile this medication on timezone change. Empty defaults to medium."}
+    "tz_shift_policy": {"type": "string", "enum": ["", "flexible", "medium", "strict"], "description": "How to reconcile this medication on timezone change. Empty defaults to flexible."}
   }
 }`),
 			Description:     "Create a new medication with a schedule. Routes through the standard create handler: deduped against existing meds, RxNorm-normalized when possible.",
@@ -161,42 +161,24 @@ output(result)`,
 			PathParams: []string{"id"},
 			BodySchema: json.RawMessage(`{
   "type": "object",
-  "required": ["name", "dosage", "schedule"],
   "properties": {
     "name":            {"type": "string"},
     "dosage":          {"type": "string"},
     "schedule":        {"type": "string", "description": "JSON-encoded ScheduleConfig (see medications.create for the shape)"},
-    "archived":        {"type": "boolean", "description": "Set true to archive (also clears pending intakes); set false to keep active"},
+    "archived":        {"type": "boolean", "description": "true archives the medication (also clears pending intakes); false brings an archived one back, only when the person clearly wants to take it again"},
     "supplement":      {"type": ["boolean", "null"]},
-    "start_date":      {"type": ["string", "null"]},
-    "end_date":        {"type": ["string", "null"]},
+    "start_date":      {"type": ["string", "null"], "description": "null clears the date"},
+    "end_date":        {"type": ["string", "null"], "description": "null clears the date: the course has no end"},
     "inventory_count": {"type": ["integer", "null"], "description": "Stock tracking: null stops tracking; a number on an untracked medication starts tracking at that count. On a tracked medication the number is ignored: correct the stock with medications.stock_audit, add pills with medications.restock"},
-    "pack_size":       {"type": ["integer", "null"], "description": "Optional pills per pack (offers a one-tap +1 pack refill); omit to keep, null to clear"},
-    "tz_shift_policy": {"type": "string", "enum": ["", "flexible", "medium", "strict"]}
+    "pack_size":       {"type": ["integer", "null"], "description": "Optional pills per pack (offers a one-tap +1 pack refill); null clears it"},
+    "tz_shift_policy": {"type": "string", "enum": ["flexible", "medium", "strict"]}
   }
 }`),
-			Description:     "Update a medication via FULL REPLACEMENT (not partial update). The schema marks name, dosage, schedule as required because they cannot be sent empty; every other field decodes to a zero value (false / empty string / null) and OVERWRITES the stored row. Required workflow: (1) call medications.list to fetch the current row, (2) mutate only the field(s) you want to change, (3) send the merged COMPLETE object back. Use this to archive (set archived=true), rename, or change schedule. Sending a partial body will silently clear fields you didn't include.",
-			ResponseSummary: "Object {status:\"updated\"}.",
-			Example: `# Archive a medication: list, find the row, flip archived=true, send everything back.
-meds = api.call("medications.list", params={"archived": "true"})
-target = next(m for m in meds if m["name"] == "Mounjaro" and m["dosage"] == "7.5 mg")
-target["archived"] = True
-api.call(
-    "medications.update",
-    path_params={"id": target["id"]},
-    body={
-        "name":            target["name"],
-        "dosage":          target["dosage"],
-        "schedule":        target.get("schedule", ""),
-        "archived":        True,
-        "supplement":      target.get("supplement"),
-        "start_date":      target.get("start_date"),
-        "end_date":        target.get("end_date"),
-        "inventory_count": target.get("inventory_count"),
-        "tz_shift_policy": target.get("tz_shift_policy", ""),
-    },
-)
-output({"archived": target["id"]})`,
+			Description:     "Change a medication: dosage, schedule, name, course dates, archive (archived=true). Send only what the user asked to change: only the fields you send change; null clears a course date, the pack size or the stock tracking. The id comes from medications.list. The answer's changed lists each changed field with its old and new value: tell the user what changed from it. An empty changed means nothing changed: say so. A new box is never an update: use medications.restock.",
+			ResponseSummary: "Object {status:\"updated\", changed:[{field, old, new}], inventory_count}; changed is empty when nothing changed, inventory_count is the stock now (null = not tracked).",
+			ResponseExample: `{"status":"updated","changed":[{"field":"dosage","old":"5 mg","new":"7.5 mg"}],"inventory_count":20}`,
+			Example: `# Raise the dose: send the id and the one field that changes.
+api.call("medications.update", path_params={"id": 12}, body={"dosage": "7.5 mg"})`,
 		},
 		{
 			ID:              "medications.delete",
@@ -223,14 +205,16 @@ output({"deleted": 7})`,
   "required": ["medication_id", "taken_at"],
   "properties": {
     "medication_id": {"type": "integer", "description": "Medication to log against"},
-    "taken_at":      {"type": "string", "description": "RFC3339 timestamp the dose was taken"}
+    "taken_at":      {"type": "string", "description": "RFC3339 timestamp the dose was taken"},
+    "extra":         {"type": "boolean", "description": "true: the person clearly said that this was an extra dose, or no planned dose fits. Required for a medication with planned doses; as-needed medications don't need it"}
   }
 }`),
-			Description:     "Record a single past medication intake. SIDE EFFECTS: decrements inventory_count and emits a change event. Use for retroactive logging only — to add future doses, use medications.create with a schedule instead. Find the medication_id via medications.list first.",
-			ResponseSummary: "IntakeLog object with id, medication_id, scheduled_at, taken_at, status.",
+			Description:     "Record a single dose of an as-needed medication, or an extra dose of one with planned doses. SIDE EFFECTS: decrements inventory_count and emits a change event. To add future doses, use medications.create with a schedule instead. Find the medication_id via medications.list first. For a medication with planned doses it is refused and nothing is saved unless the call has \"extra\": true. To record a planned dose, also a past one, use medications.doses.act with action \"take\" on the dose from medications.doses.list. If the answer has open_planned_dose, a planned dose near this time is still open. When the person did not clearly say that this was an extra one, ask whether it was that dose, and change nothing until they answer. If it was, do BOTH, or it counts as two doses: medications.confirm_schedule with scheduled_at = its planned_at, medication_ids = [medication_id] and taken_at = this log's taken_at; then medications.intake.update setting this log's id to SKIPPED (not medications.cancel_intake, which leaves it as an open dose). If it was an extra dose, do nothing more.",
+			ResponseSummary: "IntakeLog object with id, medication_id, scheduled_at, taken_at, taken_ago, status; plus open_planned_dose {occ_id, planned_at} when a planned dose of the same medication near taken_at is still open, absent otherwise.",
+			ResponseExample: `{"id": "intake-manual-1777450000000-482913", "medication_id": 1, "scheduled_at": "2026-04-29T08:05:00.000Z", "taken_at": "2026-04-29T08:05:00.000Z", "taken_ago": "25 min ago", "status": "TAKEN", "source": "schedule", "open_planned_dose": {"occ_id": "intake-1-1777449600", "planned_at": "2026-04-29T08:00:00.000Z"}}`,
 			Example: `result = api.call(
     "medications.log_past",
-    body={"medication_id": 1, "taken_at": "2026-04-29T08:05:00Z"},
+    body={"medication_id": 1, "taken_at": "2026-04-29T08:05:00Z", "extra": True},
 )
 output(result)`,
 		},
@@ -302,13 +286,14 @@ output({"reverted": 2})`,
   "type": "object",
   "required": ["intake_ids"],
   "properties": {
-    "intake_ids": {"type": "array", "items": {"type": "integer"}, "description": "One or more PENDING intake ids whose scheduled_at is in the future. Past or non-PENDING intakes are silently skipped to preserve history. The scheduler recreates regular doses on schedule."}
+    "intake_ids": {"type": "array", "items": {"type": ["string", "integer"]}, "description": "The occId of each coming dose to skip, from medications.doses.list. Only an open dose whose time is still ahead; any other id is passed over, and the counts show it."}
   }
 }`),
-			Description:     "Delete future PENDING intakes (e.g. accidentally created doses). Each id must be PENDING and scheduled in the future; otherwise it is silently skipped to protect history. Use medications.history to find candidate ids first.",
-			ResponseSummary: "Object {status:\"deleted\", deleted_count, requested_count}.",
-			Example: `api.call("medications.intake.delete", body={"intake_ids": [123]})
-output({"deleted": 123})`,
+			Description:     "SKIPS the named coming doses. It never deletes a planned dose: each one stays in the history as skipped, sends no reminder, leaves the stock as it is, and the person can set it back in the app before its time. Tell the person \"skipped\", with the medicine and the time of each dose from the answer. A dose already taken is not changed: the answer names it with status TAKEN and its taken_at, so say that it is recorded as taken, when, and that it can be set back in the app. To stop a medicine, offer to archive it or to give it an end date (medications.update), never a row of skips. Find the ids with medications.doses.list.",
+			ResponseSummary: "Object {status, skipped_count, requested_count, doses: [{medication, scheduled_at, status, taken_at?, taken_ago?}]}. status is 'skipped' when any dose was skipped, else 'unchanged'. doses lists each dose skipped (SKIPPED) and each named one already taken (TAKEN, with taken_at). An id in neither was not found or not an open coming dose: nothing was written for it.",
+			ResponseExample: `{"status": "skipped", "skipped_count": 1, "requested_count": 1, "doses": [{"medication": "Metformin", "scheduled_at": "2026-10-24T07:00:00.000Z", "status": "SKIPPED"}]}`,
+			Example: `result = api.call("medications.intake.delete", body={"intake_ids": ["intake-3-1792825200"]})
+output(result)`,
 		},
 		{
 			ID:              "medications.trigger_next_intake",
@@ -316,11 +301,16 @@ output({"deleted": 123})`,
 			Method:          "POST",
 			Path:            "/api/medications/trigger-next-intake",
 			Risk:            RiskWrite,
-			Description:     "Confirm the user's next upcoming dose immediately (within a 12-hour window). Useful for \"I'm taking it now, mark it taken early\". Returns 404 if nothing is scheduled in the next 12 hours.",
-			ResponseSummary: "Object {status:\"confirmed\", scheduled_at, taken_at, medication_count, medication_names[]}.",
-			Example: `result = api.call("medications.trigger_next_intake")
-output(result)`,
+			Description:     "Do not use: stores nothing. Always answers with an error that names the open doses. To record a dose that was taken, also one taken early, find its occId with medications.doses.list and call medications.doses.act with action \"take\".",
+			ResponseSummary: "Always an error naming the doses that are due and the next ones ahead; nothing is stored.",
+			Example: `doses = api.call("medications.doses.list", params={"from": "2026-07-06T00:00:00Z", "to": "2026-07-06T23:59:59Z"})
+api.call("medications.doses.act", body={"occ_ids": [doses[0]["occId"]], "action": "take"})
+output({"taken": doses[0]["occId"]})`,
 		},
+		// confirm_schedule, intake.update and doses.act (mcp-catalog.cloud-extra.js)
+		// also read `early`: take a dose more than an hour ahead. Keep it out of the
+		// schemas: a model that sees it sends it unasked. The refusal tells it
+		// (refuseEarlyDose in web/domain/medintake.js; bd med-e8y6).
 		{
 			ID:     "medications.confirm_schedule",
 			Topic:  "medications",
@@ -439,7 +429,7 @@ output({"rejected": 12})`,
     "note":     {"type": "string", "description": "Optional free-form note (e.g. pharmacy, batch)"}
   }
 }`),
-			Description:     "Record pills added to a medication (a refill in its stock ledger), increasing its inventory_count. inventory_count is derived: the last count + refills since − doses taken since.",
+			Description:     "Record pills added to a medication (a refill in its stock ledger), increasing its inventory_count. Every new box goes here, also for an archived medication, which stays archived. inventory_count is derived: the last count + refills since − doses taken since.",
 			ResponseSummary: "Object {status:\"restocked\", quantity_added, inventory_count}.",
 			Example: `api.call(
     "medications.restock",

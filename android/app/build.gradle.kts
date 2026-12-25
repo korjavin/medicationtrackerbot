@@ -27,6 +27,10 @@ val versionCodeEnv = providers.environmentVariable("ANDROID_VERSION_CODE").orNul
 val uploadKeystore = providers.environmentVariable("ANDROID_UPLOAD_KEYSTORE").orNull
 // CI decodes the stable debug key here; unset (PRs, local) keeps the default debug key.
 val debugKeystore = providers.environmentVariable("ANDROID_DEBUG_KEYSTORE").orNull?.takeIf { it.isNotBlank() }
+// The test version (bd med-3p2h.11, android-test-app.yml only): the release build as an app of its own
+// next to the real one, with src/testapp's manifest changes and the debug key.
+val testApp = providers.environmentVariable("ANDROID_TEST_APP").orNull == "1"
+check(!testApp || uploadKeystore == null) { "ANDROID_TEST_APP never builds with the upload key" }
 
 android {
     // The code package; applicationId (the Play identity) comes from the env.
@@ -40,6 +44,10 @@ android {
         targetSdk = 36
         versionCode = versionCodeEnv
         versionName = "0.1.$versionCodeEnv"
+        if (testApp) {
+            applicationIdSuffix = ".test"
+            versionNameSuffix = "-test"
+        }
         buildConfigField("String", "BASE_DOMAIN", "\"$baseDomain\"")
         buildConfigField("String", "PLAY_CLOUD_PROJECT_NUMBER", "\"$playCloudProjectNumber\"")
         firebase.forEach { (k, v) -> buildConfigField("String", k, "\"$v\"") }
@@ -76,12 +84,20 @@ android {
         }
     }
 
+    // LOCAL_LOG: the app's own log of the records (bd med-4kmt.14.1, LocalLog.kt). Debug, which QA
+    // installs, has it; release gets it with med-4kmt.14.7.
     buildTypes {
+        debug {
+            buildConfigField("boolean", "LOCAL_LOG", "true")
+        }
         release {
+            buildConfigField("boolean", "LOCAL_LOG", "false")
             isMinifyEnabled = false
             if (uploadKeystore != null) signingConfig = signingConfigs.getByName("upload")
+            if (testApp) signingConfig = signingConfigs.getByName("debug")
         }
     }
+    if (testApp) sourceSets.getByName("release").manifest.srcFile("src/testapp/AndroidManifest.xml")
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -98,6 +114,11 @@ android {
         abortOnError = true
         checkDependencies = false
     }
+}
+
+// BackupRulesTest reads the backup lists as files: without this Gradle skips it when only they change.
+tasks.withType<Test>().configureEach {
+    inputs.dir("src/main/res/xml").withPathSensitivity(PathSensitivity.RELATIVE).withPropertyName("resXml")
 }
 
 // Local-mode spike (bd med-nt9p.32.1): the iOS spike page ios/LocalSpike, copied at build time
