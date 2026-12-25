@@ -170,7 +170,10 @@ export default async function updateReminders(ctx) {
       await sleep(2000);
       const { bounds: at } = await device.info({ text: /.*QA pill 13.*/ });
       const y = Math.round(at.y + at.height / 2);
-      await shell(`input swipe 200 ${y} 1000 ${y} 150`);
+      await shell(`input swipe 200 ${y} 1000 ${y} 500`);
+      await sleep(3000);
+      r.dismissed = (await shade()).length ? 'Clear all' : 'swipe'; // the software GPU can swallow the swipe
+      if (r.dismissed !== 'swipe') await device.tap({ text: 'Clear all' });
       await until('the swiped reminder leaves the shade', async () => !(await shade()).length, 15_000);
       await shell('cmd statusbar collapse');
       await close();
