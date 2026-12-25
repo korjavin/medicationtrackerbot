@@ -8,7 +8,7 @@
  *   - URL cleanup after every deep-link or push-action flow
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { loadFrontendEnv } from './helpers/frontend-harness.js';
+import { loadFrontendEnv, setPageClock } from './helpers/frontend-harness.js';
 
 describe('handleDeepLinks – path deep links', () => {
   beforeEach(() => {
@@ -418,7 +418,7 @@ describe('handleDeepLinks – push-action query params', () => {
     }
   });
 
-  // bd med-cnez — the "Already logged" refusal just read the projection, so it
+  // bd med-cnez — the "Already logged" answer just read the projection, so it
   // recounts the Meds badge off the same local data. No known product writer
   // skips the data event; the trigger seen was a QA harness write without one.
   it('a stale dose link on an already-taken dose refreshes the Meds badge', async () => {
@@ -438,7 +438,6 @@ describe('handleDeepLinks – push-action query params', () => {
       });
       vi.spyOn(window, 'switchTab').mockImplementation(() => {});
       vi.spyOn(window, 'showMedicationConfirmModal').mockImplementation(() => {});
-      const toastSpy = vi.spyOn(window, 'safeToast').mockImplementation(() => null);
       const setBadge = vi.spyOn(window.WGBottomNav, 'setBadge').mockImplementation(() => {});
       const bar = window.document.createElement('div');
       bar.className = 'wg-tabbar';
@@ -452,7 +451,7 @@ describe('handleDeepLinks – push-action query params', () => {
       window.handleDeepLinks();
       await vi.advanceTimersByTimeAsync(510);
 
-      expect(toastSpy).toHaveBeenCalledWith('Already logged — nothing left to take for this reminder.', 'info');
+      expect(window.document.getElementById('med-confirm-note').textContent).toBe('Aspirin was already taken.');
       expect(setBadge).toHaveBeenLastCalledWith('meds', 0);
     } finally {
       cleanup();
@@ -460,15 +459,15 @@ describe('handleDeepLinks – push-action query params', () => {
   });
 
   // bd med-wi09.4 — cold start: the med was added on another device and this
-  // mirror is still empty. The link waits for the boot pull and resolves again
-  // instead of calling the med gone.
-  it('a dose link on an empty mirror resolves again after the boot pull', async () => {
+  // mirror is still empty. The link asks the account first (bd med-mjlb) and reads
+  // the mirror after it instead of calling the med gone.
+  it('a dose link on an empty mirror resolves after the pull', async () => {
     const { window, cleanup } = loadFrontendEnv({ url: DOSE_URL });
 
     try {
       let synced = false;
       let landPull;
-      window.MedTrackerCloud = { pulled: new Promise((r) => { landPull = () => { synced = true; r(); }; }) };
+      window.MedTrackerCloud = { pullFresh: () => new Promise((r) => { landPull = () => { synced = true; r(true); }; }) };
       vi.spyOn(window, 'apiCall').mockImplementation(async (url) => {
         if (!synced) return [];
         return url.startsWith('/api/doses')
@@ -490,6 +489,147 @@ describe('handleDeepLinks – push-action query params', () => {
       delete window.MedTrackerCloud;
       cleanup();
     }
+  });
+
+  // bd med-mjlb: the check of a tapped reminder and its answers, in the take
+  // sheet. Two real devices: web/cloud/js/tests/cloud-boot.test.js.
+  describe('a tapped reminder asks the account first', () => {
+    const SLOT = '2026-03-01T08:00:00.000Z';
+    const MEDS = [{ id: 1, name: 'Candecor' }, { id: 2, name: 'Magnesium' }, { id: 3, name: 'Iron' }];
+    let env;
+    let doses; // medId -> the dose's row in the projection
+    let land; // answers the last pull
+
+    beforeEach(() => {
+      env = loadFrontendEnv();
+      setPageClock(env.window, new Date(2026, 2, 1, 12, 0));
+      doses = {};
+      vi.spyOn(env.window, 'apiCall').mockImplementation(async (url) => {
+        if (url.startsWith('/api/medications')) return MEDS;
+        if (url.startsWith('/api/doses?at=')) return Object.entries(doses).map(([medId, d]) => ({ medId, plannedAt: SLOT, ...d }));
+        return [];
+      });
+      vi.spyOn(env.window, 'safeToast').mockImplementation(() => null);
+      env.window.MedTrackerCloud = { pullFresh: vi.fn(() => new Promise((r) => { land = r; })) };
+    });
+    afterEach(() => env.cleanup());
+
+    const el = (id) => env.window.document.getElementById(id);
+    const shown = (id) => !el(id).classList.contains('hidden');
+    const note = () => [...el('med-confirm-note').children].map((n) => n.textContent);
+    const offered = () => [...el('med-confirm-list').children].map((n) => n.textContent);
+    const tap = (ids, scheduled = SLOT) => env.window.handlePushAction('medication_confirm', new URLSearchParams({ ids, scheduled }));
+    const time = (d) => d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const taken = (at) => ({ state: 'taken', takenAt: at.toISOString() });
+    const TODAY = new Date(2026, 2, 1, 8, 5);
+    const SATURDAY = new Date(2026, 1, 28, 8, 5);
+
+    it('opens at once with the time and a checking line, no doses and no buttons', async () => {
+      doses = { 1: { state: 'due' } };
+      tap('1');
+      expect(shown('med-confirm-modal')).toBe(true);
+      expect(el('med-confirm-eyebrow').textContent).toBe('Time for meds');
+      expect(el('med-confirm-title').textContent).toBe(time(new Date(SLOT)));
+      expect(note()).toEqual(['Checking if this is already logged…']);
+      expect(['med-confirm-foot', 'med-confirm-close-foot', 'med-confirm-time-edit', 'med-confirm-list'].filter(shown)).toEqual([]);
+
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(note()).toEqual(['Checking if this is already logged…']);
+      land(true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(note()).toEqual([]);
+      expect(offered()).toEqual(['Candecor']);
+      expect(['med-confirm-foot', 'med-confirm-time-edit'].every(shown)).toBe(true);
+    });
+
+    it.each([
+      ['taken today', '1', { 1: taken(TODAY) }, [`Candecor was already taken at ${time(TODAY)}.`]],
+      ['taken on another day', '1', { 1: taken(SATURDAY) }, [`Candecor was already taken Sat at ${time(SATURDAY)}.`]],
+      ['skipped', '1', { 1: { state: 'skipped', takenAt: null } }, ['Candecor was already skipped. You can change that in Meds.']],
+      ['several', '1,2,3', { 1: taken(TODAY), 2: { state: 'skipped' }, 3: taken(SATURDAY) },
+        ['All doses for this reminder are already logged:', `Candecor · taken ${time(TODAY)}`, 'Magnesium · skipped', `Iron · taken Sat ${time(SATURDAY)}`]],
+    ])('already logged, %s: the answer stays in the sheet with Close, with and without an account', async (_, ids, rows, lines) => {
+      doses = rows;
+      for (const account of [true, false]) {
+        if (!account) delete env.window.MedTrackerCloud;
+        tap(ids);
+        expect(shown('med-confirm-modal')).toBe(account); // nothing to check without one
+        land(true);
+        await vi.advanceTimersByTimeAsync(500);
+        expect(note()).toEqual(lines);
+        expect(el('med-confirm-eyebrow').textContent).toBe('Already logged');
+        expect(offered()).toEqual([]);
+        expect(shown('med-confirm-foot')).toBe(false);
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(shown('med-confirm-modal')).toBe(true);
+        el('med-confirm-close-btn').click();
+        expect(shown('med-confirm-modal')).toBe(false);
+      }
+      expect(env.window.safeToast).not.toHaveBeenCalled();
+    });
+
+    it('no answer in 3 seconds: Take with a line that nothing was checked; a later answer changes nothing', async () => {
+      doses = { 1: taken(TODAY), 2: { state: 'due' }, 3: { state: 'due' } };
+      tap('1,2,3');
+      await vi.advanceTimersByTimeAsync(2990);
+      expect(note()).toEqual(['Checking if this is already logged…']);
+      await vi.advanceTimersByTimeAsync(20);
+      const lines = [`Already logged: Candecor (taken ${time(TODAY)}).`, "Couldn't check your other devices. These doses may already be logged there."];
+      expect(note()).toEqual(lines);
+      expect(offered()).toEqual(['Magnesium', 'Iron']);
+      land(true);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(note()).toEqual(lines);
+    });
+
+    it('without an account: no check, no wait and no line about other devices', async () => {
+      delete env.window.MedTrackerCloud;
+      doses = { 1: taken(TODAY), 2: { state: 'due' } };
+      tap('1,2');
+      expect(shown('med-confirm-modal')).toBe(false);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(note()).toEqual([`Already logged: Candecor (taken ${time(TODAY)}).`]);
+      expect(offered()).toEqual(['Magnesium']);
+    });
+
+    it('closed during the check, it stays closed', async () => {
+      doses = { 1: { state: 'due' } };
+      tap('1');
+      await vi.advanceTimersByTimeAsync(600);
+      el('med-confirm-dismiss-btn').click();
+      land(true);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(shown('med-confirm-modal')).toBe(false);
+    });
+
+    it('a second tap takes over: the first one never answers', async () => {
+      doses = { 1: { state: 'due' }, 2: { state: 'due' } };
+      const open = vi.spyOn(env.window, 'showMedicationConfirmModal');
+      tap('1');
+      const landFirst = land;
+      await vi.advanceTimersByTimeAsync(600);
+      tap('2');
+      landFirst(true);
+      await vi.advanceTimersByTimeAsync(600);
+      expect(open).not.toHaveBeenCalled();
+      land(true);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(open).toHaveBeenCalledTimes(1);
+      expect(offered()).toEqual(['Magnesium']);
+    });
+
+    it('another link during the check ends it: no take sheet over that page', async () => {
+      doses = { 1: { state: 'due' } };
+      tap('1');
+      await vi.advanceTimersByTimeAsync(600);
+      env.window.history.replaceState({}, '', '/?tab=weight&action=add');
+      env.window.handleDeepLinks();
+      expect(shown('med-confirm-modal')).toBe(false);
+      land(true);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(shown('med-confirm-modal')).toBe(false);
+      expect(shown('weight-modal')).toBe(true);
+    });
   });
 
   // bd med-mt0l (kit RD3; both modes since med-5vy0): the take sheet opened

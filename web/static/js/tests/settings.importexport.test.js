@@ -1044,7 +1044,7 @@ describe('testscenarios: Settings → Backup over the real account store', () =>
         // eslint-disable-next-line no-new-func
         new Function('window', 'location', 'console', 'URLSearchParams', '__imp', BOOT_SRC)(bootWin, { hash: '', href: '' }, quiet, URLSearchParams, __imp);
         await bootWin.MedTrackerCloudReady;
-        await bootWin.MedTrackerCloud.pulled;
+        await vi.waitFor(() => expect(sync.pulledThisSession()).toBe(true));
 
         const env = loadFrontendEnv();
         const { window } = env;

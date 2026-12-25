@@ -1,0 +1,26 @@
+id: reminder-tap-dose-taken-elsewhere
+title: A reminder tapped for a dose taken on another device says it is already logged
+platforms: [web, android, ios]
+preconditions:
+  - Two devices signed in to the same account, with a daily medication
+  - The phone's dose reminder is on the screen and the phone has not synced since
+steps:
+  - Take the dose on the other device
+  - Tap the reminder on the phone, once with the app closed and once with it in the background
+  - Repeat with a dose skipped on the other device, and with a reminder for two doses of which only one is taken there
+  - Repeat with the phone in airplane mode
+  - Repeat without an account, with the dose taken in the app before the tap
+invariants:
+  - The sheet opens at once, says it is checking and shows no Take button until the check is done
+  - A dose taken elsewhere is named as already taken, with the time, and cannot be taken again; a skipped one is named as skipped
+  - The answer stays until it is closed
+  - When only some doses are logged, those are named above the doses that are still due
+  - A dose moved elsewhere to another time shows that the reminder is out of date, no Take
+  - Offline, or with no answer after 3 seconds, Take is offered, with a line that the other devices could not be checked
+  - A sheet closed during the check does not open again
+  - Without an account nothing is checked and nothing waits; a dose already logged is still named and not offered
+covered_by:
+  web: web/cloud/js/tests/cloud-boot.test.js
+  android: manual  # partial: web/cloud/js/tests/cloud-boot.test.js runs two devices with the real sync; android/qa/scenarios/reminders-offline.mjs taps a real reminder for a dose taken on the same phone
+  ios: manual  # partial: same page test; the reminder-stale-taken scene (tests/visual/scenes.json) taps a real reminder in local mode
+source: [med-mjlb]

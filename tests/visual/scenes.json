@@ -634,7 +634,7 @@
     { "name": "reminder-stale-taken", "localOnly": true, "platform": "ios",
       "steps": [{ "tab": "meds" }, { "click": ".med-tab[data-tab=\"schedule\"]" }, { "click": ".med-tab[data-tab=\"timeline\"]" }, { "staleReminder": "taken" },
         { "click": "[data-notify-choice=\"not-now\"]", "optional": true }, { "click": ".med-tab[data-tab=\"schedule\"]" }, { "click": ".med-tab[data-tab=\"timeline\"]" }],
-      "native": [{ "allowNotifications": true }, { "notification": "QA stale reminder" }, { "waitFor": "Already logged — nothing left to take for this reminder." }],
+      "native": [{ "allowNotifications": true }, { "notification": "QA stale reminder" }, { "waitFor": "was already taken", "contains": true }],
       "ready": ["#med-timeline-tab.active", "#med-timeline-list .wg-timeline__today"] },
     { "name": "today-doses-undo",
       "steps": [{ "clockAdvance": 598 }, { "tab": "meds" }, { "tab": "today" }, { "click": "#today-content [data-next=\"med\"] [data-action=\"take\"]" }, { "click": "[data-notify-choice=\"not-now\"]", "optional": true }],

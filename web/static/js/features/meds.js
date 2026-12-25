@@ -2117,6 +2117,91 @@ function _buildMedConfirmChoice(index, name, med, mode, state) {
     return btn;
 }
 
+// The slot's time as the sheet's title.
+function _medConfirmSlot(scheduledAt) {
+    try {
+        return new Date(scheduledAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    } catch (_) { return String(scheduledAt || ''); }
+}
+
+// What the sheet shows: its doses, or for a tapped reminder (bd med-mjlb) only
+// a text, 'checking' (no button) or 'logged' (Close). Clears the last one's texts.
+function _setMedConfirmView(view, ...note) {
+    const doses = view === 'doses';
+    ['med-confirm-list', 'med-confirm-time-edit', 'med-confirm-hint', 'med-confirm-foot'].forEach((id) => {
+        document.getElementById(id).classList.toggle('hidden', !doses);
+    });
+    document.getElementById('med-confirm-close-foot').classList.toggle('hidden', view !== 'logged');
+    document.getElementById('med-confirm-note').replaceChildren(...note);
+    if (doses) return;
+    document.getElementById('med-confirm-state').classList.add('hidden');
+    document.getElementById('med-confirm-list').replaceChildren();
+    window.PushModalState.clear();
+}
+
+// A tapped reminder while the account is asked what other devices logged. The
+// returned line stands for this check: see isMedsReminderCheckOpen.
+function showMedsReminderCheck(scheduledAt) {
+    const line = _medsEl('div', 'wg-ptr wg-ptr--busy');
+    line.append(_medsIcon('refresh', 'wg-ico--sm'), _medsEl('span', '', 'Checking if this is already logged…'));
+    line.dataset.reminderCheck = '';
+    _setMedConfirmView('checking', line);
+    document.getElementById('med-confirm-eyebrow').textContent = MED_CONFIRM_EYEBROW.confirm;
+    document.getElementById('med-confirm-title').textContent = _medConfirmSlot(scheduledAt);
+    window.ModalManager.medConfirm.open();
+    return line;
+}
+
+// False once the person closed the sheet or something else was opened in it.
+function isMedsReminderCheckOpen(line) {
+    return line.isConnected && !document.getElementById('med-confirm-modal').classList.contains('hidden');
+}
+
+function endMedsReminderCheck() {
+    const line = document.querySelector('#med-confirm-note [data-reminder-check]');
+    if (line && isMedsReminderCheckOpen(line)) closeMedicationConfirmModal();
+}
+
+// 'taken 08:05', on another day 'taken Mon 08:05' (at: '… at 08:05'); 'skipped'
+// has no time, the projection gives none.
+function _loggedDoseText({ state, takenAt }, at = '') {
+    const when = state === 'taken' && takenAt ? new Date(takenAt) : null;
+    if (!when || Number.isNaN(when.getTime())) return state;
+    const day = when.toDateString() === new Date().toDateString() ? '' : `${when.toLocaleDateString('en-GB', { weekday: 'short' })} `;
+    return `${state} ${day}${at}${_medConfirmSlot(when)}`;
+}
+
+// The tapped reminder's doses are all logged: the answer stays until closed (a
+// toast is gone in 3 s, and whoever misses it may take the dose again).
+// logged: [{ med, state: 'taken' | 'skipped', takenAt }]
+function showMedsReminderLogged(logged, scheduledAt) {
+    const text = (t) => _medsEl('p', 'wg-med-confirm-modal__answer', t);
+    let note;
+    if (logged.length === 1) {
+        const [dose] = logged;
+        note = [text(`${dose.med.name} was already ${_loggedDoseText(dose, 'at ')}.${dose.state === 'skipped' ? ' You can change that in Meds.' : ''}`)];
+    } else {
+        note = [text('All doses for this reminder are already logged:'), ...logged.map((d) => text(`${d.med.name} · ${_loggedDoseText(d)}`))];
+    }
+    _setMedConfirmView('logged', ...note);
+    document.getElementById('med-confirm-eyebrow').textContent = 'Already logged';
+    document.getElementById('med-confirm-title').textContent = _medConfirmSlot(scheduledAt);
+    window.ModalManager.medConfirm.open();
+}
+
+// Above the doses a tapped reminder still offers: the ones already logged, and
+// that the other devices could not be asked.
+function showMedsReminderNotes({ logged, unchecked, due }) {
+    const lines = [];
+    if (logged.length) lines.push(`Already logged: ${logged.map((d) => `${d.med.name} (${_loggedDoseText(d)})`).join(', ')}.`);
+    if (unchecked) lines.push(`Couldn't check your other devices. ${due > 1 ? 'These doses' : 'This dose'} may already be logged there.`);
+    document.getElementById('med-confirm-note').replaceChildren(...lines.map((line) => {
+        const note = _medsEl('div', 'wg-note wg-note--info');
+        note.append(_medsIcon('info'), _medsEl('span', 'wg-note__body', line));
+        return note;
+    }));
+}
+
 // Every confirm acts only on the sheet's own checked doses by explicit occId
 // (bd med-wi09.2); an unchecked or absent slot-mate is never touched.
 // states (edit mode): each dose's current projection state, index-aligned —
@@ -2130,6 +2215,7 @@ function showMedicationConfirmModal(ids, names, scheduledAt, mode = 'confirm', i
         intakeIds,
     });
 
+    _setMedConfirmView('doses');
     window.ModalManager.medConfirm.open();
 
     const eyebrowEl = document.getElementById('med-confirm-eyebrow');
@@ -2140,16 +2226,10 @@ function showMedicationConfirmModal(ids, names, scheduledAt, mode = 'confirm', i
     const snoozeBtn = document.getElementById('med-confirm-snooze-btn');
     const skipBtn = document.getElementById('med-confirm-skip-btn');
 
-    let timeStr = scheduledAt;
-    try {
-        const d = new Date(scheduledAt);
-        timeStr = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    } catch (_) { /* keep raw */ }
-
     // The eyebrow names the action, the title names the slot (or the med
     // being logged) — they never repeat each other.
     eyebrowEl.textContent = MED_CONFIRM_EYEBROW[mode] || MED_CONFIRM_EYEBROW.confirm;
-    titleEl.textContent = mode === 'log_past' ? (names[0] || '') : String(timeStr || '');
+    titleEl.textContent = mode === 'log_past' ? (names[0] || '') : _medConfirmSlot(scheduledAt);
 
     // "Time taken": edit / log_past start at the given time (edit = the dose's
     // taken_at), confirm starts at now and sends taken_at only once the user

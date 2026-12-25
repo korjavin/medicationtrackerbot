@@ -29,6 +29,7 @@ function isLocalNotificationsDevice() {
 }
 
 function handleDeepLinks() {
+    endMedsReminderCheck(); // a newer link: the reminder still being checked must not open over it
     // Path-based deep links: /bp_add, /weight_add
     const deepLinkRoutes = {
         '/bp_add': { tab: 'bp', open: showBPRecordModal },

@@ -564,18 +564,18 @@ describe('cloud shim contract — intake state machine (web/domain/medintake.js)
         }
     });
 
-    it('a reminder tap for a slot already fully logged opens no sheet and changes nothing', async () => {
+    it('a reminder tap for a slot already fully logged says so, offers no Take and changes nothing', async () => {
         reminderTapEnv('TAKEN', 'TAKEN');
         const { window, document } = env;
         globalThis.fetch = vi.fn().mockResolvedValue({ ok: true });
         try {
-            const toast = vi.spyOn(window, 'safeToast').mockImplementation(() => null);
             const modal = vi.spyOn(window, 'showMedicationConfirmModal');
+            const note = document.getElementById('med-confirm-note');
 
             window.handleDeepLinks();
-            await waitFor(() => toast.mock.calls.length > 0);
+            await waitFor(() => note.textContent);
 
-            expect(toast).toHaveBeenCalledWith('Already logged — nothing left to take for this reminder.', 'info');
+            expect(note.textContent).toMatch(/^All doses for this reminder are already logged:Metformin · taken .+Aspirin · taken /);
             expect(modal).not.toHaveBeenCalled();
             expect(document.querySelectorAll('#med-confirm-list .med-confirm-check').length).toBe(0);
             expect(await stateOf(window)).toEqual({ a: 'TAKEN', b: 'TAKEN', stockA: 5, stockB: 5 });
@@ -607,11 +607,11 @@ describe('cloud shim contract — intake state machine (web/domain/medintake.js)
             await window.apiCall(`/api/doses?at=${encodeURIComponent(slotIso)}`);
             expect(await doseA()).toEqual(answered);
 
-            const toast = vi.spyOn(window, 'safeToast').mockImplementation(() => null);
             const modal = vi.spyOn(window, 'showMedicationConfirmModal');
+            const note = window.document.getElementById('med-confirm-note');
             window.handleDeepLinks(); // the push's tap target
-            await waitFor(() => toast.mock.calls.length > 0);
-            expect(toast).toHaveBeenCalledWith('Already logged — nothing left to take for this reminder.', 'info');
+            await waitFor(() => note.textContent);
+            expect(note.textContent).toContain('All doses for this reminder are already logged:');
             expect(modal).not.toHaveBeenCalled();
             expect(await doseA()).toEqual(answered);
 

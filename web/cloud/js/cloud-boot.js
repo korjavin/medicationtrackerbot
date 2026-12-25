@@ -846,13 +846,14 @@ window.MedTrackerCloudReady = (async function boot() {
         // resolve now and sync catch up in the background. Failures here degrade
         // in place and are logged — they must NOT redirect to /unlock (the vault
         // is already unlocked). The IIFE closes just before the outer catch.
+        //
+        // A tapped dose reminder asks the account what the other devices logged
+        // before it offers Take (bd med-mjlb; app.js pullForReminder): true =
+        // the mirror is current. Set before the boot resolves, so before the tap
+        // is routed.
+        window.MedTrackerCloud.pullFresh = () => requestFreshDrain(ctx);
         void (async () => {
-        // A reminder deeplink that finds no dose at its slot re-reads once
-        // after this pull before it calls the reminder out of date (bd
-        // med-wi09.4): an edit synced from another device may not be local yet.
-        const pulled = Promise.resolve(pullOnOpen(ctx));
-        if (window.MedTrackerCloud) window.MedTrackerCloud.pulled = pulled.then(() => {}, () => {});
-        await pulled;
+        await pullOnOpen(ctx);
         // The two passes below rewrite existing rows as ordinary ops. Not while
         // an import waits here, in this tab or another (bd med-y5xo): the row
         // would stay in the account after the import itself was dropped for it.

@@ -627,6 +627,7 @@ function bindNotificationControls() {
 
 
         bindClick('med-confirm-dismiss-btn', () => closeMedicationConfirmModal());
+        bindClick('med-confirm-close-btn', () => closeMedicationConfirmModal());
         // NOTE: the action button (med-confirm-action-btn) is intentionally NOT
         // bound here. showMedicationConfirmModal() assigns its handler per mode via
         // actionBtn.onclick (confirm → confirmSelectedMedications, edit →
@@ -849,39 +850,46 @@ async function resolvePushMedications(ids) {
     return ids.map((id) => byId.get(String(id))).filter((m) => m && !m.archived);
 }
 
+// How long a tapped reminder waits for the account. Then the take sheet opens
+// as it is: better one ring too many than a sheet that never opens (bd med-mjlb).
+// ponytail: one fixed limit, tune if phones show it too short.
+const REMINDER_PULL_WAIT_MS = 3000;
+
+// Fetches what other devices logged. Resolves true once this mirror is current,
+// false offline, on a failed or paused sync, or at the limit. null without an
+// account: there is nothing to ask.
+function pullForReminder() {
+    const cloud = window.MedTrackerCloud;
+    if (!cloud) return null;
+    return Promise.race([
+        Promise.resolve(cloud.pullFresh?.()).then((current) => current === true, () => false),
+        new Promise((resolve) => setTimeout(resolve, REMINDER_PULL_WAIT_MS, false)),
+    ]);
+}
+
 // Each med's dose at exactly the reminder's slot (bd med-wi09.4), read off the
-// one dose projection (stored ∪ regenerated ∪ forecast): 'logged' (TAKEN/
-// SKIPPED — a tap after the dose was taken elsewhere must not offer it again),
-// 'due', or 'gone' — no dose of that med at that instant any more (a tz change
-// or schedule edit moved it), which lands on MT6 instead of guessing a
-// neighbour. An unreadable projection counts as due: the sheet acts on exact
-// ids only, so it cannot hit a neighbour either. A 'gone' verdict is re-read
-// once after the boot sync pull: an edit made on another device may not be in
-// this mirror yet on a cold start.
-async function slotStates(meds, scheduled) {
+// one dose projection (stored ∪ regenerated ∪ forecast): 'taken' / 'skipped'
+// (a tap after the dose was logged must not offer it again), 'due', or 'gone' —
+// no dose of that med at that instant any more (a tz change or schedule edit
+// moved it), which lands on MT6 instead of guessing a neighbour. An unreadable
+// projection counts as due: the sheet acts on exact ids only, so it cannot hit
+// a neighbour either.
+async function slotDoses(meds, scheduled) {
     const slotMs = Date.parse(scheduled);
-    const states = new Map(meds.map((m) => [m, 'due']));
-    if (!Number.isFinite(slotMs)) return states;
-    const read = async () => {
+    let rows = null;
+    if (Number.isFinite(slotMs)) {
         try {
             // ?at= reads lineage-safe in the domain (dosesAtInstant).
-            const rows = await apiCall(`/api/doses?at=${encodeURIComponent(new Date(slotMs).toISOString())}`);
-            return Array.isArray(rows) ? rows : null;
-        } catch (_) { return null; }
-    };
-    let rows = await read();
-    const missing = (list) => meds.some((m) => !list.some((r) => r && String(r.medId) === String(m.id)));
-    const pulled = window.MedTrackerCloud && window.MedTrackerCloud.pulled;
-    if (rows && missing(rows) && pulled) {
-        await pulled;
-        rows = await read();
+            rows = await apiCall(`/api/doses?at=${encodeURIComponent(new Date(slotMs).toISOString())}`);
+        } catch (_) { /* unreadable: due */ }
     }
-    if (!rows) return states;
-    for (const m of meds) {
-        const row = rows.find((r) => r && String(r.medId) === String(m.id));
-        states.set(m, !row ? 'gone' : row.state === 'taken' || row.state === 'skipped' ? 'logged' : 'due');
-    }
-    return states;
+    return meds.map((med) => {
+        if (!Array.isArray(rows)) return { med, state: 'due' };
+        const row = rows.find((r) => r && String(r.medId) === String(med.id));
+        if (!row) return { med, state: 'gone' };
+        const logged = row.state === 'taken' || row.state === 'skipped';
+        return { med, state: logged ? row.state : 'due', takenAt: row.takenAt };
+    });
 }
 
 function handlePushAction(action, params) {
@@ -892,8 +900,14 @@ function handlePushAction(action, params) {
         // Intake ids are opaque strings (intake-<medId>-<slotUnix>): never
         // coerce them to numbers.
         const intakeIds = params.get('intake_ids') ? params.get('intake_ids').split(',').filter(Boolean) : [];
+        const fromReminder = ids.length > 0 && !names.length;
+        // Asked right at the tap, with the sheet open and saying so (bd med-mjlb).
+        const pull = fromReminder ? pullForReminder() : null;
+        const check = pull && showMedsReminderCheck(scheduled);
 
         setTimeout(async () => {
+            let logged = [];
+            let current = null;
             // A cloud reminder deeplink carries ids only (bd med-9d1a — names
             // are PII and the vault has them): resolve them here, dropping meds
             // deleted or archived since the reminder was scheduled, and those
@@ -902,46 +916,44 @@ function handlePushAction(action, params) {
             // absent from the sheet is never touched. A med with no dose at
             // that exact instant any more is never offered — when nothing else
             // is due the tap lands on the MT6 out-of-date note instead.
-            const fromReminder = ids.length > 0 && !names.length;
             if (fromReminder) {
-                let live = await resolvePushMedications(ids);
-                // On a cold start a med added on another device may not be in
-                // this mirror until the boot sync pull lands: resolve again
-                // after it before calling any med gone.
-                const pulled = window.MedTrackerCloud && window.MedTrackerCloud.pulled;
-                if (pulled && (!live || live.length < ids.length)) {
-                    await pulled;
-                    live = await resolvePushMedications(ids);
-                }
-                if (live && !live.length) {
-                    switchTab('meds');
-                    safeToast('That medication is no longer in your list.', 'info');
-                    return;
-                }
-                if (live) {
-                    const states = await slotStates(live, scheduled);
-                    const due = live.filter((m) => states.get(m) === 'due');
-                    const gone = live.find((m) => states.get(m) === 'gone');
-                    if (!due.length && gone) {
-                        showMedsReminderOutOfDate({ medId: gone.id, scheduled });
+                current = await pull;
+                const live = await resolvePushMedications(ids);
+                const doses = live ? await slotDoses(live, scheduled) : null;
+                // Closed, or replaced by another tap, meanwhile: stay out.
+                if (check && !isMedsReminderCheckOpen(check)) return;
+                if (doses) {
+                    const due = doses.filter((d) => d.state === 'due');
+                    const gone = doses.find((d) => d.state === 'gone');
+                    logged = doses.filter((d) => d.state === 'taken' || d.state === 'skipped');
+                    if (!due.length && (gone || !logged.length)) {
+                        if (check) closeMedicationConfirmModal();
+                        if (gone) {
+                            showMedsReminderOutOfDate({ medId: gone.med.id, scheduled });
+                        } else {
+                            switchTab('meds');
+                            safeToast('That medication is no longer in your list.', 'info');
+                        }
                         return;
                     }
                     if (!due.length) {
-                        // Belt-and-braces (bd med-cnez): the refusal just read the
+                        // Belt-and-braces (bd med-cnez): the answer just read the
                         // projection, so recount the badge off the same local
                         // data. No known product writer skips the data event;
                         // the trigger seen was a QA harness write without one.
                         window.AppNav?.refreshMedsBadge();
-                        safeToast('Already logged — nothing left to take for this reminder.', 'info');
+                        showMedsReminderLogged(logged, scheduled);
                         return;
                     }
-                    ids = due.map((m) => m.id);
-                    names = due.map((m) => m.name);
+                    ids = due.map((d) => d.med.id);
+                    names = due.map((d) => d.med.name);
                 }
             }
             showMedicationConfirmModal(ids, names, scheduled, 'confirm', intakeIds);
+            if (!fromReminder) return;
+            showMedsReminderNotes({ logged, unchecked: current === false, due: ids.length });
             // Kit RD3 (med-mt0l, med-5vy0): once per device, Generic pref, both modes.
-            if (fromReminder) window.NotifyPermission?.reminderHint(document.getElementById('med-confirm-hint'));
+            window.NotifyPermission?.reminderHint(document.getElementById('med-confirm-hint'));
         }, 500);
     } else if (action === 'workout_start') {
         // Coerce to Number — cached workout_next.session.id is numeric, and
