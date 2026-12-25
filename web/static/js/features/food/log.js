@@ -880,6 +880,9 @@ function setFoodStatsPeriod(period) {
     loadFoodLogs();
 }
 
+// Number of the read of the Food list last started / last drawn, as on Today.
+let _foodListReads = { started: 0, drawn: 0 }; // module-state: order of the Food list's reads
+
 async function loadFoodLogs() {
     const list = document.getElementById('food-list');
 
@@ -903,18 +906,24 @@ async function loadFoodLogs() {
     // mirrors the always-fetch-both shape; the macros toggle reads from
     // the same cache without invalidating it.
     const cacheKey = `food_${dateStr}_v2`;
+    const began = ++_foodListReads.started;
+    let mine = began;
     let cached = await window.DataStore.getCached(cacheKey);
     // The day changed meanwhile: these rows must not stand under another date.
     const left = () => dateFilter.value !== dateStr;
     if (left()) return;
+    // A newer read is on screen: nothing older goes over it, no cached day and no
+    // skeleton either (bd med-4g8q).
+    const overtaken = () => mine < _foodListReads.drawn;
     const paint = (day) => {
-        if (left()) return;
+        if (left() || overtaken()) return;
+        _foodListReads.drawn = mine;
         _renderFoodData(day.groups, day.weekStats, window.FoodLog.macrosRange, dateStr);
         renderFoodDayStatus(day.incomplete === true);
     };
     if (cached) {
         paint(cached);
-    } else {
+    } else if (!overtaken()) {
         list.replaceChildren(createSkeleton('row', 3));
     }
 
@@ -930,6 +939,7 @@ async function loadFoodLogs() {
     // One save starts several of these loads: through DataStore an older one is
     // neither cached nor drawn over a newer one or a pending write (bd med-4g8q).
     // The tag evicts the row with `invalidateTags(['food'])`, like `food_<date>_day`.
+    mine = ++_foodListReads.started; // a new read: it may be newer than what was drawn since
     await window.DataStore.loadSWR({
         key: cacheKey,
         tags: ['food'],
@@ -958,7 +968,8 @@ async function loadFoodLogs() {
         onFresh: paint,
         onError: (e) => {
             console.error(e);
-            if (!cached && !left()) {
+            // Not over a day drawn since this load began, however late its read failed.
+            if (!cached && !left() && _foodListReads.drawn < began) {
                 list.replaceChildren(createErrorState('Failed to load food logs.', () => loadFoodLogs()));
             }
         }

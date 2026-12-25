@@ -454,6 +454,99 @@ describe('Food list: an older load never replaces a newer one', () => {
         expect.soft(cachedNames()).toEqual(['Toast', 'Soup']);
     });
 
+    // The cache is read first too, and its answer can come late (bd med-4g8q).
+    it.each([['the load\'s first', 1], ['the load\'s second', 2]])('%s cache read, answered after a newer load has drawn, draws nothing', async (_n, nth) => {
+        const api = window.MedTrackerDB.ApiCache;
+        const get = api.get;
+        const gate = deferred();
+        const begun = deferred();
+        let n = 0;
+        if (nth === 2) cache.delete(KEY); // the row comes up between the two
+        api.get = async (key) => {
+            if (key !== KEY || ++n !== nth) return get(key);
+            const old = nth === 2 ? { groups: groupsOf([meal(1, 'Toast', 130)]), weekStats: null, incomplete: false } : structuredClone(cache.get(KEY));
+            begun.resolve();
+            await gate.promise;
+            return old;
+        };
+        const old = window.loadFoodLogs();
+        await begun.promise;
+        await save('Soup', 321);
+        await vi.waitFor(() => expect(rows()).toEqual(['Toast', 'Soup']));
+        await settle();
+        hold = () => new Promise(() => {}); // no later read repairs the screen
+        gate.resolve();
+        await Promise.race([old, settle()]);
+        expect.soft(rows()).toEqual(['Toast', 'Soup']);
+        expect.soft(kcal()).toBe('451');
+    });
+
+    it.each(['waits', 'fails'])('nothing cached: an older load whose read %s puts neither skeleton nor error over what a newer one drew', async (read) => {
+        const api = window.MedTrackerDB.ApiCache;
+        const get = api.get;
+        const gate = deferred();
+        const begun = deferred();
+        let n = 0;
+        api.get = async (key) => {
+            if (key !== KEY || ++n > 1) return get(key);
+            begun.resolve();
+            await gate.promise;
+            return null;
+        };
+        const old = window.loadFoodLogs();
+        await begun.promise;
+        await save('Soup', 321);
+        await vi.waitFor(() => expect(rows()).toEqual(['Toast', 'Soup']));
+        await settle();
+        cache.delete(KEY); // evicted since: the older load finds nothing cached the second time either
+        hold = read === 'waits' ? () => new Promise(() => {}) : () => Promise.reject(new Error('read failed'));
+        const failed = vi.spyOn(console, 'error').mockImplementation(() => {});
+        gate.resolve();
+        await (read === 'fails' ? old : settle());
+        expect(failed).toHaveBeenCalledTimes(read === 'fails' ? 1 : 0); // onError has run
+        expect(rows()).toEqual(['Toast', 'Soup']);
+    });
+
+    // The order traced on an iPhone: the list answers come old, old, new, new, new,
+    // but a run that got an old one ends last, on a step between answer and drawing.
+    it.each(['week totals', 'cache write'])('old answers first, new ones after, the old run\'s %s ends last: the new list stays', async (step) => {
+        const gate = deferred();
+        const answers = [];
+        let slow = true;
+        let held = 0;
+        const wait = async () => { held += 1; await gate.promise; };
+        const inner = window.apiCall;
+        window.apiCall = async (url, ...rest) => {
+            const v = await inner(url, ...rest);
+            if (url.startsWith('/api/food/log?')) answers.push(v.length === 1 ? 'old' : 'new');
+            if (url.startsWith('/api/food/stats') && slow && step === 'week totals') await wait();
+            return v;
+        };
+        const api = window.MedTrackerDB.ApiCache;
+        const set = api.set;
+        api.set = async (key, v) => {
+            await set(key, v);
+            if (key === KEY && slow && step === 'cache write') await wait();
+        };
+        const first = window.loadFoodLogs();
+        await vi.waitFor(() => expect(held).toBe(1));
+        await window.DataStore.invalidateByTag('food'); // or the next load would share this read
+        const second = window.loadFoodLogs();
+        await vi.waitFor(() => expect(held).toBe(2));
+        await window.DataStore.invalidateByTag('food');
+        slow = false;
+        stored[day()] = [...stored[day()], meal(2, 'Soup', 321)];
+        for (let i = 0; i < 3; i += 1) await window.loadFoodLogs();
+        expect(answers).toEqual(['old', 'old', 'new', 'new', 'new']);
+        expect(rows()).toEqual(['Toast', 'Soup']);
+        gate.resolve();
+        await Promise.all([first, second]);
+        await settle();
+        expect.soft(rows()).toEqual(['Toast', 'Soup']);
+        expect.soft(kcal()).toBe('451');
+        expect.soft(cachedNames()).toEqual(['Toast', 'Soup']);
+    });
+
     it('two quick saves: the read of the first, answered last, does not drop the second', async () => {
         const first = holdNextRead();
         await save('Soup', 321);

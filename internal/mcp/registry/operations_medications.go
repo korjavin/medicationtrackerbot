@@ -223,14 +223,15 @@ output({"deleted": 7})`,
   "required": ["medication_id", "taken_at"],
   "properties": {
     "medication_id": {"type": "integer", "description": "Medication to log against"},
-    "taken_at":      {"type": "string", "description": "RFC3339 timestamp the dose was taken"}
+    "taken_at":      {"type": "string", "description": "RFC3339 timestamp the dose was taken"},
+    "extra":         {"type": "boolean", "description": "true: the person clearly said that this was an extra dose, or no planned dose fits. Required for a medication with planned doses; as-needed medications don't need it"}
   }
 }`),
-			Description:     "Record a single past medication intake. SIDE EFFECTS: decrements inventory_count and emits a change event. Use for retroactive logging only — to add future doses, use medications.create with a schedule instead. Find the medication_id via medications.list first.",
+			Description:     "Record a single dose of an as-needed medication, or an extra dose of one with planned doses. SIDE EFFECTS: decrements inventory_count and emits a change event. To add future doses, use medications.create with a schedule instead. Find the medication_id via medications.list first. For a medication with planned doses it is refused and nothing is saved unless the call has \"extra\": true. To record a planned dose, also a past one, use medications.doses.act with action \"take\" on the dose from medications.doses.list.",
 			ResponseSummary: "IntakeLog object with id, medication_id, scheduled_at, taken_at, status.",
 			Example: `result = api.call(
     "medications.log_past",
-    body={"medication_id": 1, "taken_at": "2026-04-29T08:05:00Z"},
+    body={"medication_id": 1, "taken_at": "2026-04-29T08:05:00Z", "extra": True},
 )
 output(result)`,
 		},
