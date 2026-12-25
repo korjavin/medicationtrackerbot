@@ -1251,8 +1251,12 @@ Claude Desktop ──stdio── cmd/mcpshim ──wss:// ciphertext ──► c
   `medications.update` changes only the fields it is sent (bd med-f840). `null` clears `start_date`, `end_date`
   and `pack_size`, and for `inventory_count` stops tracking; for any other field it is the same as left out, and
   so is an empty text in any field, also in `medications.create` (bd med-6479, med-lfmh). Only an empty dosage is stored, because the editor may clear it.
-  One date that does not fit the kept other one is refused, and so is a schedule that is not a string, also in
-  `medications.create`: the operation's schema only warns. The answer is
+  One date that does not fit the kept other one is refused. Both operations also refuse a new schedule that does
+  not say plainly when to ring (bd med-8tj5, `checkedSchedule` in `web/domain/medschedule.js`; the operation's
+  schema only warns): one bad time or day, a missing type, `daily` with only some days or `as_needed` with times refuses the whole write,
+  and so does an empty or missing schedule in `medications.create`. `9:00` and `09:00:00` are stored as `09:00`.
+  The stored schedule sent back unchanged is accepted whatever it is, so an old one can still be archived; import
+  and sync do not go through this check. The answer is
   `{status, changed: [{field, old, new}], inventory_count}`, with an empty `changed` when nothing changed and the
   stock as it is now (`null` = not tracked). The app's own pages send every field.
   A write whose `taken_at` or `measured_at` is more than five minutes ahead is refused and stores nothing,

@@ -151,19 +151,33 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
         }
     });
 
-    afterEach(() => {
+    afterEach(async () => {
         vi.useRealTimers(); // a test that failed under fake ones must not hang the rest
-        closePage();
-        vi.restoreAllMocks();
-        vi.unstubAllGlobals();
+        try {
+            await closePage();
+        } finally {
+            vi.restoreAllMocks();
+            vi.unstubAllGlobals();
+        }
     });
 
-    function closePage() {
-        onLocalStoreGone(null); // the module outlives the page here; a real page's dies with it
-        allowStores(); // so does the factory
-        cancelReminderRecompute({ accountId: 'local' });
-        env?.cleanup();
-        env = null;
+    // The screen of a loss draws only once it knows what the app's log can bring
+    // back, and again after a try that failed. A closed page has nothing to draw
+    // on, so it closes after that, or once the page is about to go (bd med-g3t9).
+    const drawn = () => {
+        const title = env.window.document.querySelector('.wg-held h1')?.textContent;
+        return (!!title && title !== 'Bringing your records back') || shell.locked || reload.mock.calls.length + restarts().length > 0;
+    };
+    async function closePage() {
+        try {
+            if (env && verdict === 'lost') await vi.waitFor(() => expect(drawn(), 'the loss screen is drawn').toBe(true), { timeout: 5000 });
+        } finally {
+            onLocalStoreGone(null); // the module outlives the page here; a real page's dies with it
+            allowStores(); // so does the factory
+            cancelReminderRecompute({ accountId: 'local' });
+            env?.cleanup();
+            env = null;
+        }
     }
 
     // Outside boot(): vitest never lets go of a vi.fn, and one made there would
@@ -182,7 +196,8 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
     // normal start, the app is ready.
     // left: in local storage, by an earlier page.
     async function boot(left = {}) {
-        closePage();
+        await closePage();
+        verdict = null;
         writes.length = 0;
         shell.calls.length = 0;
         const { replace, schedule, permission, safeToast, ...mocks } = pageMocks();
@@ -267,7 +282,7 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
         await appLog.sent(); // a write of this page must not land in the next one's `writes`
     }
     async function loseDatabase() {
-        closePage();
+        await closePage();
         await deleteDb();
     }
     // Held: the app never becomes ready and has no API, whatever wakes the page.
@@ -310,7 +325,8 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
         env = null;
         await boot();
         await expectHeld('lost');
-        first.cleanup();
+        await closePage();
+        env = first; // closed after the test
     });
 
     it('a lost database holds the page even when the shell cannot store "lost"', async () => {
@@ -1014,7 +1030,7 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
             let seen;
             async function lostWithLog(change = () => {}, left) {
                 await withRecords();
-                closePage();
+                await closePage();
                 await deleteDb({ before: true }); // the log stays
                 change(appLog.log);
                 await boot(left);
@@ -1836,7 +1852,7 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
             it('a page opens one database, once: start, saves, feedback, its retry, online and back in front', async () => {
                 canRestart();
                 await withRecords();
-                closePage();
+                await closePage();
                 dropCachedDb();
                 const factory = Object.getPrototypeOf(indexedDB);
                 const opened = vi.spyOn(factory, 'open');
@@ -1890,7 +1906,7 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
                 ];
                 async function firstFails(fail) {
                     await withRecords();
-                    closePage();
+                    await closePage();
                     dropCachedDb();
                     fail();
                     const opened = vi.spyOn(Object.getPrototypeOf(indexedDB), 'open');
@@ -2122,7 +2138,7 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
                 expect(await recomputeState()).toBe(false);
                 expect(opened).not.toHaveBeenCalled();
                 feedback.__resetDrainForTest();
-                closePage();
+                await closePage();
                 shell.on['app.restart'] = () => { throw new Error('forbidden'); };
                 await boot();
                 forceCloseDatabase(await handle());
@@ -2280,7 +2296,7 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
                 shell.restarts = 2;
                 forceCloseDatabase(db);
                 await vi.waitFor(() => expect(restarts()).toHaveLength(1));
-                closePage();
+                await closePage();
                 dropCachedDb(); // a new process has none
                 shell.call.mockClear();
                 const opens = countOpens();
@@ -2466,7 +2482,7 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
                     return () => count;
                 }
                 async function lose() { // the log stays
-                    closePage();
+                    await closePage();
                     dropCachedDb();
                     await deleteDb({ before: true });
                 }
@@ -2579,8 +2595,8 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
                     expect(opens()).toBe(1); // the start's own
                     expect(reload).not.toHaveBeenCalled();
                     expect(held().querySelector('h1').textContent).toBe('Bringing your records back');
+                    await closePage();
                     shell.call.mockClear();
-                    closePage();
                     dropCachedDb();
                     await bootRestarted();
                     await expectHeld('lost');
@@ -2913,7 +2929,7 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
             ['nothing', 'late', 'records', 'start', 'runs', 'has-data'],
         ])('%s, %s, store %s: %s, %s', async (answer, when, store, expected, then, after) => {
             await withRecords();
-            if (store === 'empty') await loseDatabase(); else closePage();
+            if (store === 'empty') await loseDatabase(); else await closePage();
             const isState = ['none', 'has-data', 'lost'].includes(answer);
             shell.state = isState ? answer : 'has-data';
             let send;
@@ -3052,7 +3068,7 @@ describe('local-only mode lost database (med-4kmt.2)', () => {
     }
     async function reopenStore() {
         const { dropCachedDb } = await import('../../../cloud/js/localdb.js');
-        closePage();
+        await closePage();
         dropCachedDb();
     }
 

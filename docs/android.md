@@ -483,7 +483,12 @@ section, url}`, the last one the "Open the app to keep reminders running" notice
   those seconds still rings once here. Without notifications it stores the rows and arms
   nothing; without *Alarms & reminders* the alarm is inexact (see Direct
   Boot below) and `schedule` still answers 0. Granting either later re-arms,
-  as do a reboot and an app update (alarms survive neither). Notifications post on the high-importance
+  as do a reboot and an app update (alarms survive neither). An update also empties
+  the shade (bd med-7o4h): the new version's first process, which Android starts by itself, puts back the
+  reminders with a tag that were in it (`shown` in the reminders file), silently and once per
+  update (`restoredFor`). A swipe, a tap, a button and the page's `openTags` take one off that list. The first
+  update from 1.0, which kept no such list, goes by the stored rows that rang since the boot, a week back at most (as long as the page keeps a dose open): it may
+  bring back one swiped away, and misses one whose row a later list from the page has dropped. Notifications post on the high-importance
   **Reminders** channel; switching that channel off counts as `denied`, and
   Enable opens its settings.
 - **Battery use "Restricted" (bd med-nt9p.78):** Android then holds the alarm
@@ -1468,6 +1473,13 @@ for a list before the ring, the script holds the open page's list back and hands
 at a fixed time, so a slow emulator meets them too. Each try is one line of events from the shell's log in clock order, and
 `ORDERS` in the script says which order a case needs; a try in another order is made
 again (`results.reminderDueStart.tries`).
+
+**`update-reminders`** (bd med-7o4h; dispatch alone): real updates with a dose reminder in the
+shade and the app not opened. The workflow builds 1.0 twice from its own source and this tree twice.
+1.0 over 1.0 is the control: the shade is empty afterwards. This version over 1.0, and the next over
+this one, put the reminder back once, silently, the latter also after the app was opened without
+taking the dose; one taken, cleared from the shade, tapped or snoozed stays away
+(`results.updateReminders.shades`; `dismissed` says whether the swipe worked or it took *Clear all*).
 
 **`extra-dose-not-taken`** (bd med-25pa; dispatch alone): an extra dose, logged by
 hand, is set to "Not taken" on the Meds timeline before or after a planned dose of the
