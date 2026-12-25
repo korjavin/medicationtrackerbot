@@ -3496,3 +3496,162 @@ describe('cloud-boot local → cloud move pickup (med-nt9p.32.18)', () => {
     expect(call.mock.calls.filter(([op]) => op === 'local.erase')).toHaveLength(1);
   });
 });
+
+// bd med-mjlb: a dose reminder tapped on the phone asks the account first. The
+// real cloud-boot, sync.js, apishim and page on this device; the dose is
+// answered on another device this one has not heard from yet.
+describe('a reminder tap for a dose answered on another device (med-mjlb)', () => {
+  const SLOT = Math.floor((Date.now() - 60 * 60 * 1000) / 60000) * 60;
+  const slotIso = new Date(SLOT * 1000).toISOString();
+  const link = (ids) => `/?action=medication_confirm&ids=${encodeURIComponent(ids)}&scheduled=${encodeURIComponent(slotIso)}`;
+  let server;
+  let ctx;
+  let env;
+
+  beforeEach(async () => {
+    allowConsoleNoise();
+    server = syncServer();
+    ctx = await fixtureAccount();
+  });
+  afterEach(async () => {
+    env?.cleanup();
+    env = null;
+    vi.unstubAllGlobals();
+    vi.resetModules();
+  });
+
+  const router = async (dev) => {
+    dev.use();
+    return (await import('../apishim.js')).createApiRouter(ctx, { rxnorm: null });
+  };
+  // This phone, synced once with both doses due, then closed.
+  async function phoneWithDueDoses(names = ['Candecor']) {
+    const phone = await device(server, ctx);
+    const now = Date.now();
+    for (const [i, name] of names.entries()) {
+      await phone.sync.writeRecord(ctx, 'medication', { recordId: i + 1, clientTs: now, deleted: false, name, dosage: '5mg', schedule: JSON.stringify({ type: 'as_needed' }), archived: false, supplement: false, start_date: null, end_date: null, created_at: slotIso });
+      await phone.sync.writeRecord(ctx, 'intake', { recordId: `intake-${i + 1}-${SLOT}`, clientTs: now, deleted: false, medication_id: i + 1, scheduled_at: slotIso, status: 'PENDING', taken_at: null });
+    }
+    await phone.sync.pullOnOpen(ctx);
+    return phone;
+  }
+  async function elsewhere(...acts) {
+    const other = await device(server, ctx);
+    await other.sync.pullOnOpen(ctx);
+    const call = await router(other);
+    for (const [action, ...ids] of acts) {
+      await call('/api/doses/act', 'POST', { action, occ_ids: ids.map((id) => `intake-${id}-${SLOT}`) });
+    }
+    await other.sync.pullOnOpen(ctx);
+  }
+  // The app opened on `phone` by a tap on the reminder; each pull takes pullMs.
+  // unlockMs: the shell hands the tap over while the vault still opens that long.
+  async function open(phone, { pullMs = 800, ids = '1', unlockMs = 0 } = {}) {
+    const answer = server.fetch;
+    const slow = async (u, init) => {
+      if (String(u).includes('/api/sync/ops') && init?.method !== 'POST') await new Promise((r) => setTimeout(r, pullMs));
+      return answer(u, init);
+    };
+    const { sync, use } = await device({ fetch: slow }, ctx, phone.idb);
+    const shim = await import('../apishim.js');
+    env = loadFrontendEnv({ url: `https://acct.example.test${link(ids)}` });
+    const { window } = env;
+    const modules = {
+      'unlock.js': { warmUnlock: async () => { if (unlockMs) await new Promise((r) => setTimeout(r, unlockMs)); return ctx; } },
+      'apishim.js': { ...shim, installApiShim: (c, opts) => shim.installApiShim(c, { ...opts, win: window, rxnorm: null, registerEgress: async () => null }) },
+      'sync.js': sync,
+      '/domain/vault.js': realVault,
+    };
+    const __imp = (spec) => {
+      const key = spec.replace('/js/', '');
+      return key in modules ? Promise.resolve(modules[key]) : Promise.reject(new Error(`not in this test: ${spec}`));
+    };
+    // eslint-disable-next-line no-new-func
+    new Function('window', 'document', 'location', 'navigator', '__imp', SRC)(window, window.document, window.location, window.navigator, __imp);
+    if (unlockMs) window.handleDeepLinks();
+    await window.MedTrackerCloudReady;
+    return { window, sync, use, sheet: window.document.getElementById('med-confirm-modal') };
+  }
+  const offered = (sheet) => [...sheet.querySelectorAll('.med-confirm-check')].map((c) => c.textContent);
+
+  const answered = /Candecor was already taken at \d/;
+  const settled = (sheet, text) => vi.waitFor(() => expect(sheet.textContent).toMatch(text), { timeout: 6000 });
+  const isOpen = (sheet) => !sheet.classList.contains('hidden');
+
+  it('taken elsewhere, this phone cold and not synced: says so and offers no Take', async () => {
+    const phone = await phoneWithDueDoses();
+    await elsewhere(['take', 1]);
+    const { window, sheet } = await open(phone);
+    window.handleDeepLinks();
+    expect(isOpen(sheet)).toBe(true);
+    await settled(sheet, 'Checking if this is already logged…');
+    await settled(sheet, answered);
+    expect(offered(sheet)).toEqual([]);
+    expect(isOpen(sheet)).toBe(true);
+  });
+
+  it('tapped before the account is open in the page: checked all the same, no Take', async () => {
+    const phone = await phoneWithDueDoses();
+    await elsewhere(['take', 1]);
+    const { sheet } = await open(phone, { unlockMs: 200 });
+    await vi.waitFor(() => expect(sheet.querySelector('.med-confirm-check, .wg-med-confirm-modal__answer')).not.toBeNull(), { timeout: 6000 });
+    expect(offered(sheet)).toEqual([]);
+    await settled(sheet, answered);
+  });
+
+  it('the account opens later than the wait: the dose is offered with the line, never bare', async () => {
+    const phone = await phoneWithDueDoses();
+    await elsewhere(['take', 1]);
+    const { sheet } = await open(phone, { unlockMs: 4500 });
+    await settled(sheet, /Couldn't check your other devices\. This dose may already be logged there\./);
+  }, 15000);
+
+  it('taken elsewhere while this app was in the background: the same answer on a warm tap', async () => {
+    const phone = await phoneWithDueDoses();
+    const { window, sync, use, sheet } = await open(phone, { pullMs: 0 });
+    await vi.waitFor(() => expect(sync.pulledThisSession()).toBe(true));
+    await elsewhere(['take', 1]);
+    use();
+    window.handleDeepLinks();
+    await settled(sheet, answered);
+    expect(offered(sheet)).toEqual([]);
+  });
+
+  it('one taken, one skipped elsewhere: both named, no Take; only one logged: the other is offered below it', async () => {
+    const phone = await phoneWithDueDoses(['Candecor', 'Magnesium', 'Iron']);
+    await elsewhere(['take', 1], ['skip', 2]);
+    const { window, sheet } = await open(phone, { ids: '1,2', pullMs: 50 });
+    window.handleDeepLinks();
+    await settled(sheet, /All doses for this reminder are already logged:Candecor · taken [\d:]+.*Magnesium · skipped/);
+    expect(offered(sheet)).toEqual([]);
+
+    window.history.replaceState({}, '', link('1,2,3'));
+    window.handleDeepLinks();
+    await settled(sheet, /Already logged: Candecor \(taken [^)]+\), Magnesium \(skipped\)\./);
+    expect(offered(sheet)).toEqual([expect.stringContaining('Iron')]);
+    expect(sheet.textContent).not.toContain("Couldn't check");
+  });
+
+  it('moved elsewhere: the out-of-date note, no sheet', async () => {
+    const phone = await phoneWithDueDoses();
+    const other = await device(server, ctx);
+    await other.sync.pullOnOpen(ctx);
+    await other.sync.recordsPort(ctx).del('intake', `intake-1-${SLOT}`);
+    await other.sync.pullOnOpen(ctx);
+    const { window, sheet } = await open(phone);
+    const outOfDate = vi.spyOn(window, 'showMedsReminderOutOfDate').mockImplementation(() => {});
+    window.handleDeepLinks();
+    await vi.waitFor(() => expect(outOfDate).toHaveBeenCalledWith({ medId: 1, scheduled: slotIso }), { timeout: 6000 });
+    expect(isOpen(sheet)).toBe(false);
+  });
+
+  it('no answer from the server: Take as before, with a line that the other devices were not checked', async () => {
+    const phone = await phoneWithDueDoses();
+    await elsewhere(['take', 1]);
+    server.opsDown = true;
+    const { window, sheet } = await open(phone, { pullMs: 0 });
+    window.handleDeepLinks();
+    await settled(sheet, /Couldn't check your other devices\. This dose may already be logged there\./);
+    expect(offered(sheet)).toEqual([expect.stringContaining('Candecor')]);
+  });
+});
