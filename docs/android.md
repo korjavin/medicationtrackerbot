@@ -566,6 +566,10 @@ tap beside the button opens the app on Today.
   removed, or when the clock was set back. The row leaves once the press is on the queue's disk; until a
   newer list arrives the widget counts the dose as taken. A list of the same second as the page's acknowledgement does not end
   that; if it still has the dose open, the shell asks the live page for one more list a second later. A reminder of exactly those doses does not ring in the minute.
+- **Undo after such a silent reminder** (bd med-3p2h.9): the saved press keeps the row, and Undo puts it back among
+  the stored reminders as due now, so the reminders' own alarm rings it once, also after an app restart. Not when
+  the page has a reminder for those doses within the next minute (that one rings), nor when one of its
+  doses was taken elsewhere since (its text names that dose too; the rest waits for the next repeat). A phone restart ends the minute: the Take is handed over.
 - **Phone full at the end of the minute:** the press stays with its time, the row says "phone full, not
   saved yet" (past midnight too, and never "All done today" with it), and every later hand-over tries
   again. So does a Take that finds the queue at its 50: no other press is dropped for it, the row says "open the
@@ -587,6 +591,10 @@ tap beside the button opens the app on Today.
   other value, `null` included, refuses the list.
 - **Redraw without the app:** one inexact `setAndAllowWhileIdle` alarm at the next moment the frame
   changes, `TIMEZONE_CHANGED`, `TIME_SET`, and every 30 minutes as a backstop.
+- **Known limit, text size:** after a change of the phone's text size the widget keeps its old layout until the next
+  redraw (the next dose boundary, an app start or some 30 minutes); until then a name can be cut off above its Take button.
+- **Known limit, time zone:** a change of the phone's time zone in the Undo minute can leave the widget without a
+  usable list; the saved Take is then handed over at the next app start or 30-minute update, later than the minute but with the time of the tap.
 - **Colours** follow the phone's theme (`res/values*/widget.xml`); the app itself stays dark only.
 - **QA:** `android-qa` scenarios `today-widget` and `widget-take`, on the debug-only `QaWidgetHost` instead of a launcher.
 

@@ -780,6 +780,95 @@ class TodayWidgetTest {
         take()
         assertEquals(listOf("s:$noon"), rings("m", "other"))
     }
+    private val system get() = System.currentTimeMillis() / 1000
+    private val shade get() = c.getSystemService(NotificationManager::class.java).activeNotifications.map { it.tag }
+    private fun fire() = Notifications.Fire().onReceive(c, Intent())
+    private fun schedule(vararg rows: JSONObject) = Notifications.schedule(c, "a.test", JSONArray(rows.toList()), JSONArray().put("s:$noon"))
+    private fun emptyShade() = c.getSystemService(NotificationManager::class.java).cancelAll()
+
+    /** Take, and its reminder comes due in the minute (bd med-3p2h.9). Nothing in the shade yet. */
+    private fun silenced(vararg meds: String = arrayOf("m")) {
+        shadowOf(c.getSystemService(NotificationManager::class.java)).setNotificationsEnabled(true)
+        at(0)
+        put(0, *meds.map { it to "open" }.toTypedArray())
+        take()
+        schedule(reminder("s:$noon", system + 3, *meds))
+        fire()
+        assertEquals(emptyList<String>(), shade)
+        at(5)
+    }
+
+    @Test
+    fun undoBringsTheSilencedReminderBackOnceAlsoAfterARestart() {
+        // A list of the page behind the widget no longer has the past row; it may come before the Undo or right after it.
+        for ((before, after) in listOf<Pair<() -> Unit, () -> Unit>>({ } to { }, { restart() } to { restart() }, { schedule() } to { schedule() })) {
+            silenced()
+            before()
+            undo()
+            after()
+            val alarm = shadowOf(c.getSystemService(AlarmManager::class.java)).scheduledAlarms
+                .single { shadowOf(it.operation).savedIntent.component?.className == Notifications.Fire::class.java.name }
+            assertTrue("rings at once", alarm.triggerAtMs / 1000 <= system + 5)
+            fire()
+            assertEquals(listOf("s:$noon"), shade)
+            emptyShade()
+            fire()
+            undoAgainAndFire()
+            assertEquals("once", emptyList<String>(), shade)
+            Notifications.clear(c)
+            schedule()
+        }
+    }
+
+    private fun undoAgainAndFire() {
+        send(Intent(c, TodayWidget::class.java).setAction("com.example.medtracker.WIDGET_UNDO").putExtra("slot", noon).putExtra("at", noon * 1000))
+        fire()
+    }
+
+    @Test
+    fun aTakeThatStaysOrIsRepeatedKeepsTheReminderSilent() {
+        silenced()
+        at(60)
+        TodayWidget.refresh(c)
+        fire()
+        assertEquals("handed over", emptyList<String>(), shade)
+        Notifications.clear(c)
+        schedule()
+        silenced()
+        undo()
+        at(6)
+        take()
+        fire()
+        assertEquals("taken again before it rang", emptyList<String>(), shade)
+        at(66)
+        TodayWidget.refresh(c)
+        fire()
+        assertEquals(emptyList<String>(), shade)
+    }
+
+    @Test
+    fun undoRingsForNoDoseTakenElsewhereAndNotBesideAReminderAboutToRing() {
+        silenced("m", "n")
+        put(6, "m" to "taken", "n" to "open")
+        undo()
+        fire()
+        assertEquals("the text names a taken dose", emptyList<String>(), shade)
+        Notifications.clear(c)
+        schedule()
+        silenced()
+        schedule(reminder("s:$noon", system + 30, "m"))
+        undo()
+        fire()
+        assertEquals("the page's own rings in a moment", emptyList<String>(), shade)
+        Notifications.clear(c)
+        schedule()
+        silenced()
+        undo()
+        schedule(reminder("s:$noon", system + 30, "m")) // the page's own arrives before the ring
+        fire()
+        assertEquals(emptyList<String>(), shade)
+    }
+
     private fun rows() = c.createDeviceProtectedStorageContext().getSharedPreferences("reminders", Context.MODE_PRIVATE).getString("rows", "") ?: ""
 
     /** Archie 119407, 2: the wipe takes a saved Take along, also on a full phone; another vault's is void. */
