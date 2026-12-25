@@ -573,3 +573,65 @@ it('reports an upload that arrived when an entry was sent at the same moment', a
   expect(await flush).toBe(true);
   expect(await open(a, ctx)).toEqual(['bp-1', 'bp-file', 'bp-mine', 'bp-next']);
 });
+
+// The bump is stored, and before its answer an entry's push pulls past it.
+it('knows its own import again when an entry went past the announcement and the answer was lost', async () => {
+  const { server, ctx, a, fresh } = await setup();
+  let first = true;
+  vi.stubGlobal('fetch', async (url, init) => {
+    const res = await server.fetch(url, init);
+    if (first && init?.method === 'POST' && init.body.includes('importbump:')) {
+      first = false;
+      await a.sync.writeRecord(ctx, 'bp', bp('bp-mine'), undefined, { flush: false });
+      await a.sync.flushConfirmed(ctx);
+    }
+    return res;
+  });
+  server.loseSnapshotAnswer = true;
+  expect(await restore(a, ctx, 'bp-file')).toBe('retrying');
+  server.loseSnapshotAnswer = false;
+  expect(await open(a, ctx)).toEqual(['bp-1', 'bp-file', 'bp-mine']);
+  expect(await fresh()).toEqual(['bp-1', 'bp-file', 'bp-mine']);
+  a.use();
+  expect(server.bumps).toBe(1); // nor uploaded twice
+  expect(await a.sync.importWasOvertaken()).toBe(false);
+});
+
+it('the late answer to a push does not take back what another tab pulled meanwhile', async () => {
+  const { server, ctx, a, b } = await setup();
+  const tab2 = await device(server, ctx, a.idb);
+  let pulled = 0;
+  vi.stubGlobal('fetch', async (url, init) => {
+    const res = await server.fetch(url, init);
+    if (!pulled && init?.method === 'POST') {
+      pulled = 1;
+      await save(b, ctx, 'bp-2');
+      await open(tab2, ctx);
+      pulled = (await meta(tab2)).localLastSeq;
+      server.opsDown = true; // nothing pulls again afterwards
+    }
+    return res;
+  });
+  await a.sync.writeRecord(ctx, 'bp', bp('bp-mine'), undefined, { flush: false });
+  await a.sync.flushConfirmed(ctx);
+  expect(pulled).toBeGreaterThan(1);
+  expect((await meta(a)).localLastSeq).toBeGreaterThanOrEqual(pulled);
+});
+
+it('an import that waits stays when the saved state it was told of is gone', async () => {
+  const { server, ctx, a, b } = await setup();
+  server.opsDown = true;
+  expect(await restore(a, ctx, 'bp-file')).toBe('retrying');
+  server.opsDown = false;
+  expect(await restore(b, ctx, 'bp-b')).toBe('synced');
+  let loads = 0;
+  vi.stubGlobal('fetch', async (url, init) => {
+    if (!String(url).endsWith('/snapshot') || init?.method === 'POST') return server.fetch(url, init);
+    loads += 1;
+    if (loads > 5) throw new Error('pull goes round in a loop');
+    return new Response(null, { status: 204 });
+  });
+  expect(await open(a, ctx)).toEqual(['bp-1', 'bp-file']);
+  expect((await meta(a)).forceSnapshotPending).toBe(true);
+  expect(loads).toBe(1);
+});

@@ -1213,7 +1213,7 @@ describe('cloud shim contract — intake state machine (web/domain/medintake.js)
             const call = (operation_id, params) => window.CloudMCPDispatcher.handle('mcp_call', {
                 operation_id, params, mode: 'write', intent: 'the person said so'
             });
-            const log = (await call('medications.log_past', { medication_id: 1, taken_at: iso(at(9, 10)) })).result;
+            const log = (await call('medications.log_past', { medication_id: 1, taken_at: iso(at(9, 10)), extra: true })).result;
             const near = log.open_planned_dose;
             expect(near.planned_at).toBe(iso(at(8)));
 

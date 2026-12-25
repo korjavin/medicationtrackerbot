@@ -223,15 +223,16 @@ output({"deleted": 7})`,
   "required": ["medication_id", "taken_at"],
   "properties": {
     "medication_id": {"type": "integer", "description": "Medication to log against"},
-    "taken_at":      {"type": "string", "description": "RFC3339 timestamp the dose was taken"}
+    "taken_at":      {"type": "string", "description": "RFC3339 timestamp the dose was taken"},
+    "extra":         {"type": "boolean", "description": "true: the person clearly said that this was an extra dose, or no planned dose fits. Required for a medication with planned doses; as-needed medications don't need it"}
   }
 }`),
-			Description:     "Record a single past medication intake. SIDE EFFECTS: decrements inventory_count and emits a change event. Use for retroactive logging only — to add future doses, use medications.create with a schedule instead. Find the medication_id via medications.list first. The log is always stored as an extra dose. If the answer has open_planned_dose, a planned dose near this time is still open: ask the person whether this log was that dose, and change nothing until they answer. If it was, do BOTH, or it counts as two doses: medications.confirm_schedule with scheduled_at = its planned_at, medication_ids = [medication_id] and taken_at = this log's taken_at; then medications.intake.update setting this log's id to SKIPPED (not medications.cancel_intake, which leaves it as an open dose). If it was an extra dose, do nothing more.",
+			Description:     "Record a single dose of an as-needed medication, or an extra dose of one with planned doses. SIDE EFFECTS: decrements inventory_count and emits a change event. To add future doses, use medications.create with a schedule instead. Find the medication_id via medications.list first. For a medication with planned doses it is refused and nothing is saved unless the call has \"extra\": true. To record a planned dose, also a past one, use medications.doses.act with action \"take\" on the dose from medications.doses.list. If the answer has open_planned_dose, a planned dose near this time is still open. When the person did not clearly say that this was an extra one, ask whether it was that dose, and change nothing until they answer. If it was, do BOTH, or it counts as two doses: medications.confirm_schedule with scheduled_at = its planned_at, medication_ids = [medication_id] and taken_at = this log's taken_at; then medications.intake.update setting this log's id to SKIPPED (not medications.cancel_intake, which leaves it as an open dose). If it was an extra dose, do nothing more.",
 			ResponseSummary: "IntakeLog object with id, medication_id, scheduled_at, taken_at, status; plus open_planned_dose {occ_id, planned_at} when a planned dose of the same medication near taken_at is still open, absent otherwise.",
 			ResponseExample: `{"id": "intake-manual-1777450000000-482913", "medication_id": 1, "scheduled_at": "2026-04-29T08:05:00.000Z", "taken_at": "2026-04-29T08:05:00.000Z", "status": "TAKEN", "source": "schedule", "open_planned_dose": {"occ_id": "intake-1-1777449600", "planned_at": "2026-04-29T08:00:00.000Z"}}`,
 			Example: `result = api.call(
     "medications.log_past",
-    body={"medication_id": 1, "taken_at": "2026-04-29T08:05:00Z"},
+    body={"medication_id": 1, "taken_at": "2026-04-29T08:05:00Z", "extra": True},
 )
 output(result)`,
 		},

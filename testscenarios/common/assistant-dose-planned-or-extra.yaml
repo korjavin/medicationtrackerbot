@@ -1,0 +1,22 @@
+id: assistant-dose-planned-or-extra
+title: The voice assistant and connected AI apps store a planned dose once, and an extra dose only on the person's word
+platforms: [web, android, ios]
+preconditions:
+  - The voice assistant works, or an AI app is connected to the account
+  - A medicine planned daily at 11:00 with tracked stock, and an as-needed medicine
+steps:
+  - "At 12:30, with the 11:00 dose open, tell the assistant \"I took my pill at 12:00\""
+  - Say it again
+  - "Say \"I took another one\""
+  - Say "I took an ibuprofen" about the as-needed medicine
+invariants:
+  - "The 11:00 dose is taken at 12:00, is in the timeline once, the stock went down once, and no reminder comes for it"
+  - "\"Another one\" is stored as one extra dose"
+  - Every reported dose of the as-needed medicine is stored
+  - "A refused call saves nothing and says so first. Known limit: the assistant words its own answer, and one that wrongly says \"extra\" still stores that dose"
+  - The app's own Log a dose sheet works as before
+covered_by:
+  web: web/static/js/tests/cloud.shim-contract.mcp-dispatcher.test.js
+  android: web/static/js/tests/cloud.shim-contract.mcp-dispatcher.test.js  # shared web code, no native part
+  ios: web/static/js/tests/cloud.shim-contract.mcp-dispatcher.test.js  # shared web code, no native part
+source: [med-xdze]

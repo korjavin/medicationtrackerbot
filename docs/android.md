@@ -2996,6 +2996,38 @@ uninstall one before installing the other (the vault is on the server and
 unlocks again with the passkey, but local-mode data would be lost). Updating
 means installing the newer release over the old one.
 
+## Test version next to the real app
+
+Every other build has the real package: it replaces the installed app, or demands an uninstall,
+which deletes what is kept only on the phone. For trying something new, Actions → **Android test app**
+(`android-test-app.yml`, bd med-3p2h.11) → Run workflow → pick the branch builds one that
+is installed **next to** the app; the run's artifact `medtracker-test-app` holds the APK (7 days).
+
+- It is the release build with `ANDROID_TEST_APP=1` (`app/build.gradle.kts`): package `<real>.test`,
+  name *TEST Med Tracker*, widget *TEST Today*, and `src/testapp/AndroidManifest.xml` over the main
+  manifest. Signed with the stable debug key, so a newer test version installs over an older one.
+  A dispatch without that key fails. It signs whatever the picked branch holds: dispatch reviewed branches only.
+- The workflow has no Play step, no release secret and no write permission.
+- **Only without an account.** Not in it: sign-in and passkeys (bound to the real package), invite
+  and add-device links (they stay the real app's), push, the free trial, and writing to Health
+  Connect (the real app would import those readings). Reading from Health Connect works.
+- Its records, reminders, widget and permissions are its own. Its icon and its reminders say
+  *TEST Med Tracker* (the workflow changes the title in the bundled `reminders.js`); texts inside it, and the
+  test notification from Settings, still say "Med Tracker". A medicine entered in both
+  apps reminds twice.
+- `android/check-test-app.sh` checks the built APK in every run; QA scenario `test-app` installs it
+  next to the app on the emulator: reminders of both, an update, the removal.
+
+For the person who tests:
+
+1. Open the `.apk` file on the phone and tap *Install* (allow it if Android asks). Your own app stays as it is;
+   the new one is called **TEST Med Tracker**.
+2. Open it and add a made-up medicine, not one you really take. Its reminders come next to your real ones.
+3. Some buttons are there but don't work in this version: signing in, invites, "Turn on sync" and writing to
+   Health Connect.
+4. When you are done, uninstall **TEST Med Tracker**, not Med Tracker. If you install it again later, Android may
+   bring back your old test entries.
+
 ## Known limitations
 
 - **OEM background killers.** Xiaomi, Huawei, Oppo, Samsung and others may kill
