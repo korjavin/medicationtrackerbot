@@ -205,8 +205,9 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             val fresh = shown.filter { it.has("tag") }
             val still = inShade(s).filter { old -> fresh.none { it.getString("tag") == old.optString("tag") } }
             val up = SystemClock.elapsedRealtime() / 1000
-            val heard = heard(s).filter { up - it.optLong(UP) <= QUIET + STALE } + due.map {
-                JSONObject().put("fireAtUnix", it.optLong("fireAtUnix")).put("tag", it.optString("tag")).put("medIds", it.optJSONArray("medIds")).put(UP, up)
+            val heard = heard(context).filter { up - it.optLong(UP) <= QUIET + STALE } + due.map {
+                JSONObject().put("fireAtUnix", it.optLong("fireAtUnix")).put("tag", it.optString("tag")).put("medIds", it.optJSONArray("medIds"))
+                    .put(UP, up).put(BOOT, boot(context))
             }
             save(context, s.edit().putLong(POSTED, last).putInt(NEXT_ID, id).putString(SHOWN, JSONArray(still + fresh).toString())
                 .putString(HEARD, JSONArray(heard).toString())
@@ -225,8 +226,6 @@ class Notifications(private val activity: Activity, private val diag: (String) -
      */
     class Rearm : BroadcastReceiver() {
         override fun onReceive(context: Context, intent: Intent) {
-            // [UP] counts from the boot.
-            if (intent.action == Intent.ACTION_LOCKED_BOOT_COMPLETED) save(context, store(context).edit().remove(HEARD))
             when (intent.action) {
                 Intent.ACTION_LOCKED_BOOT_COMPLETED, Intent.ACTION_BOOT_COMPLETED, Intent.ACTION_MY_PACKAGE_REPLACED, Intent.ACTION_TIME_CHANGED,
                 AlarmManager.ACTION_SCHEDULE_EXACT_ALARM_PERMISSION_STATE_CHANGED -> arm(context)
@@ -278,6 +277,8 @@ class Notifications(private val activity: Activity, private val diag: (String) -
         private const val HEARD = "heard"
         /** When a row of [HEARD] rang, in seconds since the boot: a clock nobody sets. */
         private const val UP = "up"
+        /** The boot [UP] counts from: a row of [HEARD] says nothing after a restart. */
+        private const val BOOT = "boot"
         /** With the clock set back, a dose does not ring again this soon after it rang (bd med-wxc5). */
         private const val QUIET = 1800L
         /**
@@ -375,7 +376,7 @@ class Notifications(private val activity: Activity, private val diag: (String) -
         private fun toRing(c: Context, rows: List<JSONObject>, now: Long): List<JSONObject> {
             val posted = mark(c, now)
             val up = SystemClock.elapsedRealtime() / 1000
-            val heard = heard(store(c)).filter { it.optLong(UP) <= up } // else from before a boot we were not told of
+            val heard = heard(c)
             return rows.filter { row ->
                 val at = row.optLong("fireAtUnix")
                 at > posted && heard.none {
@@ -385,7 +386,8 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             }
         }
 
-        private fun heard(s: SharedPreferences) = objects(runCatching { JSONArray(s.getString(HEARD, "[]")) }.getOrNull())
+        private fun boot(c: Context) = Settings.Global.getInt(c.contentResolver, Settings.Global.BOOT_COUNT, 0)
+        private fun heard(c: Context) = objects(runCatching { JSONArray(store(c).getString(HEARD, "[]")) }.getOrNull()).filter { it.optInt(BOOT) == boot(c) }
 
         private fun manager(c: Context) = c.getSystemService(NotificationManager::class.java)
         private fun alarms(c: Context) = c.getSystemService(AlarmManager::class.java)
