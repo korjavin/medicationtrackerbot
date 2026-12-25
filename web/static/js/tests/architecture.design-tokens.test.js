@@ -1317,6 +1317,9 @@ describe('Architecture – Wandergeek tokens', () => {
         const launch = fs.readFileSync(path.join(REPO_ROOT, 'android/app/src/main/res/values/colors.xml'), 'utf8')
             .match(/name="wg_screen">(#\w+)</)[1];
         expect(colour.toLowerCase()).toBe(launch.toLowerCase());
+        // The installed web app's splash.
+        const manifest = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'web/static/manifest.json'), 'utf8'));
+        expect(manifest.background_color.toLowerCase()).toBe(launch.toLowerCase());
     });
 
     it(':root block contains all Wandergeek (--wg-*) tokens', () => {
