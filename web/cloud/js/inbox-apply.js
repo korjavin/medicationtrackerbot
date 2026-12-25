@@ -612,16 +612,17 @@ const TG_NOTHING_SAVED_TEXT = 'Nothing new was saved. It may already be recorded
 // The model's answer without the app's own lines: only the app may say them (bd
 // med-wedn). Also with other spaces, bold, or without the emoji; then only as a
 // sentence of its own, or "can be updated in the app" would lose its end.
-// Every repeat is bounded, or a long run of "_" would take quadratic time.
+// The gap before the first word is bounded, or a long run of "_" would take
+// quadratic time.
 const APP_LINES = [TG_ALREADY_TEXT, TG_ONCE, TG_SAVED_LINE, TG_NOTHING_LINE, TG_NO_RECORD_LINE, TG_NOT_SAVED_TEXT, TG_UNSURE_TEXT, TG_NOTHING_SAVED_TEXT].map((line) => {
   const gap = '[\\s\\u200B*_]';
   const words = line.replace(/[✅ℹ\uFE0F]/gu, '').trim().replace(/\.$/, '').split(' ')
-    .map((w) => w.replace(/[.]/g, '\\.').replace("'", "['’]")).join(`${gap}{1,9}`);
+    .map((w) => w.replace(/[.]/g, '\\.').replace("'", "['’]")).join(`${gap}+`);
   const end = '[.!*_]*';
-  return new RegExp(`[✅ℹ]\\uFE0F?${gap}{0,9}${words}(?![\\p{L}\\p{N}])${end}|(^|[\\n.!?…:;)\\]"*_>-])${gap}{0,9}${words}(?:[.!]${end}|[*_]*(?=\\s*(?:\\n|$)))`, 'giu');
+  return new RegExp(`[✅ℹ]\\uFE0F?${gap}*${words}(?![\\p{L}\\p{N}])${end}|(^|[\\n.!?…:;)\\]"*_>-])${gap}{0,30}${words}(?:[.!]${end}|[*_]*(?=\\s*(?:\\n|$)))`, 'giu');
 });
 // "✅ Done." only at the start of a line: "Monday: ✅ Done" may be a real answer.
-APP_LINES.push(/(^|\n)[\s\u200B*_]{0,9}✅[\s\u200B*_]{0,9}Done(?:[*_]{0,9}[.!][.!*_]{0,9}|[*_]{0,9}(?=[^\S\n]{0,9}(?:\n|$)))/giu);
+APP_LINES.push(/(^|\n)[\s\u200B*_]{0,30}✅[\s\u200B*_]*Done(?:[*_]*[.!][.!*_]*|[*_]*(?=[^\S\n]*(?:\n|$)))/giu);
 const withoutAppLines = (text) => APP_LINES.reduce((t, re) => t.replace(re, (_m, before) => before || ''), text)
   .replace(/\n{3,}/g, '\n\n').trim();
 
@@ -828,9 +829,10 @@ function madeGoodBy({ call: c, medId }, o, row) {
 
 // unsavedCalls returns the write calls that failed or saved nothing for sure and
 // were not made good. One rule (bd med-6t8a): each needs a save of its own, and each
-// save counts once; a call that took several doses is one save for each of them.
-function unsavedCalls(calls) {
-  const needs = calls.filter((c) => {
+// save counts once; a call that took several doses is one save for each of them,
+// but a failed call that is sent again uses up all the doses it names.
+function unsavedCalls({ calls, savedDoses }) {
+  const failed = calls.filter((c) => {
     if (inPlace(c) || c.refused || c.early) return false;
     const same = calls.filter((o) => o.op === c.op && o.args === c.args);
     // A repeat of a call that had saved found nothing left to store (the same
@@ -841,7 +843,8 @@ function unsavedCalls(calls) {
     return c.ahead || !same.some((o) => o.round > c.round && !inPlace(o) && !o.input.dry_run && nth(o) === nth(c));
   }).map((call) => ({ call }));
   const refused = calls.filter((c) => c.refused || c.early);
-  for (const medId of new Set(refused.flatMap(refusedMeds))) needs.push(...refusedDoses(calls, medId));
+  const doses = [];
+  for (const medId of new Set(refused.flatMap(refusedMeds))) doses.push(...refusedDoses(calls, medId));
 
   // A save: one row for all the calls that took it, else one call.
   const saves = [];
@@ -855,17 +858,34 @@ function unsavedCalls(calls) {
       if (i === 0) byRow.get(row).named.push(call); // for the same call again, all its doses are one save
     });
   }
-  const fits = (need, save) => (need.medId || !save.row ? save.calls : save.named).some((o) => madeGoodBy(need, o, save.row));
+  const usedUp = new Set(); // by the failed calls: no longer there for a refused dose
+  // A dose that was there already may stand in for a refused one (repeatedDoses
+  // says so), but not when what this run saved of that medicine made good a
+  // failed call: repeatedDoses counts that save for the refused dose.
+  const isNew = (save, medId) => (save.row
+    ? savedDoses.has(String(save.row.recordId)) && String(save.row.medication_id) === medId
+    : save.calls.some((o) => o.extraTaken && o.medId === medId));
+  const goodFor = (need, save) => {
+    if (!need.medId) return (save.row ? save.named : save.calls).find((o) => madeGoodBy(need, o));
+    if (usedUp.has(save) || (!isNew(save, need.medId) && [...usedUp].some((u) => isNew(u, need.medId)))) return undefined;
+    return save.calls.find((o) => madeGoodBy(need, o, save.row));
+  };
   // Each need gets a save; one that is taken moves on when its need fits another.
   const usedFor = new Map();
   const place = (need, seen = new Set()) => saves.some((save) => {
-    if (seen.has(save) || !fits(need, save)) return false;
+    if (seen.has(save) || !goodFor(need, save)) return false;
     seen.add(save);
     if (usedFor.has(save) && !place(usedFor.get(save), seen)) return false;
     usedFor.set(save, need);
     return true;
   });
-  const open = needs.filter((need) => !place(need)).map((need) => need.call);
+  const lost = failed.filter((need) => !place(need));
+  for (const [save, need] of usedFor) {
+    const again = goodFor(need, save);
+    for (const s of saves) if (s.calls.includes(again)) usedUp.add(s);
+  }
+  usedFor.clear();
+  const open = [...lost, ...doses.filter((need) => !place(need))].map((need) => need.call);
   // A refused intake.update is never made good: it may also have held a skip, or a
   // time per dose, and nothing here knows whether those were stored later.
   return [...open, ...refused.filter((c) => c.op === 'medications.intake.update')];
@@ -884,7 +904,7 @@ const mayBeSaved = (run) => !!run.wroteFlag || run.calls.some((c) => c.inApp);
 // stored, so the app may say so below that answer (bd med-wedn). A run that used up
 // its rounds never got to its own answer: what it says then is not passed on.
 function savedVerdict(run, verbosity, repeated) {
-  const open = unsavedCalls(run.calls);
+  const open = unsavedCalls(run);
   // A dose was refused, and one that was there already stood in for it: the
   // model's "logged your extra dose" would be wrong, so only the app speaks.
   const refused = run.calls.some((c) => c.refused || c.early);

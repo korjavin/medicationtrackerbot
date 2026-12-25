@@ -2795,6 +2795,7 @@ describe('inbox-apply.js — the assistant says Done only when it saved (med-w6g
         ['a list of what is done stays', 'Monday: ✅ Done\nTuesday: open', 'Monday: ✅ Done Tuesday: open'],
         ['the text for a failure', `Hm. ${NOT_SAVED_TEXT}`, 'Hm.'],
         ['the text for a doubt', `Hm.\n${UNSURE_TEXT}`, 'Hm.'],
+        ['many spaces', `✅ Updated${' '.repeat(40)}in the app. Hi`, 'Hi'],
         ['ordinary words stay', 'Your weight can be updated in the app. The plan was updated in the app settings.', 'Your weight can be updated in the app. The plan was updated in the app settings.'],
     ])('the model cannot write the app\'s own lines: %s', async (_name, answer, kept) => {
         const flat = (x) => x.replace(/\s+/g, ' ');
@@ -2821,6 +2822,7 @@ describe('inbox-apply.js — the assistant says Done only when it saved (med-w6g
         const H = 3600 * 1000;
         const past = (hours, more) => write('medications.log_past', { medication_id: 'med-a', taken_at: typeof hours === 'number' ? new Date(DRAIN_MS + hours * H).toISOString() : hours, ...more });
         const extra = { extra: true };
+        const OTHER_A = `intake-med-a-${SLOT_UNIX - 86400}`;
         const two = turn(past(5, extra), past(-6)); // one still ahead, one maybe the planned dose
         it.each([
             ['one save for two refused doses', [two, turn(past(5 - 24, extra))], UNSURE_TEXT, 1],
@@ -2831,6 +2833,24 @@ describe('inbox-apply.js — the assistant says Done only when it saved (med-w6g
             const t = setup([...script, say()], { seedMore: daily() });
             await t.send();
             expect(await t.count('intake')).toBe(3 + stored);
+            expectReply(t.editReply, text);
+        });
+
+        // A call that failed for its missing intent, next to a refused dose of the
+        // same medicine: sent again, it is a save for itself only (Codex).
+        const again = (...ids) => [turn({ ...take(...ids), intent: '' }, past(-6)), turn(take(...ids))];
+        it.each([
+            ['both doses new', 'PENDING', again(DOSE_A, OTHER_A), UNSURE_TEXT],
+            ['one there already', 'TAKEN', again(DOSE_A, OTHER_A), UNSURE_TEXT],
+            ['the one that was there named first', 'TAKEN', again(OTHER_A, DOSE_A), UNSURE_TEXT],
+            ['the one that was there named on its own', 'TAKEN', [...again(DOSE_A), turn(take(OTHER_A))], UNSURE_TEXT],
+            ['the refused one saved as well', 'PENDING', [...again(DOSE_A, OTHER_A), turn(past(-6, extra))], DONE_TEXT],
+        ])('a failed call sent again, next to a refused dose: %s', async (_name, status, script, text) => {
+            const intake = [...seed().intake, { ...seed().intake.find((r) => r.recordId === DOSE_A), recordId: OTHER_A, scheduled_at: new Date(Date.parse(SLOT_ISO) - 24 * H).toISOString(), status, ...(status === 'TAKEN' ? { taken_at: SLOT_ISO } : {}) }];
+            const t = setup([...script, say()], { seedMore: { ...daily(), intake } });
+            await t.send();
+            expect(await t.dose(DOSE_A)).toBe('TAKEN');
+            expect(await t.dose(OTHER_A)).toBe('TAKEN');
             expectReply(t.editReply, text);
         });
     });
