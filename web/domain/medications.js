@@ -23,7 +23,9 @@
 // Intake records (owned by web/domain's Task 3 intake state machine) are
 // only *read* here, to compute last_taken_at and to cancel pending intakes
 // on archive — this module never writes intake status.
-import { getDaysOfStockRemaining, listLowOnStock, historyRecordId } from './medschedule.js';
+import {
+  getDaysOfStockRemaining, listLowOnStock, historyRecordId, localDateTimeParts, localWallToUtcMs, wallWithOffset,
+} from './medschedule.js';
 import { boundary, loadHistory } from './lineage.js';
 import {
   createStockDomain, deriveStock, withDerivedStock, STOCK_RECORD_TYPE,
@@ -76,6 +78,22 @@ function toISOStringOrNull(v) {
   if (v instanceof Date) return v.toISOString();
   if (typeof v === 'number') return new Date(v).toISOString();
   return v;
+}
+
+// A course's start or end. A bare day ("2026-12-31") is that whole day in the
+// planner's zone: it is stored as its first or last minute with that minute's
+// offset, "2026-12-31T00:00+01:00" / "2026-12-31T23:59+01:00" (bd med-69lj). The
+// planner reads the instant, the screens the day before the "T". Anything else,
+// a value with a time above all, is stored as sent.
+const BARE_DAY = /^\d{4}-\d{2}-\d{2}$/;
+
+function courseEdge(v, time, timeZone) {
+  const midnight = BARE_DAY.test(v) ? Date.parse(`${v}T00:00Z`) : NaN;
+  if (Number.isNaN(midnight)) return toISOStringOrNull(v);
+  if (time !== '00:00') return wallWithOffset(`${v}T${time}`, timeZone);
+  // Where the clocks skip midnight that day, the first minute is 01:00.
+  const { hour, minute } = localDateTimeParts(localWallToUtcMs(midnight, timeZone), timeZone);
+  return wallWithOffset(`${v}T${String(hour).padStart(2, '0')}:${String(minute).padStart(2, '0')}`, timeZone);
 }
 
 // Ported from handleCreate/handleUpdateMedication's inline tz_shift_policy
@@ -214,7 +232,8 @@ function notFound(message) {
 // injected ports:
 //   records — { list(type), put(type, record), del(type, id) }
 //   now()   — current time in ms epoch
-//   timeZone — IANA zone string (reserved for callers; unused directly here)
+//   timeZone — IANA zone string the doses are planned in; a course's bare
+//               start or end day is that day there (courseEdge)
 //   rxnorm  — { searchRxNorm(name) -> {rxcui, normalizedName} } — browser impl
 //               does real RxNav fetches (Task 6), tests inject a fake. It
 //               resolves null when no lookup was performed (failed, or EU
@@ -352,8 +371,8 @@ export function createMedicationsDomain({
       schedule,
       archived: false,
       supplement: !!(input && input.supplement),
-      start_date: toISOStringOrNull(input && input.start_date),
-      end_date: toISOStringOrNull(input && input.end_date),
+      start_date: courseEdge(input && input.start_date, '00:00', timeZone),
+      end_date: courseEdge(input && input.end_date, '23:59', timeZone),
       rxcui: rxcui || '',
       normalized_name: normalizedName || '',
       inventory_count: startCount,
@@ -410,6 +429,10 @@ export function createMedicationsDomain({
     const keepMatch = !performed && name.toLowerCase() === String(existing.name || '').trim().toLowerCase();
 
     const nowMs = now();
+    // The end as stored, of a course that is over, stays as stored: widened to
+    // the whole day it would bring that day's past doses back as due.
+    const end = courseEdge(input && input.end_date, '23:59', timeZone);
+    const over = !!end && input.end_date === existing.end_date && Date.parse(end) < nowMs;
     const updated = {
       ...existing,
       clientTs: nowMs,
@@ -417,8 +440,8 @@ export function createMedicationsDomain({
       dosage,
       schedule,
       archived,
-      start_date: toISOStringOrNull(input && input.start_date),
-      end_date: toISOStringOrNull(input && input.end_date),
+      start_date: courseEdge(input && input.start_date, '00:00', timeZone),
+      end_date: over ? existing.end_date : end,
       rxcui: keepMatch ? (existing.rxcui || '') : rxcui || '',
       normalized_name: keepMatch ? (existing.normalized_name || '') : normalizedName || '',
       tz_shift_policy: tzShiftPolicy,
