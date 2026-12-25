@@ -39,7 +39,7 @@ android {
         minSdk = 31
         targetSdk = 36
         versionCode = versionCodeEnv
-        versionName = "0.1.$versionCodeEnv"
+        versionName = "1.0"
         buildConfigField("String", "BASE_DOMAIN", "\"$baseDomain\"")
         buildConfigField("String", "PLAY_CLOUD_PROJECT_NUMBER", "\"$playCloudProjectNumber\"")
         firebase.forEach { (k, v) -> buildConfigField("String", k, "\"$v\"") }
