@@ -684,7 +684,9 @@ export function recordsToVault(records, { now, includeSecrets = true, backupAt }
   // Schedule history (bd med-wi09.9), effective order. Omitted when empty so a
   // history-free store exports byte-identical to an older client.
   const medscheds = sortByEffective(pick('medsched'), 'from');
-  if (medscheds.length > 0) medications.schedules = medscheds.map((r) => ({ id: r.recordId, ...stripMeta(r) }));
+  // `card_ts` (medications.js historyRepairs) names a medicine row of this vault:
+  // in another it would hold back a repair.
+  if (medscheds.length > 0) medications.schedules = medscheds.map((r) => ({ id: r.recordId, ...stripMeta(r, ['card_ts']) }));
   // Stock ledger (bd med-wi09.13), (at, id) order; omitted when empty.
   const stock = sortByEffective(pick('stock'), 'at');
   if (stock.length > 0) medications.stock = stock.map((r) => ({ id: r.recordId, ...stripMeta(r) }));

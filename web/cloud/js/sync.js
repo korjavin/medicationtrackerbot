@@ -1383,6 +1383,7 @@ async function readSnapshot(ctx, body) {
 // `giveUp` (healMarkedStore only): load the account over an import all the same;
 // the person is replacing everything with a backup.
 async function bootstrap(ctx, { reduceAcked = true, epoch, seen, overtaken = false, giveUp = false } = {}) {
+  whole = false; // the saved state without the tail above it
   epoch ??= await captureEpoch();
   // A stranded full-vault import (forceSnapshotPending) means the LOCAL store is
   // authoritative and has not been pushed yet. Replacing it with the server's
@@ -1583,9 +1584,34 @@ async function rewindOldImport() {
 let asked = 0;
 let reachedTail = 0;
 
+// Whether the store holds every row up to the end of the tail as this page last
+// saw it, and how many pulls run. Between two pages, or after a pull that broke
+// off, one of the two rows of a save can be here without the other.
+let whole = false;
+let pulling = 0;
+
+// True when the store is the account's as of the last pull and nothing is being
+// pulled or sent, so what two rows say can be compared (medications.js
+// historyRepairs, bd med-2cxg). Not over an import the server does not have, nor
+// in a store that lacks rows it could not read.
+export async function mirrorSteady() {
+  await flushChain;
+  const meta = await readMeta();
+  return whole && !pulling && !drainInFlight && !meta.forceSnapshotPending && !meta.importRefused && !(meta.integrityErrors > 0);
+}
+
 // Resolves true when the pull reached the end of the server's tail, false when
 // anything stopped it earlier.
 async function pullTail(ctx) {
+  pulling += 1;
+  try {
+    return await pullTailPages(ctx);
+  } finally {
+    pulling -= 1;
+  }
+}
+
+async function pullTailPages(ctx) {
   if ((await readMeta()).importIsOld) await rewindOldImport(); // before the epoch: it starts a new one
   let epoch = await captureEpoch();
   const kData = await getKData(ctx);
@@ -1653,6 +1679,7 @@ async function pullTail(ctx) {
     const applied = new Set();
     const caughtUp = !body.next && !meta.forceSnapshotPending;
     if (epochMoved(epoch)) return false; // pre-wipe page (bd med-7jgk)
+    if (body.next || body.ops?.length) whole = false; // until its last row is in
     try {
       if (await adoptLedgerCut(body.ledger_cut_at, epoch)) applied.add(LEDGERCUT_RECORD_TYPE);
       for (const op of body.ops || []) {
@@ -1707,7 +1734,7 @@ async function pullTail(ctx) {
       return false;
     }
     if (!body.next) {
-      if (caughtUp) { tailPulls += 1; reachedTail = Math.max(reachedTail, request); }
+      if (caughtUp) { whole = true; tailPulls += 1; reachedTail = Math.max(reachedTail, request); }
       if (storeFailed) { storeFailed = null; resetBootstrapBackoff(); }
     }
     notifyRecordsChanged(applied, ORIGIN_EXTERNAL);

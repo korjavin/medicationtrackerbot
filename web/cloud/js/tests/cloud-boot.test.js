@@ -252,6 +252,7 @@ describe('cloud-boot warm-unlock redirect gate (med-eas.16)', () => {
     let runs = 0;
     const shimCall = async () => null;
     shimCall.unifyLegacy = async () => { runs++; };
+    shimCall.repairHistory = async () => 0;
     await runBoot({
       modules: {
         'unlock.js': { warmUnlock: async () => ({ accountId: 'a', kData: {}, kMac: {} }) },
@@ -508,6 +509,7 @@ describe('cloud-boot warm-unlock redirect gate (med-eas.16)', () => {
       const evicted = [];
       const shimCall = async () => null;
       shimCall.unifyLegacy = async () => {};
+      shimCall.repairHistory = async () => 0;
       shimCall.floorTimeZone = async () => true;
       await runBoot({
         setupWindow: (w) => {
@@ -561,6 +563,7 @@ describe('cloud-boot warm-unlock redirect gate (med-eas.16)', () => {
       let authExpired = true;
       const shimCall = async () => null;
       shimCall.unifyLegacy = async () => {};
+      shimCall.repairHistory = async () => 0;
       shimCall.floorTimeZone = async () => true;
       await runBoot({
         setupWindow: (w) => {
@@ -615,6 +618,7 @@ describe('cloud-boot warm-unlock redirect gate (med-eas.16)', () => {
     const calls = [];
     const shimCall = async (endpoint, method) => { calls.push(`${method} ${String(endpoint).split('?')[0]}`); return null; };
     shimCall.unifyLegacy = vi.fn(async () => {});
+    shimCall.repairHistory = async () => 0;
     shimCall.floorTimeZone = async () => false;
     let importPending = false;
     const updateExercise = vi.fn(async () => {});
@@ -653,6 +657,39 @@ describe('cloud-boot warm-unlock redirect gate (med-eas.16)', () => {
     expect(calls).not.toContain('PUT /api/workout/exercises/update');
   });
 
+  // bd med-2cxg: a drain that did not reach the tail may hold a medicine without
+  // its history row; the seam asks for the rest itself (mirrorSteady, sync.js).
+  it('lets the medicine history be repaired after the boot pull and after each drain that reached the tail', async () => {
+    let drainOpts;
+    const order = [];
+    const shimCall = async () => null;
+    shimCall.unifyLegacy = async () => {};
+    shimCall.floorTimeZone = async () => true;
+    shimCall.repairHistory = async () => { order.push('repair'); return 0; };
+    await runBoot({
+      modules: {
+        'unlock.js': { warmUnlock: async () => ({ accountId: 'a', kData: {}, kMac: {} }) },
+        'apishim.js': { installApiShim: () => shimCall },
+        'sync.js': {
+          pullOnOpen: async () => { order.push('pull'); },
+          pulledThisSession: () => true,
+          hasCaughtUp: async () => true,
+          startReconnectAutoDrain: (_ctx, opts) => { drainOpts = opts; return () => {}; },
+          getSyncStatus: async () => ({ authExpired: false }),
+        },
+        'reminders.js': { scheduleReminderRecompute: () => {}, recomputeAndPush: async () => {} },
+        'mcp-responder.js': { refreshResponder: () => {} },
+      },
+    });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(order).toEqual(['pull', 'repair']);
+    await drainOpts.onSettled({ tail: false });
+    expect(order).toEqual(['pull', 'repair']);
+    await drainOpts.onSettled({ tail: true });
+    await new Promise((r) => setTimeout(r, 0));
+    expect(order).toEqual(['pull', 'repair', 'repair']);
+  });
+
   // bd med-wi09.19: the account-zone floor runs from the boot, never from a
   // request; tried after the boot pull and each drain until a pull in this
   // page load has let it run, then never again.
@@ -662,6 +699,7 @@ describe('cloud-boot warm-unlock redirect gate (med-eas.16)', () => {
     let tries = 0;
     const shimCall = async () => null;
     shimCall.unifyLegacy = async () => {};
+    shimCall.repairHistory = async () => 0;
     shimCall.floorTimeZone = async () => { tries++; return pulled; };
     await runBoot({
       modules: {
@@ -698,6 +736,7 @@ describe('cloud-boot warm-unlock redirect gate (med-eas.16)', () => {
     let wrote = 0;
     const shimCall = async () => null;
     shimCall.unifyLegacy = async () => {};
+    shimCall.repairHistory = async () => 0;
     shimCall.floorTimeZone = async () => { if (!pickupDone) return false; wrote++; return true; };
     await runBoot({
       setupWindow: (w) => {

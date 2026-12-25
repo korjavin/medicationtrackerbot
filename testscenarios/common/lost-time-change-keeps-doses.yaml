@@ -1,0 +1,23 @@
+id: lost-time-change-keeps-doses
+title: A medicine still asks for its doses after a time change made offline was lost
+platforms: [web, android, ios]
+preconditions:
+  - One account on two devices; a medicine taken once a day at 08:00 on both; both synced
+steps:
+  - Take device A offline and set the medicine to 20:00 there
+  - Later, on device B, rename the medicine and let it sync
+  - Bring device A online and let both devices sync
+  - Wait for the next 08:00 and take the dose from the reminder
+  - Repeat with a medicine taken on Saturdays, moved to Sundays on device A
+  - Repeat, but archive the medicine on device A instead of changing its time
+invariants:
+  - Both devices show device B's name and the time 08:00
+  - The reminder comes at 08:00, the dose is due then on both devices, and Take records it once
+  - Nothing is due at 20:00, and no dose is asked for twice
+  - The medicine moved to Sundays is due and rings on Saturday
+  - The medicine archived on device A is active and due again from the sync on
+covered_by:
+  web: web/cloud/js/tests/medicine-history-repair.test.js
+  android: manual  # the same code decides the doses in every shell: the web test above; the ringing itself is by hand
+  ios: manual  # the same code decides the doses in every shell: the web test above; the ringing itself is by hand
+source: [bd med-2cxg]

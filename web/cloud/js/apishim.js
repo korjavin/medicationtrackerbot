@@ -29,7 +29,7 @@ import { USER_CONTENT_TYPES, userContentCount } from '../../domain/vault.js';
 import { createGamificationNarrator } from './gamification-narrator.js';
 import {
   recordsPort, getRecordsChangeCount, ORIGIN_UI, ORIGIN_EXTERNAL, deviceValues, hasCaughtUp, notifyRecordsChanged,
-  pulledThisSession, saveFailure,
+  pulledThisSession, saveFailure, mirrorSteady,
 } from './sync.js';
 import * as cloudReminders from './reminders.js';
 import { createRxnormPort } from './rxnorm.js';
@@ -47,6 +47,10 @@ import { materializing, materializationSettled, withMaterializationStopped } fro
 // Re-exported for the store replacers (cloud-boot.js, local-policy.js) and the
 // tests; the guard itself is materialize-gate.js (bd med-o7zq.41).
 export { materializationSettled, withMaterializationStopped };
+
+// Medicine saves running on this page: between their two writes the card and the
+// history differ (repairHistory).
+let medSaves = 0;
 
 // Clock-driven dose refresh (Archie 4934 point 3). Ledger v2 writes nothing
 // when a dose comes due, so nothing would repaint a screen left open across
@@ -462,6 +466,29 @@ export function createApiRouter(ctx, {
     });
   }
   buildDomains(deviceTimeZone);
+
+  // A medicine whose newest history row says other times than its card gets one
+  // that says the card's (bd med-2cxg, medications.js historyRepairs). Called
+  // where the two rows of a save must both be here: by the boot after a pull
+  // that reached the tail (cloud-boot.js) and at every start without an account
+  // (local-boot.js), so after a restore too, whose caller reloads; and above
+  // after a save without an account. Never from a read. Never rejects.
+  // A save or a pull that runs, or a write while the rows were read, can show
+  // one row without the other: then nothing is written, the next call looks.
+  async function repairHistory() {
+    try {
+      await ensureTimeZone();
+      const steady = async () => medSaves === 0 && (!!portFactory || await mirrorSteady());
+      if (!(await steady())) return 0;
+      const before = getRecordsChangeCount();
+      const wrote = await medications.repairHistory(async () => (await steady()) && getRecordsChangeCount() === before);
+      if (wrote) reminderEffects.scheduleReminderRecompute(ctx, { records, timeZone });
+      return wrote;
+    } catch (e) {
+      console.error('[cloud shim] medicine history repair failed', e);
+      return 0;
+    }
+  }
 
   // ensureTimeZone reads the pinned settings.timezone and rebuilds the domains
   // on it when it differs from the device zone. getGeneral() already falls back
@@ -1300,7 +1327,15 @@ export function createApiRouter(ctx, {
     if (method === 'POST') {
       const m = /^\/api\/medications\/([^/]+)$/.exec(path);
       if (m) {
-        const res = await medications.update(Number(m[1]), body).catch(withDuplicateStatus);
+        let res;
+        medSaves += 1;
+        try {
+          res = await medications.update(Number(m[1]), body).catch(withDuplicateStatus);
+        } finally {
+          medSaves -= 1;
+          // Half a save counts too: without an account no pull follows that would look.
+          if (portFactory) await repairHistory();
+        }
         scheduleReminderRecompute(ctx, { records, timeZone });
         return res;
       }
@@ -2019,6 +2054,8 @@ export function createApiRouter(ctx, {
     }
   }
 
+  shimCall.repairHistory = repairHistory;
+
   // A getter, not a snapshot: buildDomains() replaces the instances, so a
   // property read must land on the current set.
   Object.defineProperty(shimCall, 'domains', {
@@ -2241,6 +2278,7 @@ export function installApiShim(ctx, {
   // pulledThisSession: a stale mirror would convert a partial night at a
   // later now() and outrank the full one). A no-op once nothing legacy is
   // left; skipped during a store replace (importAll runs its own).
+  offlineAwareApiCall.repairHistory = () => materializing(() => bgCall.repairHistory()).catch(() => 0); // paused: a replace runs, its reload looks again
   offlineAwareApiCall.unifyLegacy = () => materializing(() => bgCall.domains.vitals.unifyLegacy());
 
   targetWindow.offlineAwareApiCall = offlineAwareApiCall;

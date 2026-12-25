@@ -24,9 +24,13 @@
 // only *read* here, to compute last_taken_at and to cancel pending intakes
 // on archive — this module never writes intake status.
 import {
-  checkedSchedule, getDaysOfStockRemaining, listLowOnStock, historyRecordId, localDateTimeParts, localWallToUtcMs, scheduleWarning, wallWithOffset,
+  checkedSchedule, getDaysOfStockRemaining, listLowOnStock, historyRecordId, localDateParts, localDateTimeParts, localWallToUtcMs, scheduleWarning,
+  sortByEffective, wallWithOffset,
 } from './medschedule.js';
-import { boundary, loadHistory } from './lineage.js';
+import {
+  boundary, lineageTable, LINEAGE_WINDOW_MS, loadHistory, regenerate,
+} from './lineage.js';
+import { derivedNumericId } from './workout.js';
 import {
   createStockDomain, deriveStock, withDerivedStock, STOCK_RECORD_TYPE,
 } from './stock.js';
@@ -55,6 +59,123 @@ function medschedRecord(medId, { schedule, tz_shift_policy: policy }, fromIso, c
     tz_shift_policy: policy || 'flexible',
     from: Number.isFinite(fromMs) ? fromIso : new Date(0).toISOString(),
   };
+}
+
+// The history says what the card says (bd med-2cxg, Archie's RH2CX). A save
+// writes the medicine and then its history row, two records: the medicine can
+// lose to a newer copy of another device, or the second write can fail. Then the
+// newest history row says other times than the card, the reminders follow the
+// card and the due doses the history, so a dose vanishes when it is due.
+// historyRepairs() returns one new history row per live medicine whose newest
+// row (of all, those still ahead too) differs from the card; none for a
+// medicine without history, which is planned from the card. Nothing else is
+// changed: not the card, no older row. repairHistory below is the only caller.
+//
+// `archived` is compared with the newest row that has it.
+//
+// Two devices can keep different copies of one medicine; each would answer the
+// other's repair at every sync. So a repair row names the stamp of the medicine
+// row it was made from (`card_ts`), and only a higher copy answers it: by stamp,
+// then by what is compared, which is all of the medicine the row carries. The
+// device with the lower copy writes nothing. A row without the field (an
+// ordinary one, or a repair from a backup) is no repair to answer.
+const saysOf = (r) => JSON.stringify([r.schedule || '', r.tz_shift_policy || 'flexible']);
+const flipOf = (r) => String(!!r.archived);
+
+// Whether `med` has to say it again: `rows` are its history rows, oldest first,
+// `says` what is compared of a row.
+function differs(med, rows, says) {
+  const last = rows.at(-1);
+  if (!last || says(last) === says(med)) return false;
+  const above = (h) => med.clientTs > h.card_ts || (med.clientTs === h.card_ts && says(med) > says(h));
+  const same = (h) => med.clientTs === h.card_ts && says(med) === says(h);
+  return rows.every((h) => h.card_ts === undefined || above(h) || (same(h) && h !== last));
+}
+
+export function historyRepairs({ medications, scheds, transitions = [], evidence = [], timeZone, nowMs }) {
+  const out = [];
+  // A row with a floor counts from it, in its place by `from` (lineage.js regenerate).
+  const all = sortByEffective(scheds, 'from').filter((h) => Number.isFinite(Date.parse(h.from)));
+  for (const med of medications) {
+    if (!med || med.deleted) continue;
+    const own = all.filter((h) => String(h.medication_id) === String(med.recordId));
+    const archived = differs(med, own.filter((h) => typeof h.archived === 'boolean'), flipOf);
+    if (!archived && !differs(med, own, saysOf)) continue;
+    const last = own.at(-1);
+    const after = Math.max(...own.flatMap((h) => [Date.parse(h.from), Date.parse(h.regen_floor)]).filter(Number.isFinite));
+    const from = Math.max(nowMs, after + 1);
+    const { recordId, ...body } = {
+      ...medschedRecord(med.recordId, med, new Date(from).toISOString(), 0, 'repair'),
+      card_ts: med.clientTs,
+      ...(archived ? { archived: !!med.archived } : {}),
+    };
+    // Only archived differs, or the card is archived: no single dose to decide,
+    // an active medicine is due again from this row on.
+    const lineage = med.archived || (last.schedule || '') === body.schedule
+      ? null : repairBoundary({ med, last, body, scheds: own, transitions, evidence, timeZone, from });
+    if (lineage) body.boundary = [lineage];
+    // The same repair made twice is one row.
+    out.push({ ...body, recordId: `${recordId}${derivedNumericId(JSON.stringify(body)).toString(36)}` });
+  }
+  return out;
+}
+
+// What the repair decides about single doses. The rows after the newest one that
+// says the card are the lost ones; what the rows up to there and the zone
+// changes give (`has`, `moved`) is what the person has. No such row: as if
+// the card had never been otherwise. The pairs an edit from the history's times
+// to the card's would write at that moment, and
+//   - a pair never takes a dose the person has, nor gives one they do not have;
+//   - `kept` names only the card's own times ahead that the lost edit cancels; a
+//     time of the old schedule must not stay;
+//   - the doses of that local day up to now which are neither listed nor paired
+//     are named too, as the replacement of an id no planner makes: the dose that
+//     vanished this morning is due again;
+//   - an open dose of that day or ahead that only the lost rows give goes: the
+//     zone changed after the lost edit, so the pairs do not reach it.
+// What an earlier edit, a zone change or a Merge moved stays moved.
+function repairBoundary({ med, last, body, scheds, transitions, evidence, timeZone, from }) {
+  const now = lineageTable([...transitions, ...scheds]);
+  const [entry = { kept: [], replacement: {} }] = boundary({
+    oldGen: { timeZone, medications: [{ ...med, schedule: last.schedule }] },
+    newGen: { timeZone, medications: [med] },
+    switchAt: from,
+    evidence,
+    history: { transitions, scheds },
+    lineage: now,
+  });
+  const reach = from + LINEAGE_WINDOW_MS;
+  const atOf = (id) => Number(id.split('-').at(-1)) * 1000;
+  const ids = (rows, tr, fromMs, toMs) => regenerate({
+    medications: [med], scheds: rows, transitions: tr, timeZone, fromMs, toMs, nowMs: toMs,
+  }).map((o) => o.occId);
+  const { year, month, day } = localDateParts(from, timeZone);
+  const today = localWallToUtcMs(Date.UTC(year, month - 1, day), timeZone);
+  const good = scheds.slice(0, scheds.map(saysOf).lastIndexOf(saysOf(med)) + 1);
+  const own = good.length ? good : [{ ...body, from: new Date(from - 3 * LINEAGE_WINDOW_MS).toISOString() }];
+  const moved = lineageTable([...transitions, ...own]);
+  const plain = new Set(ids([], [], from - LINEAGE_WINDOW_MS, reach));
+
+  const logged = new Set(evidence.filter((r) => !r.deleted && r.status !== 'PENDING').map((r) => r.recordId));
+  const has = new Set([...logged, ...ids(own, transitions, today, reach)]);
+  const target = (to) => (moved.has(to) ? moved.get(to) : has.has(to) ? to : null);
+  const mine = (id) => has.has(id) && !moved.has(id);
+  const pairs = Object.entries(entry.replacement).filter(([id, to]) => !mine(id) || logged.has(to)).map(([id, to]) => [id, target(to)]);
+  const named = pairs.flat();
+  const settled = new Set([...ids(scheds, transitions, today, from).filter((id) => !now.has(id)), ...named, ...moved.keys()]);
+  const kept = [...has].filter((id) => mine(id) && now.has(id) && !logged.has(now.get(id)) && atOf(id) > from && !named.includes(id));
+  const back = ids(own, transitions, today, from).filter((id) => !settled.has(id));
+  const stands = new Set([...plain, ...has, ...named]);
+  const left = [
+    ...ids(scheds, transitions, today, from),
+    ...scheds.flatMap((h) => h.boundary || []).filter((e) => String(e.medId) === String(med.recordId))
+      .flatMap((e) => [...(e.kept || []), ...Object.values(e.replacement || {})])
+      .filter((id) => id && atOf(id) >= today),
+  ].filter((id) => !stands.has(id));
+
+  const replacement = Object.fromEntries([...left.map((id) => [id, null]), ...pairs, ...back.map((id) => [`repair-${id}`, id])]);
+  const cancelled = Object.keys(replacement);
+  return cancelled.length || kept.length ? { medId: med.recordId, kept, cancelled, replacement } : null;
 }
 
 // What update's answer reports on; matches the body of medications.update.
@@ -518,6 +639,22 @@ export function createMedicationsDomain({
     return { status: 'updated', changed, inventory_count: is.inventory_count ?? null };
   }
 
+  // Writes what historyRepairs finds and returns how many rows. `steady` is
+  // asked right before the write, whether the rows it was found in still stand;
+  // a no writes nothing. Never called from a read (apishim.js repairHistory).
+  async function repairHistory(steady = async () => true) {
+    const [medications, scheds, transitions] = await Promise.all(
+      [MEDICATION_RECORD_TYPE, MEDSCHED_RECORD_TYPE, 'tztransition'].map((type) => records.list(type)),
+    );
+    const found = { medications, scheds, transitions, timeZone, nowMs: now() };
+    if (historyRepairs(found).length === 0) return 0; // the usual answer, without the doses
+    const rows = historyRepairs({ ...found, evidence: await records.listRaw(INTAKE_RECORD_TYPE) });
+    if (!(await steady())) return 0;
+    // Derived, so at the floor (CLAUDE.md rule 12).
+    for (const row of rows) await records.putIfAbsent(MEDSCHED_RECORD_TYPE, row);
+    return rows.length;
+  }
+
   // remove mirrors handleDeleteMedication: only archived medications can be
   // hard-deleted, and only if no answered dose (taken, skipped, a manual log)
   // references them. Open rows stay stored, hidden by the projection: a
@@ -615,6 +752,6 @@ export function createMedicationsDomain({
   }
 
   return {
-    create, update, remove, list, get, restock, stockAudit, listRestocks, listLowStock, rxCheck, emaCheck,
+    create, update, repairHistory, remove, list, get, restock, stockAudit, listRestocks, listLowStock, rxCheck, emaCheck,
   };
 }

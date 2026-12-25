@@ -104,6 +104,7 @@ window.MedTrackerCloudReady = (async function boot() {
         await policy.pickupLeaveStash({ win: window, justPicked })
             .catch((e) => console.error('[local] leave pickup failed', e));
         shimCall.unifyLegacy().catch((e) => console.error('[local] legacy sleep/stress conversion failed', e));
+        shimCall.repairHistory(); // a save the last run did not finish, or a restored one (bd med-2cxg)
         const records = localRecordsPort();
         policy.keepLocalRemindersFresh({ ctx: LOCAL_CTX, records, win: window });
         policy.startLocalHealthImport({ ctx: LOCAL_CTX, records, win: window });
