@@ -115,6 +115,10 @@ export const STOCK_SLOT = 1767225600; // 2026-01-01T00:00:00Z
 const STOCK_DOSE = `intake-1-${STOCK_SLOT}`;
 const TIMES = (...times) => JSON.stringify({ type: 'daily', times });
 export async function medicineOnTwoDevices(server, ctx, { count = 30 } = {}) {
+  // The reminder upload that follows a write is delayed: it would run in a later test.
+  vi.doMock('../../reminders.js', async (original) => ({
+    ...(await original()), scheduleReminderRecompute: () => {}, cancelMedRefire: async () => {}, rearmMedRefire: async () => {},
+  }));
   const load = async () => {
     const d = await device(server, ctx);
     const { createApiRouter } = await import('../../apishim.js');
@@ -154,6 +158,7 @@ export async function medicineOnTwoDevices(server, ctx, { count = 30 } = {}) {
   await phone.flush();
   const laptop = await load();
   await laptop.pull();
+  vi.doUnmock('../../reminders.js');
   // Both sync until neither has news for the other.
   const settle = async (show = true) => {
     for (let i = 0; i < 2; i += 1) for (const d of [phone, laptop]) { await d.pull(); await d.flush(); }
