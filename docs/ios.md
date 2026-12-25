@@ -618,7 +618,7 @@ don't copy answers from the Android
   holds fixed error texts with a time and code location. Neither has crash logs
   ("Crash Data"). Apple's text leaves room: Performance Data is "Such as launch
   time, hang rate, or energy use" and Product Interaction is "Such as app
-  launches, taps, clicks, …", and the log has page starts and timings. We keep
+  launches, taps, clicks" and more, and the log has page starts and timings. We keep
   one type because the log is collected only to find a reported fault, not to
   measure speed or use.
 - **App log is linked.** The server stores the account id, or without an
@@ -657,10 +657,15 @@ don't copy answers from the Android
 
 - Contact info other than the invite-request email (no name or phone is ever
   asked), contacts, browsing history, purchases.
-- **IP addresses and location.** The app's server uses the IP in memory for
-  rate limits and does not store or log it. Apple: "if an authentication token
-  or IP address is sent on a server call and not retained, […] you do not need
-  to disclose this in your answers in App Store Connect." If the operator turns
+- **IP addresses and location.** An IP has no type of its own: "Declare the
+  relevant data types based on how you use IP address, such as precise location,
+  coarse location, device ID, or diagnostics." The app's server never uses it to
+  find a location, so no location type. It uses it to limit how often one
+  address can call: it keeps the IP in memory for that (a minute or two; up to
+  about two hours for invite requests) and never writes it to the database or
+  the log. That is longer than the request, so we don't rely on Apple's
+  exception for data that is "not retained"; the use is that of a device id,
+  and Device ID is declared already. If the operator turns
   on the proxy's access log, this answer must be checked again. During a trial
   voice call ElevenLabs sees the phone's IP too; we have not checked how long
   it keeps it.
