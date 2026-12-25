@@ -1,0 +1,26 @@
+id: archive-keeps-taken-dose
+title: A dose taken on one device survives the medicine being archived on another
+platforms: [web, android, ios]
+preconditions:
+  - Two devices on one account with the same scheduled medicine, its stock counted
+  - Today's dose is past its time and was snoozed, or taken and set back to not taken, and both devices show that
+steps:
+  - Take the second device offline and take the dose there
+  - On the first device, archive the medicine
+  - Bring the second device online and let both sync
+  - Un-archive the medicine
+invariants:
+  - The dose is taken on both devices, and the stock went down once
+  - While the medicine is archived, none of its open doses is shown as due or reminded, on any device or in Telegram
+  - After un-archiving, an open dose from before the archive does not come back; the next planned dose does
+  - A taken dose set back to not taken after the archive is open again once the medicine is un-archived
+  - An archived medicine with no taken or skipped dose can be deleted, and its open doses do not show up afterwards
+# Known limits:
+#   - a device still running an app version from before this fix deletes the open doses when it archives
+#   - a dose lost before the fix does not come back
+#   - the times compared come from two devices' clocks; a wrong clock can hide or show one open dose after un-archiving
+covered_by:
+  web: web/static/js/tests/cloud.shim-contract.meds.test.js  # "archiving a medicine with stored open doses"
+  android: web/static/js/tests/cloud.shim-contract.meds.test.js  # the same page code
+  ios: web/static/js/tests/cloud.shim-contract.meds.test.js  # the same page code
+source: [med-2ss1, med-x1o9]

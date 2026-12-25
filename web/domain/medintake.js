@@ -21,7 +21,7 @@
 // same" dose converge on one record (mergeIntake). Manual (log-past) intakes
 // have no natural slot, so they get a random id (same nowMs+random technique as
 // medications.js's nextId / weight.js's genId).
-import { localDateTimeParts, localWallToUtcMs, scheduleYieldsDoses } from './medschedule.js';
+import { localDateTimeParts, localWallToUtcMs, scheduleYieldsDoses, sortByEffective } from './medschedule.js';
 import { planDosesWithTzPlan, forecastDosesWithTzPlan } from './tzplan.js';
 import { isUndoneManual, applyLineage, canonical, evidenceTransitions, loadLineage, regenerateWindow, regenerationStartMs } from './lineage.js';
 import { createStockDomain } from './stock.js';
@@ -511,6 +511,12 @@ export function adherencePct(counts, empty = null) {
 // (b)/(c) has its slot (carrying its snooze), so an old client's row at an
 // orphaned instant reads as "no evidence"; an old client's TAKEN row still
 // counts at its own instant. cutMs null = no cut yet, stored rows only.
+// An archive cancels the open doses, stored ones too (bd med-2ss1): a stored
+// open row shows neither while its med is archived or gone, nor later, unless
+// it was acted on after the archive or its slot came after the un-archive. The
+// row stays stored, so a Take from another device still lands on it.
+// ponytail: `from` and `acted_at` may come from two devices' clocks; a wrong
+// one can hide or show such a dose after un-archiving.
 // No `missed` state and no threshold (epic med-wi09): a due dose stays due
 // until the user acts; "overdue" is a label the UI may put on it.
 //
@@ -522,7 +528,7 @@ const MAX_FORECAST_DAYS = 30;
 
 export function projectOccurrences({
   medications = [], intakes = [], tzPlan = null, timeZone, nowMs, fromMs = -Infinity, toMs = Infinity, forecast = true,
-  lineage = null, regenerated = [], cutMs = null, regenFromMs = null,
+  lineage = null, regenerated = [], cutMs = null, regenFromMs = null, scheds = [],
 } = {}) {
   // Keyed by String(id): a vault can hold a med's recordId and an intake's
   // medication_id as number vs string (inbox-apply.js compares the same way);
@@ -539,6 +545,14 @@ export function projectOccurrences({
   for (const i of intakes) {
     if (!i.deleted && !isUndoneManual(i)) occupied.add(slotId(i.medication_id, Date.parse(i.scheduled_at)));
   }
+
+  const cancelledByArchive = (i, ms) => {
+    const med = medById.get(String(i.medication_id));
+    if (!med || med.archived) return true;
+    const flips = sortByEffective(scheds.filter((h) => typeof h.archived === 'boolean' && sameMed(h.medication_id, i.medication_id)), 'from');
+    const actedMs = Date.parse(i.acted_at) || 0;
+    return flips.some((h, k) => h.archived && Date.parse(h.from) > actedMs && !(Date.parse(flips[k + 1]?.from) <= ms));
+  };
 
   function row({ occId, medId, plannedMs, plannedAt, source, state }) {
     const med = medById.get(String(medId));
@@ -585,6 +599,7 @@ export function projectOccurrences({
     const ms = Date.parse(i.scheduled_at);
     if (!(ms >= fromMs && ms <= toMs)) continue;
     if (cutMs !== null && i.status === 'PENDING' && ms >= cutMs && !generated.has(slotId(i.medication_id, ms))) continue;
+    if (OPEN_STATUSES.has(i.status) && !isUndoneManual(i) && cancelledByArchive(i, ms)) continue;
     let state;
     if (i.status === 'TAKEN') state = 'taken';
     else if (i.status === 'SKIPPED' || isUndoneManual(i)) state = 'skipped';
@@ -1033,7 +1048,7 @@ export function createIntakeDomain({ records, now, timeZone, via = 'app', onBoun
       const live = rowsOfDays(c, liveDay, Number.isFinite(toMs) ? Math.floor(toMs / DAY_MS) : Infinity);
       const { occurrences: regenerated } = regenerateWindow({ ...base, intakes: live, fromMs: lf, toMs });
       rows.push(...projectOccurrences({
-        medications: meds, intakes: live, tzPlan, timeZone, nowMs, fromMs: lf, toMs, forecast, regenerated, cutMs: cut,
+        medications: meds, intakes: live, tzPlan, timeZone, nowMs, fromMs: lf, toMs, forecast, regenerated, cutMs: cut, scheds,
       }));
     }
     const regenFromMs = regenerationStartMs({ transitions, intakes, timeZone, cutMs: cut, nowMs, evidence });
@@ -1070,7 +1085,7 @@ export function createIntakeDomain({ records, now, timeZone, via = 'app', onBoun
       // so it gets a frozen copy rather than freezing the record.
       const rows = projectOccurrences({
         medications: base.medications, intakes: dayRows, tzPlan: base.tzPlan, timeZone, nowMs: base.nowMs,
-        fromMs: d * DAY_MS, toMs: (d + 1) * DAY_MS - 1, forecast: false, regenerated: occByDay.get(d) || [], cutMs: base.cutMs,
+        fromMs: d * DAY_MS, toMs: (d + 1) * DAY_MS - 1, forecast: false, regenerated: occByDay.get(d) || [], cutMs: base.cutMs, scheds: base.scheds,
       }).map((r) => Object.freeze(r.conflict ? { ...r, conflict: Object.freeze({ ...r.conflict }) } : r));
       let recheckAt = Infinity;
       for (const i of dayRows) {
@@ -1397,10 +1412,10 @@ export function createIntakeDomain({ records, now, timeZone, via = 'app', onBoun
     // One read: each med's write touches only its own slot.
     const intakes = await loadIntakes();
     for (const medId of medicationIds) {
-      const intake = intakes.find((i) => !isUndoneManual(i) && String(i.medication_id) === String(medId)
-        && Date.parse(i.scheduled_at) === scheduledAtMs)
-        || (Number.isFinite(scheduledAtMs) ? await getIntake(slotId(medId, scheduledAtMs)) : null);
-      await take(medId, intake);
+      const row = intakes.find((i) => !isUndoneManual(i) && String(i.medication_id) === String(medId)
+        && Date.parse(i.scheduled_at) === scheduledAtMs);
+      // A stored open row the projection hides is no dose to take (as in act).
+      await take(medId, Number.isFinite(scheduledAtMs) ? await getIntake(row ? row.recordId : slotId(medId, scheduledAtMs)) : null);
     }
     await stock.mirrorMany(touched);
 
