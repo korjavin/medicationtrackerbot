@@ -383,7 +383,7 @@ def answered():
     m = len(catlines()); front(); web(); time.sleep(6); e = read('T6-first-line-taken', LON); log('PENDING after Take on the first line', [x for x in e['timeline'] if 'Skip Take' in x])
     hear('31 08:00 Alpha', LON); silent('second-line-time', '31 13:00 Alpha', LON, [('31 08:00 Alpha', LON)])
     bad = [(lt(a, LON).strftime('%d %H:%M:%S'), g) for a, g in enq(m) if g in (old, tag('30 13:00 Alpha', LON))]
-    check(not bad, 'after Take the missed dose does not ring again, under neither of its times', bad); return [('31 08:00 Alpha', LON)]
+    check(not bad, 'after Take the missed dose does not ring again, under neither of its times', bad); front(); web(); time.sleep(6); return [('31 08:00 Alpha', LON)]
 
 
 def row_missed(): two_changes(LON, '2026-12-31 06:30:00', False, '07:00', ['31 08:00 Alpha', '31 20:00 Alpha'], answered)  # example 2
