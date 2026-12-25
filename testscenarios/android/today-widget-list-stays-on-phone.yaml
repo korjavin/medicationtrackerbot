@@ -1,0 +1,20 @@
+id: today-widget-list-stays-on-phone
+title: The Today widget's dose list stays on the phone, and exists only with a widget
+platforms: [android]
+preconditions:
+  - The app has a daily medication; run once without an account and once with one
+  - No Today widget is on the home screen
+steps:
+  - Open the app and log a dose
+  - Put the Today widget on the home screen, open the app and log another dose
+  - Switch medication reminders off, then set delivery to Telegram only, opening the app after each
+invariants:
+  - Without a widget the phone keeps no dose list
+  - With one, the widget shows the planned doses of today by name and drops the logged one
+  - With a time zone chosen in Settings that differs from the phone's, the widget still shows today's doses, in the chosen zone
+  - The list is the same with reminders off or Telegram-only delivery
+  - Nothing of the list goes to the server; what the app uploads is the same with and without a widget
+  - An app version without the widget behaves exactly as before
+covered_by:
+  android: manual  # partial: web/cloud/js/tests/reminders.local-notifications.test.js covers the page (what is handed over, when, the unchanged upload, nothing without the op); web/static/js/tests/reminders.domain.test.js the list itself. The phone's half (no list without a widget) belongs to med-3p2h.2
+source: [med-3p2h.1]

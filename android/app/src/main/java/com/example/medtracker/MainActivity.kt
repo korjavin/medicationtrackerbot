@@ -139,7 +139,7 @@ class MainActivity : Activity() {
     private lateinit var unlockButton: Button
 
     private val files by lazy { Files(this) { if (concealed) null else vaultHost } }
-    private val notifications by lazy { Notifications(this, ::diag) { vaultHost } }
+    private val notifications by lazy { Notifications(this, ::diag, { resumed }) { vaultHost } }
 
     /** Local mode's asset origin (bd med-nt9p.32.2). */
     private val localApp by lazy { LocalApp(this) }

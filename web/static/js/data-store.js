@@ -160,6 +160,11 @@
         // a window from its fetch (Today's next_intake card) does not get that
         // window re-opened by a local patch; only commit(serverPayload) or a
         // real fetch re-stamps it (bd med-5igh).
+        //
+        // `opts.readThrough`: with nothing cached there is nothing to protect, so
+        // reads go through while this write is pending, its mutator replayed over
+        // them. Only for a mutator that may meet its own result: a delete, never
+        // an add. Any other write pending on the key holds reads back as usual.
         async applyOptimistic(key, mutator, tags = [], opts = {}) {
             if (!key || typeof mutator !== 'function') {
                 return { commit: async () => {}, rollback: async () => {} };
@@ -215,6 +220,7 @@
                 priorSnapshot = hasValue(prior) ? deepCloneSnapshot(prior) : prior;
 
                 const next = mutator(prior);
+                entry.readThrough = opts?.readThrough === true && !hasValue(prior);
 
                 pendingOptimistic.set(key, (pendingOptimistic.get(key) || 0) + 1);
                 if (!pendingMutators.has(key)) pendingMutators.set(key, []);
@@ -433,7 +439,9 @@
             // delete Undo window) still fetches, and the pending mutators are
             // replayed over the result so the held row stays gone.
             const pending = (pendingOptimistic.get(key) || 0) > 0;
-            if (pending && !deferredEvict.has(key)) {
+            // Likewise when every pending write lets reads through (opts.readThrough).
+            if (pending && !deferredEvict.has(key)
+                && !pendingMutators.get(key).every((m) => m.readThrough)) {
                 fetchGeneration.set(key, (fetchGeneration.get(key) || 0) + 1);
                 return null;
             }
