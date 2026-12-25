@@ -543,14 +543,19 @@ class MainActivity : Activity() {
     /**
      * Opens a validated account URL from any mode (A1): local.leave / account.leave {url}. It
      * leaves local mode with setLocal(false), which keeps the move stash (forget()/setLocal(true)
-     * would drop it): dropping it is account.leave's call.
+     * would drop it): dropping it is account.leave's call. [erase]: "Join and erase", remembered for [h].
      */
-    private fun enterAccount(url: String, h: String) {
+    private fun enterAccount(url: String, h: String, erase: Boolean) {
         if (h != host) Notifications.clear(this)
         setLocal(false) // leaving local mode keeps the move stash for the new account
         leave.clear() // opening an account abandons a pending leave stash; the next leave stashes afresh
-        prefs.edit().putString(HOST_KEY, h).remove(LEAVE_HOST_KEY).apply()
-        clearErase() // opening an account drops a pending join erase; local.leave {erase} re-arms it after
+        leaveStashed = false
+        clearErase() // opening an account drops a pending join erase
+        // Host and join erase in one write (bd med-4kmt.25): a full phone keeps both or neither. The account alone
+        // on the disk would answer local.erase "nothing was asked for", as done.
+        prefs.edit().putString(HOST_KEY, h).remove(LEAVE_HOST_KEY).apply {
+            if (erase) putString(Invite.ERASE_HOST_KEY, h).putLong(Invite.ERASE_AT_KEY, System.currentTimeMillis())
+        }.apply()
         setInvite(null) // whatever invite was waiting, this open consumed or superseded it
         host = h
         reopen(url) // the claim link keeps its #fragment for the page; only the host is stored
@@ -1023,15 +1028,12 @@ class MainActivity : Activity() {
             val url = (leaveArgs.opt("url") as? String)?.let { AccountUrl.parse(it, base) } ?: return answer(null, "invalid url")
             val h = Uri.parse(url).host ?: return answer(null, "invalid url")
             answer(true)
-            if (op == "account.leave") move.clear()
-            enterAccount(url, h)
             // "Join and erase" (bd med-r1j2.8): nothing is erased now — only remembered for this host
             // until its unlocked boot calls local.erase. No merge either: drop any move stash.
             // Only for an add-device claim link (/claim#…); erase on an invite is a plain leave (bd med-r1j2.14).
-            if (op == "local.leave" && leaveArgs.optBoolean("erase") && Invite.armsErase(url)) {
-                move.clear()
-                prefs.edit().putString(Invite.ERASE_HOST_KEY, h).putLong(Invite.ERASE_AT_KEY, System.currentTimeMillis()).apply()
-            }
+            val erase = op == "local.leave" && leaveArgs.optBoolean("erase") && Invite.armsErase(url)
+            if (op == "account.leave" || erase) move.clear()
+            enterAccount(url, h, erase)
             return
         }
         when (op) {
@@ -1110,33 +1112,44 @@ class MainActivity : Activity() {
             // account booted unlocked. Only for the host local.leave {erase} remembered, within the code's
             // 10 minutes: wipe the local origin's website data plus local.reset's native share. Reminders
             // and the slot were already cleared by enterAccount; clearing them here would hit this
-            // account's own. Not due: a no-op that spends the flag. A failed wipe answers "erase failed"
-            // and keeps the flag for the next boot.
+            // account's own. A failed wipe answers "erase failed" and keeps the flag for Try again. Asked for here
+            // but out of time (or the clock set back before it): nothing is wiped, the flag stays, "erase expired",
+            // never done (bd med-4kmt.25; iPhone's twin: JoinErase.settle, med-4kmt.26).
             // Listed in both modes (the local page's Join-and-erase probe); in local mode a no-op.
             // Only {enrolled: true} wipes (bd med-r1j2.12, iOS #1347's contract): an old cached cloud-boot.js
             // sends a bare {} on every unlocked boot, failed joins included — a no-op that keeps the flag.
             "local.erase" -> {
                 if (local) return answer(true) // the flag cannot exist here (setLocal(true) clears it)
                 if (msg.optJSONObject("args")?.optBoolean("enrolled") != true) return answer(true)
-                val due = Invite.eraseDue(prefs.getString(Invite.ERASE_HOST_KEY, null), prefs.getLong(Invite.ERASE_AT_KEY, 0), host, System.currentTimeMillis())
-                if (!due) {
+                val from = host
+                val at = prefs.getLong(Invite.ERASE_AT_KEY, 0)
+                if (from == null || prefs.getString(Invite.ERASE_HOST_KEY, null) != from) { // nothing was asked for here
                     clearErase()
                     return answer(true)
                 }
-                // The reply waits for the wipe; the page's caller times out on its own. A failed wipe
-                // keeps the (host- and TTL-bound) flag, so the next unlocked boot retries.
-                val from = host
-                val at = prefs.getLong(Invite.ERASE_AT_KEY, 0)
+                // A wipe still running decides alone: a refused second one is no failed try, and a new time would
+                // make the running one's end look like another intent's.
+                if (LocalWipe.gate.busy) return answer(null, "erase failed")
+                fun due() = Invite.eraseDue(from, at, from, System.currentTimeMillis())
+                if (!due()) {
+                    diag("shell local erase expired")
+                    return answer(null, "erase expired")
+                }
+                // The reply waits for the wipe; the page's caller times out on its own.
                 LocalWipe.run(this, ::diag) { ok ->
                     diag("shell local erase ${if (ok) "done" else "failed"}")
                     // Native state only if nothing changed during the wipe (mode, account, erase intent).
                     val same = !local && host == from && prefs.getString(Invite.ERASE_HOST_KEY, null) == from &&
                         prefs.getLong(Invite.ERASE_AT_KEY, 0) == at
-                    if (ok && same) {
+                    if (ok && same) { // also when the time ran out meanwhile: nothing later would finish this
                         clearErase()
-                        prefs.edit().remove(LocalOrigin.HOSTS_KEY).remove(LEAVE_HOST_KEY).apply()
+                        save(prefs.edit().remove(LocalOrigin.HOSTS_KEY).remove(LEAVE_HOST_KEY))
                         move.clear()
-                        leave.clear()
+                        if (!leaveStashed) leave.clear() // one enterAccount could not delete
+                    } else if (!ok && same && due()) {
+                        // The 10 minutes count from this failure. Not once they ran out: a phone that slept through
+                        // the wipe revives no old intent. A refused write leaves the older time: less, never more.
+                        if (!save(prefs.edit().putLong(Invite.ERASE_AT_KEY, System.currentTimeMillis()))) diag("shell local erase time not stored")
                     }
                     if (!isDestroyed) runCatching { if (ok) answer(true) else answer(null, "erase failed") }
                 }
@@ -1175,7 +1188,10 @@ class MainActivity : Activity() {
             }
             // Account → local leave (bd med-o7zq.36.3): the mirror image, same contract, the "leave" dir.
             // Entering local mode (setLocal/forget) deliberately keeps it; enterAccount (leave {url}) and local.reset delete it.
-            "leave.stash" -> stash(leave, msg) { r, e -> answer(r, e) }
+            "leave.stash" -> stash(leave, msg) { r, e ->
+                if (e == null) leaveStashed = true
+                answer(r, e)
+            }
             "leave.take" -> take(leave) { r, e -> answer(r, e) }
             // {back: true}: the user cancelled the pickup (bd med-o7zq.42), so nothing happened:
             // reopen the account the leave came from (never changed; its origin's data is kept).
@@ -1650,6 +1666,11 @@ class MainActivity : Activity() {
          */
         fun shownKey(host: String) = "accountShown:$host"
         const val LEAVE_HOST_KEY = "leaveHost"
+        /**
+         * The open account's page wrote the leave stash (replacing any older one): it belongs to the next local
+         * records, so local.erase keeps it. Process-wide, as the wipe is: it can end in an activity already replaced.
+         */
+        private var leaveStashed = false
         const val ACTION_SWITCH = "com.example.medtracker.SWITCH_ACCOUNT"
         const val ACTION_DIAG = "com.example.medtracker.COPY_DIAGNOSTICS"
         const val DIAG_KEY = "log"

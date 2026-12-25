@@ -29,7 +29,9 @@ object Invite {
     /**
      * "Join and erase" (bd med-r1j2.8, web med-r1j2.4 AD9): local.leave {url, erase: true} remembers
      * the joined account's host and when; local.erase acts only for that host and only while the
-     * 10-minute add-device code could still be live, so a much later unlock never erases anything.
+     * 10-minute add-device code could still be live, counted again from each failed try
+     * (bd med-4kmt.25), so a much later unlock never erases anything. Out of time the flag stays,
+     * only so that local.erase says "erase expired", not done.
      */
     const val ERASE_HOST_KEY = "wgJoinEraseHost"
     const val ERASE_AT_KEY = "wgJoinEraseAt"

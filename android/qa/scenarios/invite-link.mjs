@@ -283,6 +283,36 @@ export default async function inviteLink(ctx) {
     return p;
   });
 
+  // bd med-4kmt.25 (testscenarios/android/join-erase-never-done-unerased.yaml): the app stopped, the erase's
+  // time moved, the account opened again. Out of time: an error at each try, nothing wiped, the flag as it was.
+  page = await ctx.step('an erase that expired: "erase expired" at each try, the records kept', async () => {
+    const xml = () => shell(`run-as ${pkg} cat shared_prefs/shell.xml`);
+    const armedAt = async () => Number((/name="wgJoinEraseAt" value="(\d+)"/.exec(await xml()) || [])[1]);
+    const reopenAt = async (at) => {
+      await shell(`am force-stop ${pkg}`);
+      await sleep(1500);
+      await shell(`run-as ${pkg} sed -i 's/"wgJoinEraseAt" value="[0-9]*"/"wgJoinEraseAt" value="${at}"/' shared_prefs/shell.xml`);
+      expect((await armedAt()) === at, `the time was not moved: ${await xml()}`);
+      await shell(`am start -W -n ${pkg}/com.example.medtracker.MainActivity`);
+      return pageOn((u) => u.host === claim.host);
+    };
+    const armed = await armedAt();
+    const before = await storedState();
+    expect(before === 'has-data', `the state before the expired erase: ${before}`);
+    let p = await reopenAt(armed - 11 * 60_000);
+    for (const i of [1, 2]) {
+      const res = await call(p, 'local.erase', { enrolled: true });
+      expect(!res.ok && res.error === 'erase expired', `expired local.erase ${i}: ${JSON.stringify(res)}`);
+    }
+    await sleep(1500);
+    expect((await storedState()) === before, `an expired erase changed the state: ${await storedState()}`);
+    expect((await xml()).includes(`name="wgJoinEraseHost">${claim.host}<`) && (await armedAt()) === armed - 11 * 60_000, `the flag changed: ${await xml()}`);
+    // In time again for the wipe of the next step.
+    p = await reopenAt(Number(await shell('date +%s')) * 1000);
+    r.expired = true;
+    return p;
+  });
+
   // bd med-r1j2.12: a bare local.erase {} (an old cached cloud-boot.js, failed joins included) never
   // wipes; and a switch to local mode mid-wipe waits for it, so what the local page writes afterwards
   // survives (no wipe step may still run once the local page loaded).
