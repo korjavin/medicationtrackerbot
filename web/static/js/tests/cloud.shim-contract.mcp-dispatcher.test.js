@@ -131,8 +131,9 @@ describe.each(['voice', 'MCP'])('an assistant logs a dose of a planned medicine 
         });
 
         it('a new dosage keeps the dates, the archive, the time-zone policy and the stock, and the answer names it', async () => {
-            expect(await change({ dosage: '20mg' })).toEqual({ status: 'updated', changed: [{ field: 'dosage', old: '10mg', new: '20mg' }] });
+            const answer = await change({ dosage: '20mg' });
             expect(await stored()).toMatchObject({ ...before, clientTs: nowMs, dosage: '20mg' });
+            expect(answer).toEqual({ status: 'updated', changed: [{ field: 'dosage', old: '10mg', new: '20mg' }] });
         });
 
         it('null clears the dates, the pack size and the stock tracking, and nothing else', async () => {
