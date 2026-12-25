@@ -69,7 +69,7 @@ BYTEXT = {
     'med-name': ('f', 'NAME', 'EditText'), 'med-dosage': ('f', 'DOSE', 'EditText'), 'add-time-btn': ('t', 'Add time'), 'med-end-date-btn': ('t', 'END .*'),
     'med-track-inventory': ('f', 'Track stock', 'Switch|CheckBox|ToggleButton'), 'med-inventory-count': ('f', 'Decrease', 'EditText'), 'med-modal-save-btn': ('t', 'Save'),
     'add-bp-btn': ('t', 'Log blood pressure'), 'bp-systolic': ('f', 'SYSTOLIC', 'EditText'), 'bp-diastolic': ('f', 'DIASTOLIC', 'EditText'), 'bp-modal-save-btn': ('t', 'Log'),
-    'add-weight-btn': ('t', 'Log weight'), 'weight-value': ('f', 'WEIGHT', 'EditText'), 'weight-modal-save-btn': ('t', 'Log'),
+    'add-weight-btn': ('t', 'Log weight'), 'weight-value': ('f', 'DATE & TIME', 'EditText'), 'weight-modal-save-btn': ('t', 'Log'),
     'add-food-inline-btn': ('t', 'Add food'), 'food-add-manual-btn': ('t', 'Enter manually'), 'food-name': ('f', 'NAME', 'EditText'), 'food-weight': ('f', 'AMOUNT', 'EditText'),
     'food-carbs': ('f', 'CARBS', 'EditText'), 'food-calories': ('f', 'TOTAL CALORIES', 'EditText'), 'food-modal-save-btn': ('t', 'Save'),
     'workout-session-addstep-search': ('f', '.*(What’s next|EXERCISE).*', 'EditText'), 'workout-session-finish-btn': ('t', 'Finish'),
@@ -152,7 +152,7 @@ def noime():
 
 
 def fill(value, **s):
-    tap(**s)
+    tap(scroll=False, timeout=25, **s)
     for _ in range(3):
         sh('input keyevent KEYCODE_MOVE_END; input keyevent ' + ' '.join(['KEYCODE_DEL'] * 12))
         sh(f"input text '{value.replace(' ', '%s')}'"); time.sleep(.8)
@@ -413,7 +413,7 @@ def backup(tag, locked=False):
     if locked and there(3, c='EditText'): pin()
     new = [f for f in set(sh('ls /sdcard/Download').split('\n')) - before if f]
     if len(new) != 1: fail(f'backup file not saved: {new}')
-    raw = adb('exec-out', 'cat', f"'/sdcard/Download/{new[0]}'", raw=True)
+    raw = adb('exec-out', 'cat', f"/sdcard/Download/{new[0]}", raw=True)
     open(f'{OUT}/{ROW[0]}-{tag}.json.gz', 'wb').write(raw)
     v = json.loads(gzip.decompress(raw)); shot('backup-' + tag)
     for _ in range(4):
