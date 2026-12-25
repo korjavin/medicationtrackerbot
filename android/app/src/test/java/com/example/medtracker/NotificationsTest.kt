@@ -572,7 +572,9 @@ class NotificationsTest {
             back(by)
         }
         fun page(vararg rows: JSONObject) = Notifications.schedule(c, "a.test", JSONArray(rows.toList()), JSONArray())
+        fun boots(n: Int) = Settings.Global.putInt(c.contentResolver, Settings.Global.BOOT_COUNT, n)
 
+        boots(6)
         rangThenBack(600)
         assertEquals("10 minutes: not again, the repeat comes", 4202L, alarm())
         page(med(now + 300, tag = "s:200"), med(now + 602), med(now + 4202))
@@ -590,9 +592,13 @@ class NotificationsTest {
         back(1500)
         assertEquals("and back again: 35 minutes after the ring", 2102L, alarm())
         rangThenBack(600)
-        Settings.Global.putInt(c.contentResolver, Settings.Global.BOOT_COUNT, 7)
+        boots(7)
         told()
         assertEquals("a restart of the phone, even one the app was not told of: rather twice than never", 602L, alarm())
+        boots(0)
+        rangThenBack(600)
+        assertEquals("a phone that does not count its restarts: the same", 602L, alarm())
+        boots(7)
         for (by in listOf(2400L, 5 * 3600L)) {
             rangThenBack(by)
             assertEquals("$by s: the dose at its real time", by + 2, alarm())

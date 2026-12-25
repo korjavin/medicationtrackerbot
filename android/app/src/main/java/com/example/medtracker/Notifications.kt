@@ -195,7 +195,7 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             // row posts under its tag, so a repeat replaces its predecessor (and alerts again).
             var id = s.getInt(NEXT_ID, 1)
             // Taken on the widget a moment ago: no ring, unless an Undo asks for it ([again]).
-            val shown = latestPerTag(due).filterNot { TodayWidget.silences(context, h, it) }
+            val (silenced, shown) = latestPerTag(due).partition { TodayWidget.silences(context, h, it) }
             for (row in shown) {
                 val tag = row.optString("tag").ifEmpty { null }
                 post(context, h, tag, if (tag != null) 0 else id, row)
@@ -205,8 +205,10 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             val fresh = shown.filter { it.has("tag") }
             val still = inShade(s).filter { old -> fresh.none { it.getString("tag") == old.optString("tag") } }
             val up = SystemClock.elapsedRealtime() / 1000
-            val heard = heard(context).filter { up - it.optLong(UP) <= QUIET + STALE } + due.map {
-                JSONObject().put("fireAtUnix", it.optLong("fireAtUnix")).put("tag", it.optString("tag")).put("medIds", it.optJSONArray("medIds"))
+            // Not what the widget silenced: it made no sound. Its Undo did, for the dose's own row.
+            val rang = due.filter { d -> silenced.none { it.optString("tag") == d.optString("tag") } }
+            val heard = heard(context).filter { up - it.optLong(UP) <= QUIET + STALE } + rang.map {
+                JSONObject().put("fireAtUnix", ownTime(it)).put("tag", it.optString("tag")).put("medIds", it.optJSONArray("medIds"))
                     .put(UP, up).put(BOOT_NO, boot(context))
             }
             save(context, s.edit().putLong(POSTED, last).putInt(NEXT_ID, id).putString(SHOWN, JSONArray(still + fresh).toString())
@@ -298,8 +300,9 @@ class Notifications(private val activity: Activity, private val diag: (String) -
          * refused the mark, and the row then rings again at each start within this time. Slow starts fit in.
          */
         private const val CARRY = 300L
-        /** On a row [again] put back. */
+        /** On a row [again] put back: the time of the dose's own row (1.1 stored only `true`). */
         private const val AGAIN = "again"
+        private fun ownTime(row: JSONObject) = row.optLong(AGAIN, row.optLong("fireAtUnix"))
         /** A row this close says the same as the one [again] puts back. */
         private const val SOON = 60L
         /** [armAfterRestart]'s look back. */
@@ -387,7 +390,9 @@ class Notifications(private val activity: Activity, private val diag: (String) -
         }
 
         private fun boot(c: Context) = Settings.Global.getInt(c.contentResolver, Settings.Global.BOOT_COUNT, 0)
-        private fun heard(c: Context) = objects(runCatching { JSONArray(store(c).getString(HEARD, "[]")) }.getOrNull()).filter { it.optInt(BOOT_NO) == boot(c) }
+        /** Of this boot; a phone without the counter (0) has none: rather twice than never. */
+        private fun heard(c: Context) = objects(runCatching { JSONArray(store(c).getString(HEARD, "[]")) }.getOrNull())
+            .filter { it.optInt(BOOT_NO) > 0 && it.optInt(BOOT_NO) == boot(c) }
 
         private fun manager(c: Context) = c.getSystemService(NotificationManager::class.java)
         private fun alarms(c: Context) = c.getSystemService(AlarmManager::class.java)
@@ -674,7 +679,7 @@ class Notifications(private val activity: Activity, private val diag: (String) -
             val from = mark(c, now) + 1
             if (s.getString(HOST, null) != host || row.optLong("fireAtUnix") < now - STALE) return
             if (soon(toRing(c, objects(rows), now), row, now - STALE, now)) return arm(c).let {} // no alarm when a full phone lost the mark
-            val back = JSONObject(row.toString()).put("fireAtUnix", maxOf(now, from)).put(AGAIN, true)
+            val back = JSONObject(row.toString()).put("fireAtUnix", maxOf(now, from)).put(AGAIN, ownTime(row))
             val open = queued(s, host).fold(JSONArray().put(back)) { list, a -> edit(list, a, emptySet()) }
             if (open.length() == 0) return
             save(c, s.edit().putString(ROWS, rows.put(back).toString()))

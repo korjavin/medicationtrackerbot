@@ -31,7 +31,7 @@ export default async function clockSetBack(ctx) {
   const until = (unix) => shell(`while [ $(date +%s) -lt ${unix} ]; do sleep 0.2; done`);
   const inShade = async (slot) => (await shell('cmd notification list')).split('\n').map((l) => l.trim().split('|'))
     .some((k) => k[1] === pkg && k[3] === `s:${slot}`);
-  const stored = async () => JSON.parse((await shell(`run-as ${pkg} cat ${DE_PREFS}`)).match(/name="rows">([^<]*)</)[1]
+  const stored = async (key = 'rows') => JSON.parse((await shell(`run-as ${pkg} cat ${DE_PREFS}`)).match(new RegExp(`name="${key}">([^<]*)<`))[1]
     .replaceAll('&quot;', '"').replaceAll('&amp;', '&'));
   /** The shell's lines since the mark, in the order they were written: the clock says nothing about it here. */
   const mark = async (name) => { await shell(`log -t QACLOCK ${name}`); return name; };
@@ -128,10 +128,13 @@ export default async function clockSetBack(ctx) {
       await until(b + 20);
       const log = await lines(`${name}-b`);
       const t = { name, a, back, b, gap: gap(log, to), aRang, bRang: rings(log, b), bInShade: await inShade(b), aAtOnce: rings(log, a), log };
+      // The note of A's ring counts only with the phone's own boot counter, which a unit test can't show.
+      t.boot = (await stored('heard')).find((n) => n.tag === `s:${a}`)?.boot;
+      t.noted = t.boot > 0;
       await ctx.shot(name);
       t.aAgain = await comesAgain(a, `${name}-again`, !!again);
       t.aRepeat = await comesAgain(a + HOUR, `${name}-repeat`);
-      done(t, { aRang: 1, bRang: 1, bInShade: true, aAtOnce: 0, aAgain: again, aRepeat: 1 });
+      done(t, { aRang: 1, bRang: 1, bInShade: true, aAtOnce: 0, noted: true, aAgain: again, aRepeat: 1 });
     });
   }
 

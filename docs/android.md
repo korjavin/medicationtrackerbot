@@ -475,7 +475,8 @@ section, url}`, the last one the "Open the app to keep reminders running" notice
   clock reaches its time again stays quiet, any other rings again (bd med-wxc5). Limits: a dose that comes
   due more than 5 s before Android tells the shell of the change is missed; when the phone restarts
   after the clock was set back, or starts with a wrong clock that is corrected later, a dose that rang in the
-  hour before can ring again. A list that names a dose only
+  hour before can ring again. An automatic correction by more than 5 s counts as "set back" too.
+  A ring under a version without this rule is not known: updated and set back within the 30 minutes, the dose can ring again. A list that names a dose only
   as a passed item was built before its time: a reminder that has rung by then stays in the
   shade (bd med-yrpo). So a dose taken in the app while such a list waits keeps its reminder
   until the list built after the take arrives, however long the busy app holds it; if the app
