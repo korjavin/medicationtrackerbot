@@ -30,7 +30,7 @@ invariants:
   - In a voice call too, the assistant knows today's date and says how long ago a reading, weight, meal, night or workout was; it never moves a time to today's clock (20:05 stays 20:05 on the morning after a clock change)
   - "Heart rate and blood oxygen readings, today's and yesterday's, are named at the clock hour the app shows"
   - "However many readings there are, a voice call gets the newest ones; about older ones it says that it cannot see them, not that there were none"
-  - "However many medicines there are, a voice call names every dose of today that is due or still to come, and can mark it"
+  - "With up to 12 medicines taken twice a day, a voice call names every dose of today that is due or still to come, and can mark it; with more it may not see the ones furthest from now, and then it says so"
 covered_by:
   web: web/cloud/js/tests/mcp-responder.test.js  # with web/static/js/tests/features.elevenlabs-call.test.js for the length of a voice answer; what the app does with the time; which form a model sends, and what it says about an answer, is not covered
   android: manual  # partial: android/qa/scenarios/voice-dose.mjs (emulator) covers a dose "at 12:00" and one still ahead, as the tool calls of a voice call; what the app does with the other times is shared web code: web/cloud/js/tests/mcp-responder.test.js; by hand: a real voice call and the Telegram steps
