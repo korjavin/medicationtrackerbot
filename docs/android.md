@@ -2997,7 +2997,7 @@ is installed **next to** the app; the run's artifact `medtracker-test-app` holds
 - It is the release build with `ANDROID_TEST_APP=1` (`app/build.gradle.kts`): package `<real>.test`,
   name *TEST Med Tracker*, widget *TEST Today*, and `src/testapp/AndroidManifest.xml` over the main
   manifest. Signed with the stable debug key, so a newer test version installs over an older one.
-  A dispatch without that key fails.
+  A dispatch without that key fails. It signs whatever the picked branch holds: dispatch reviewed branches only.
 - The workflow has no Play step, no release secret and no write permission.
 - **Only without an account.** Not in it: sign-in and passkeys (bound to the real package), invite
   and add-device links (they stay the real app's), push, the free trial, and writing to Health
@@ -3006,14 +3006,17 @@ is installed **next to** the app; the run's artifact `medtracker-test-app` holds
   "Med Tracker"; Android shows the TEST name on its icon and notifications. A medicine entered in both
   apps reminds twice.
 - `android/check-test-app.sh` checks the built APK in every run; QA scenario `test-app` installs it
-  next to the app on the emulator.
+  next to the app on the emulator: reminders of both, an update, the removal.
 
 For the person who tests:
 
-1. Open the `.apk` file on the phone. If Android asks, allow installing from this source.
-2. Tap *Install*. Your own app stays as it is; the new one is called **TEST Med Tracker**.
-3. Open it and add a medicine or two there. It starts empty and has no sign-in.
-4. Done testing? Uninstall **TEST Med Tracker**, not Med Tracker. Only what you entered in it is deleted.
+1. Open the `.apk` file on the phone and tap *Install* (allow it if Android asks). Your own app stays as it is;
+   the new one is called **TEST Med Tracker**.
+2. Open it and add a made-up medicine, not one you really take. Its reminders come next to your real ones.
+3. Some buttons are there but don't work in this version: signing in, invites, "Turn on sync" and writing to
+   Health Connect.
+4. When you are done, uninstall **TEST Med Tracker**, not Med Tracker. If you install it again later, Android may
+   bring back your old test entries.
 
 ## Known limitations
 

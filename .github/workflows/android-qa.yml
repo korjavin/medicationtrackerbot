@@ -116,10 +116,13 @@ jobs:
           CLOUD_BASE_DOMAIN: ''
         run: |
           ios/bundle-web.sh "${{ github.run_number }}"
-          (cd android && gradle --no-daemon assembleRelease)
-          cp android/app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/test-app.apk"
-          android/check-test-app.sh "$RUNNER_TEMP/test-app.apk"
-          echo "QA_TEST_APK=$RUNNER_TEMP/test-app.apk" >> "$GITHUB_ENV"
+          for v in 1 2; do # the second one is installed over the first
+            (cd android && ANDROID_VERSION_CODE=$v gradle --no-daemon assembleRelease)
+            cp android/app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/test-app-$v.apk"
+            android/check-test-app.sh "$RUNNER_TEMP/test-app-$v.apk"
+          done
+          echo "QA_TEST_APK=$RUNNER_TEMP/test-app-1.apk" >> "$GITHUB_ENV"
+          echo "QA_TEST_APK_2=$RUNNER_TEMP/test-app-2.apk" >> "$GITHUB_ENV"
 
       # The local cloud the emulator reaches (bd med-nt9p.24, docs/android.md → Agent QA harness):
       # cmd/cloud on :8080 ← tlsfront on :443 (throwaway CA) ← emulator via 10.0.2.2.
