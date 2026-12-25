@@ -730,12 +730,24 @@ describe('iOS visual QA driver (med-y5xx.1)', () => {
 
     // The app drains the shell's queue on its own (boot, 2 s after a write). A
     // scene's drain that comes meanwhile joins that one and never reads its presses.
-    it('says so when the app\'s own drain kept a scene\'s presses from being read (med-3kp4)', async () => {
+    it.each([
+        ['once: the scene drains again', false, { ok: true, failed: [] }],
+        ['each time: the scene says so', true, { ok: false, error: expect.stringContaining('presses were not read') }],
+    ])('a scene\'s drain joins the app\'s own %s (med-3kp4)', async (_, always, report) => {
         expect(await load('today')).toBeNull();
+        vi.stubGlobal('safeConfirm', env.window.safeConfirm); // the drain runs in Node's realm
         const queue = new Promise((r) => { setTimeout(r, 3000, []); }); // the scene's drain has joined by then
-        const app = drainNotificationActions(null, { local: { actions: () => queue }, relay: false });
-        expect(await load('today-take-not-logged-several')).toMatchObject({ ok: false, error: expect.stringContaining('presses were not read') });
-        await app;
+        const actions = vi.fn(() => queue);
+        const drain = () => drainNotificationActions(null, { local: { actions }, relay: false });
+        let on = always;
+        const app = (async () => { do await drain(); while (on); })();
+        try {
+            expect(await load('today-take-not-logged-several')).toMatchObject(report);
+        } finally {
+            on = false;
+            await app;
+        }
+        expect(actions.mock.calls.length).toBeGreaterThan(1); // it did join: the app's drain ran once more
     }, 40000);
 
     it.each(['sleep', 'steps', 'hr', 'spo2', 'missing'])('rejects incorrect rendered Health values (%s) while the API remains correct', async (defect) => {

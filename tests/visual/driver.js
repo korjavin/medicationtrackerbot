@@ -472,8 +472,9 @@
     // The app's own drain (notification-actions.js) over a stub shell queue of
     // these presses; the stub mirrors the shell impl's actions() /
     // ackActions(ids) (web/static/js/native/local-notifications.js :77-78).
-    // A drain called while the app runs its own joins that one and never reads
-    // the stub: say so here, not as a timeout of what the presses should show.
+    // A drain called while the app runs its own (a slow boot's) joins that one
+    // and never reads the stub (run 51809664560): drain again once it has ended.
+    // Still not read: say so here, not as a timeout of what the presses show.
     async function drainPresses(presses) {
         let queue = presses;
         let read = false;
@@ -484,8 +485,10 @@
         const [{ drainNotificationActions }, sync] = await Promise.all([import('/js/notification-actions.js'), import('/js/sync.js')]);
         const local = document.documentElement.classList.contains('wg-local-vault');
         const ctx = window.MedTrackerCloud && window.MedTrackerCloud.ctx;
-        await drainNotificationActions(ctx, { local: stub, relay: false, records: local ? sync.localRecordsPort() : sync.recordsPort(ctx) });
-        if (!read) throw new Error('the scene\'s queued presses were not read: its drain joined one the app was already running');
+        for (let i = 0; i < 3 && !read; i++) {
+            await drainNotificationActions(ctx, { local: stub, relay: false, records: local ? sync.localRecordsPort() : sync.recordsPort(ctx) });
+        }
+        if (!read) throw new Error('the scene\'s queued presses were not read: each of its drains joined one the app was already running');
     }
 
     async function runStep(step) {
