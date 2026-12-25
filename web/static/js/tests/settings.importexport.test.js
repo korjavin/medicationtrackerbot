@@ -900,8 +900,8 @@ describe('Settings → Import/Export section', () => {
             const S2 = 'Those records are only on this device, and what you entered since may be too. Save a backup now: that file keeps them. Then either';
             const S2_END = 'which replaces the records on all your devices, or use “Reset local sync” to go back to your account’s records.';
             let restore;
-            async function refusedRestore(first, why = null) {
-                await stopped(why);
+            async function refusedRestore(first, why = null, options) {
+                await stopped(why, options);
                 restore = first;
                 env.window.safeToast = vi.fn();
                 env.window.CloudVault.restoreRefused = vi.fn(async () => restore);
@@ -941,6 +941,18 @@ describe('Settings → Import/Export section', () => {
                 answer(null);
                 await vi.waitFor(() => expect(node('').hidden).toBe(true));
                 expect(env.window.safeToast.mock.calls).toEqual([['Your restored backup is now in your account', 'success']]);
+            });
+
+            it.each([
+                ['restore-refused', 'That didn’t work: the server refused it again. The records are still on this device.'],
+                ['restore-full', 'That didn’t work: it still doesn’t fit in your account. The records are still on this device.'],
+            ])('%s again without a feedback recipient: no Send feedback, in words or as a button', async (why, words) => {
+                await refusedRestore({}, null, { feedback: false });
+                node('-retry').click();
+                await vi.waitFor(() => expect(env.window.CloudVault.retrySync).toHaveBeenCalledTimes(1));
+                answer(why);
+                await vi.waitFor(() => expect(errorText()).toBe(words));
+                expect(node('-feedback').hidden).toBe(true);
             });
 
             it('Try again whose result can\'t be read claims nothing', async () => {

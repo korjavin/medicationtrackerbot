@@ -648,7 +648,12 @@ describe('inbox.js — one mailbox key per account', () => {
             const untouched = async () => expect([mailbox.waiting.length, replies, await a.state()]).toEqual([1, [], { doses: [['00:00', 'PENDING']], stock: 30 }]);
             expect(await a.collect()).toEqual({ applied: 0, failed: 0, stalled: true });
             await untouched();
+            const good = server.fetch;
+            const asked = [];
+            server.fetch = async (url, init) => { asked.push(String(url)); return good(url, init); };
+            vi.stubGlobal('fetch', server.fetch);
             expect(await a.collect()).toEqual({ applied: 0, failed: 0, wedged: true });
+            expect(asked).toEqual([]);
             await untouched();
         });
 
@@ -663,6 +668,22 @@ describe('inbox.js — one mailbox key per account', () => {
             vi.stubGlobal('fetch', server.fetch);
             expect(await a.collect()).toEqual({ applied: 0, failed: 0, stalled: true });
             expect([mailbox.waiting.length, replies, await a.state()]).toEqual([1, [], { doses: [['00:00', 'PENDING']], stock: 30 }]);
+        });
+
+        it('another tab pauses syncing over a refused restore between two messages: the second stays in the mailbox', async () => {
+            const { a } = await setUp();
+            await mark(a, { ...refusedUpload, forceSnapshotPending: true });
+            mailbox.waiting.push({ ...mailbox.waiting[0], id: 42 });
+            const good = server.fetch;
+            server.fetch = async (url, init) => {
+                const res = await good(url, init);
+                if (/\/api\/inbox\/41$/.test(String(url))) await mark(a, (at) => ({ restoreBlocked: at, syncWedged: true }));
+                return res;
+            };
+            vi.stubGlobal('fetch', server.fetch);
+            const apply = vi.fn(async () => {});
+            expect(await a.drain(apply)).toEqual({ applied: 1, failed: 0, stalled: true });
+            expect([apply.mock.calls.map(([, id]) => id), mailbox.waiting.map((e) => e.id)]).toEqual([[41], [42]]);
         });
 
         // This store is to replace the account's, and may never finish a pull: no waiting for one.
