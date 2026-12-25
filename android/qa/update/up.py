@@ -671,7 +671,8 @@ def row_oldfile():
     else: log('an empty phone is not asked to type REPLACE')
     web(); shot('restored'); time.sleep(3)
     if there(1, any='OK'): tap(any='OK', scroll=False)
-    v, _, _ = backup('restored'); compare(v1, v, 'backup file of the old build opened in the new build')
+    # docs/vault-format.md, record_id: an import keeps it on intakes and restocks only, these kinds get a new one
+    v, _, _ = backup('restored'); compare(v1, v, 'backup file of the old build opened in the new build', fields=(r'^\.(bp\.readings|weight\.logs|food\.logs|workouts\.exercise_logs)\[\d+\]\.record_id: ',))
 
 
 def row_lock(): v1, _, _, mark = update_unopened(True, screenoff=True); after_open(v1, True, mark)
