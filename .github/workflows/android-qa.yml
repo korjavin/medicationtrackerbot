@@ -116,6 +116,7 @@ jobs:
           CLOUD_BASE_DOMAIN: ''
         run: |
           ios/bundle-web.sh "${{ github.run_number }}"
+          sed -i "s/title: 'Med Tracker'/title: 'TEST Med Tracker'/" android/app/src/main/assets/web/cloud/js/reminders.js
           for v in 1 2; do # the second one is installed over the first
             (cd android && ANDROID_VERSION_CODE=$v gradle --no-daemon assembleRelease)
             cp android/app/build/outputs/apk/release/app-release.apk "$RUNNER_TEMP/test-app-$v.apk"

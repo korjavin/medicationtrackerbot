@@ -141,11 +141,12 @@ export default async function testApp(ctx) {
     await ctx.step('under its own name, and a tap opens the right app', async () => {
       await shell('cmd statusbar expand-notifications');
       await sleep(2000);
-      await ctx.stableShot('both-reminders-as-they-come');
-      // The app's name shows on an expanded one only; the first may be expanded already.
-      for (let i = 0; i < 3 && !(await shows('TEST Med Tracker', 3000)); i++) await device.tap({ desc: /Expand.*/ }, { timeout: 5000 }).catch(() => {});
-      await ctx.stableShot('both-reminders');
+      await ctx.stableShot('both-reminders'); // at least one is collapsed: only its title names the app
       expect(await shows('TEST Med Tracker', 3000), 'no "TEST Med Tracker" on the reminders');
+      const titles = (await shell('dumpsys notification --noredact')).split('NotificationRecord(').filter((n) => n.includes(`tag=${tag}`) && n.includes('android.title=String'))
+        .map((n) => `${n.match(/pkg=(\S+)/)?.[1]} ${n.match(/android\.title=String \(([^)]*)\)/)?.[1]}`);
+      r.titles = [...new Set(titles)].sort();
+      expect(r.titles.join() === `${pkg} Med Tracker,${test} TEST Med Tracker`, `titles: ${r.titles}`);
       r.opened = {};
       for (const [p, name] of [[test, TEST], [pkg, REAL]]) {
         await shell('input keyevent KEYCODE_HOME');

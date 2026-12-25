@@ -26,6 +26,8 @@ while read -r p; do [[ -z $p || $p = "$pkg".* ]] || fail "declares permission '$
 
 grep -q ' assets/web/index\.html$' <<<"$files" || fail "no local bundle"
 ! grep -qE ' assets/(web/cloud/qa/|web/.*/tests/|qa-softauthn|localspike/)' <<<"$files" || fail "QA files inside"
+js=$(unzip -p "$apk" assets/web/cloud/js/reminders.js)
+{ grep -q "title: 'TEST Med Tracker'" <<<"$js" && ! grep -q "title: 'Med Tracker'" <<<"$js"; } || fail "reminders are not titled TEST"
 dex=$(unzip -p "$apk" 'classes*.dex' | grep -acE 'qaSoftAuthn|wgQAScene|QaPinScreen|QaWidgetHost|LocalSpikeActivity' || true)
 [ "$dex" = 0 ] || fail "QA hooks inside"
 echo "test app $pkg: own label, providers ($(wc -l <<<"$auth")) and permissions; no links, no Health Connect writes, no QA"

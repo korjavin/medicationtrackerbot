@@ -65,7 +65,10 @@ jobs:
         env:
           WG_BUNDLE_OUT: android/app/src/main/assets/web
           WG_BUNDLE_PREFIX: android-test
-        run: ios/bundle-web.sh "${{ github.run_number }}"
+        # A collapsed reminder shows its title, not the app's name (check-test-app.sh asserts it).
+        run: |
+          ios/bundle-web.sh "${{ github.run_number }}"
+          sed -i "s/title: 'Med Tracker'/title: 'TEST Med Tracker'/" android/app/src/main/assets/web/cloud/js/reminders.js
 
       - name: Build
         working-directory: android
