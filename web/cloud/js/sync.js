@@ -246,10 +246,15 @@ function inGen(meta, epoch, fn) {
   if (!held.ok) return held;
   if (epoch === undefined) { fn(); return held; }
   const imported = meta.get(IMPORT_GEN_KEY);
-  const rejected = meta.get('importRejected');
+  // Also as an older build stores a refusal (importRefused).
+  const refusedNow = {};
+  for (const key of ['importRejected', 'snapshotError', 'snapshotErrorSeq']) {
+    const stored = meta.get(key);
+    stored.onsuccess = () => { refusedNow[key] = stored.result; };
+  }
   const req = meta.get(SYNC_GEN_KEY);
   req.onsuccess = () => {
-    if ((req.result ?? 0) === epoch.gen && (!('importRejected' in epoch) || !!rejected.result === epoch.importRejected) && (!('importGen' in epoch) || (imported.result ?? NO_IMPORT_GEN) === (epoch.importGen ?? NO_IMPORT_GEN))) fn();
+    if ((req.result ?? 0) === epoch.gen && (!('refusedAsStored' in epoch) || importRefused(refusedNow) === epoch.refusedAsStored) && (!('importGen' in epoch) || (imported.result ?? NO_IMPORT_GEN) === (epoch.importGen ?? NO_IMPORT_GEN))) fn();
     else held.ok = false;
   };
   return held;
@@ -382,7 +387,7 @@ async function readMeta() {
       syncWedged: restoreBlocked || (!gateWedge && !blockOver && (syncWedged ?? false)),
       lastSnapshotAt: lastSnapshotAt ?? null,
       importBumpSeq: importBumpSeq ?? null,
-      importRejected: !!importRejected, // as stored; importRefused is the answer
+      refusedAsStored: importRefused({ importRejected, snapshotError, snapshotErrorSeq }), // importRefused is the answer
       importRefused: refused,
       restoreBlocked,
       importMerged: importMerged != null && importMerged === importId,
@@ -1357,9 +1362,9 @@ async function bootstrap(ctx, { reduceAcked = true, epoch, seen, overtaken = fal
   const refused = meta.importRefused;
   const own = meta.forceSnapshotPending || refused;
   if (own && !giveUp && (!overtaken || meta.restoreBlocked)) return null;
-  // importRejected: another tab's upload of this import can be refused, or land,
+  // refusedAsStored: another tab's upload of this import can be refused, or land,
   // during the fetch. Then neither the replace nor the block below may go on.
-  epoch = { ...epoch, importGen: (seen ?? meta).importGen, importRejected: meta.importRejected };
+  epoch = { ...epoch, importGen: (seen ?? meta).importGen, refusedAsStored: meta.refusedAsStored };
   const block = async () => {
     if (await writeMetaIfEpoch(epoch, { restoreBlocked: { gen: epoch.gen, cursor: meta.localLastSeq }, syncWedged: true }) && onSyncStopped) onSyncStopped();
     return null;

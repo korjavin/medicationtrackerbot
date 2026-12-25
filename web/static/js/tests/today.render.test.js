@@ -2281,7 +2281,7 @@ describe('"Sync has stopped"', () => {
         env.window.CloudVault.restoreRefused = async () => restore;
         await moveTo('refused');
         late(null);
-        await moveTo('refused');
+        await flush();
         expect(words()).toMatch(/what you log there doesn’t show here/);
         restore = null;
         await moveTo(null);

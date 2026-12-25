@@ -3,12 +3,12 @@ title: A restore the server refuses stays on the device, and the app says so unt
 platforms: [web, android, ios]
 preconditions:
   - One account on two devices, A and B
-  - A backup file that is too big for the account
+  - A backup file that is too big for the account; the account has room for a small one
 steps:
   - Restore the file on A with "Replace"
   - Look at Today and at Backup & import on A, and log an entry on A and on B
-  - Tap "Try again" on A while the account still has no room
-  - With the app closed on A, restore a small backup on B, then open A
+  - Tap "Try again" on A while the file is still too big
+  - With the app closed on A, restore a small backup on B with "Replace", then open A
   - Save a backup on A, give the account more room and restore that file on A
   - Open the app on B
 invariants:

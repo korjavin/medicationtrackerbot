@@ -879,7 +879,10 @@ describe('an import the server refused', () => {
 
   // Two tabs: the refusal reaches the other one while this one is loading the
   // account over the import that still waited.
-  it('refused while the account is being loaded over it, it stays', async () => {
+  it.each([
+    ['this build', (syncGen, importGen) => ({ importRejected: true, snapshotError: { status: 413, at: 1 }, importRefusedAt: { gen: syncGen, importGen } })],
+    ['an older build', () => ({ snapshotError: { status: 413, at: 1 } })],
+  ])('refused while the account is being loaded over it, it stays (by a tab of %s)', async (_what, refusal) => {
     const { server, ctx, a, b } = await setup();
     server.snapshotStatus = 503;
     expect(await restore(a, ctx, 'bp-file')).toBe('retrying');
@@ -889,7 +892,7 @@ describe('an import the server refused', () => {
       const res = await server.fetch(url, init);
       if (init?.method !== 'POST' && String(url).includes('/snapshot')) {
         const { syncGen, importGen } = await meta(a);
-        await meta(a, { importRejected: true, forceSnapshotPending: false, snapshotError: { status: 413, at: 1 }, importRefusedAt: { gen: syncGen, importGen } });
+        await meta(a, { forceSnapshotPending: false, ...refusal(syncGen, importGen) });
       }
       return res;
     });
