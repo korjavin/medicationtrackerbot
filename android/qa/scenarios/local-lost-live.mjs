@@ -424,11 +424,15 @@ export default async function localLostLive(ctx) {
       .filter((l) => l.includes(`:${pkg}/`) && parseFloat(l) * 1000 >= since).map((l) => /Start proc (\d+):/.exec(l)?.[1]).filter(Boolean);
     await part('a file a process writes as its first act counts as its own, one from just before does not', async () => {
       const dir = '/data/local/tmp';
-      // `exec` keeps the pid: the process that wrote `early` is the one asked about.
-      const pid = await shell(`echo > ${dir}/qa-before; sleep 0.2; sh -c "echo > ${dir}/qa-early; echo \\$\\$; exec sleep 60 > /dev/null 2>&1 < /dev/null" & sleep 0.5`);
-      const began = await beganAt(shell, pid);
+      await shell(`rm -f ${dir}/qa-pid`);
+      // `exec` keeps the pid: the process that wrote `early` is the one asked about. Its adb call stays open meanwhile:
+      // the phone ends it with the call (run 51696749531).
+      const held = shell(`echo > ${dir}/qa-before; sleep 0.2; sh -c 'echo > ${dir}/qa-early; echo $$ > ${dir}/qa-pid; exec sleep 6'`);
+      await sleep(2000);
+      const began = await beganAt(shell, await shell(`cat ${dir}/qa-pid`));
       r.clock = { before: (await changedAt(shell, [`${dir}/qa-before`])) - began, early: (await changedAt(shell, [`${dir}/qa-early`])) - began };
       expect(r.clock.before < BEGAN && r.clock.early >= BEGAN && r.clock.early < 1000, `the clock of the check is off: ${JSON.stringify(r.clock)}`);
+      await held;
     });
     /** The app on the kept store, left and opened again: behind the lock. Returns the stored reminder rows. */
     const lockUp = async () => {
