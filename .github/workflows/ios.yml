@@ -94,7 +94,8 @@ env:
      "zone-east": ["ZoneProbeTests/testNewYorkToBerlinOpen", "ZoneProbeTests/testNewYorkToBerlinTakeOnReminder"],
      "zone-extra": ["ZoneProbeTests/testBerlinToNewYorkTakenAtHome", "ZoneProbeTests/testReturns"],
      "zone-screen": ["ZoneProbeTests/testOpenScreen", "ZoneProbeTests/testOpenScreenEast"],
-     "zone-ended": ["ZoneProbeTests/testBerlinToNewYorkEndedTakeOnReminder"],
+     "zone-clock": ["ZoneProbeTests/testClockChangedMedicine", "ZoneProbeTests/testClockMovedDose"],
+        "zone-ended": ["ZoneProbeTests/testBerlinToNewYorkEndedTakeOnReminder"],
      "zone-changed": ["ZoneProbeTests/testChangedBerlinToNewYork", "ZoneProbeTests/testChangedNewYorkToBerlin"],
      "release-checks": ["FlowQAReleaseChecksTests"],
      "food-swipe": ["FlowQAFoodSwipeTests"],
@@ -700,7 +701,7 @@ jobs:
           QA_MOVE_PROBE: ${{ matrix.part == 'move' && '1' || '0' }}
           QA_PULL_DELETE_PROBE: ${{ matrix.part == 'pull-delete' && '1' || '0' }}
           QA_HELD_PROBE: ${{ matrix.part == 'held' && '1' || '0' }}
-          ZONE_CASE: ${{ matrix.part == 'zone-screen' && 'screen' || matrix.part == 'zone-changed' && 'changed' || '' }} # THROWAWAY med-lqu0
+          ZONE_CASE: ${{ matrix.part == 'zone-screen' && 'screen' || matrix.part == 'zone-changed' && 'changed' || matrix.part == 'zone-clock' && 'clock' || '' }} # THROWAWAY med-lqu0
           QA_REMINDER_PROBE: ${{ (matrix.part == 'reminders' || matrix.part == 'reminders-denied') && '1' || '0' }}
         run: QA=1 ios/bundle-web.sh "${{ github.run_number }}"
 
@@ -798,11 +799,13 @@ jobs:
             | grep --line-buffered -E ' error: |Added attachment|Test Case|Executed|\*\* TEST|ZONE '
           status="${PIPESTATUS[0]}"
           kill "$sampler" "$zone" 2>/dev/null || true
+          qa/zone-helper.sh restore || true
           exit "$status"
 
       - name: Set the Mac's time zone back (med-lqu0)
         if: always()
         run: |
+          ios/qa/zone-helper.sh restore || true
           home="$(cat "$RUNNER_TEMP/zone-home" 2>/dev/null || true)"
           [ "$home" != UTC ] || home=GMT # systemsetup knows no "UTC"
           [ -z "$home" ] || sudo systemsetup -settimezone "$home" || true

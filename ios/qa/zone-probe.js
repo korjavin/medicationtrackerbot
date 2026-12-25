@@ -13,6 +13,11 @@
     // '-30' = minutes from the start of the test. The change must lie on the day
     // of the flight; the flight itself comes about two minutes after the start.
     const CHANGED = { name: 'QA Changed', from: ['-240', '+60'], to: ['-180', '+150'], before: 45 };
+    // The part zone-clock: the Mac's clock moves too, one medicine only (QA Ring).
+    // Started on a 6 January: 20:00 daily, changed by the app at 08:30 to 08:00
+    // and 20:00. Any other day: 17:34 daily, left open that day.
+    const EDIT = { times: ['08:00', '20:00'], at: () => new Date().setHours(8, 30, 0, 0) };
+    const sixth = () => new Date().getMonth() === 0 && new Date().getDate() === 6;
     const t0 = Date.now();
     const loads = Number(window.localStorage.getItem('zone-probe.loads') || 0) + 1;
     window.localStorage.setItem('zone-probe.loads', String(loads));
@@ -157,6 +162,7 @@
         if (out.dialog && out.dialog !== (out.dialogs.at(-1) || [])[1]) out.dialogs.push([Date.now(), out.dialog]);
         const list = document.getElementById('med-timeline-list');
         out.timeline = list && visible(list) ? text(list).slice(0, 1200) : null;
+        if (CASE === 'clock') out.screen = shown();
         const next = [...document.querySelectorAll('[data-section="next-up"]')].find(visible);
         out.nextUp = next ? text(next).slice(0, 600) : null;
         out.targets = { take: rect('.wg-tl-focus .wg-btn--primary'), fold: rect('.wg-tl-day[aria-expanded="false"]', -1) };
@@ -185,7 +191,7 @@
         if (silent || quiet()) { out.doses = null; return; }
         const [{ localRecordsPort }, doses, meds] = await Promise.all([
             import('/js/sync.js'),
-            ask(`/api/doses?from=${new Date(Date.now() - 32 * 3600000).toISOString()}&to=${new Date(Date.now() + 32 * 3600000).toISOString()}`, 'GET'),
+            ask(`/api/doses?from=${new Date(Date.now() - (CASE === 'clock' ? 62 : 32) * 3600000).toISOString()}&to=${new Date(Date.now() + 32 * 3600000).toISOString()}`, 'GET'),
             ask('/api/medications', 'GET'),
         ]);
         const names = new Map(meds.map((m) => [String(m.id), m.name]));
@@ -225,6 +231,7 @@
         window.localStorage.setItem('zone-probe.ring', JSON.stringify({ unix: slot / 1000, at: ring / 1000, time: ringTime, zone: target }));
         const daily = (times) => JSON.stringify({ type: 'daily', times });
         const meds = [['QA Early', [at(-105)]], ['QA Second', [at(-60)]], ['QA Later', [at(120)]], ['QA Ring', [ringTime]]];
+        if (CASE === 'clock') meds.splice(0, 4, ['QA Ring', [sixth() ? '20:00' : '17:34']]);
         const midnight = new Date().setHours(0, 0, 0, 0);
         let change = null;
         if (CASE === 'changed') {
@@ -260,6 +267,7 @@
             window.localStorage.setItem('zone-probe.changed', JSON.stringify(change));
             await api('/api/settings/reminder-delivery', 'PUT', { verbosity: 'detailed' }); // any write of the app: it plans again
         }
+        if (CASE === 'clock' && sixth()) window.localStorage.setItem('zone-probe.edit', String(EDIT.at()));
         window.localStorage.setItem('zone-probe.past', JSON.stringify((await api(past, 'GET')).map((d) => `${d.localDate} ${d.localTime} ${d.state}`)));
         await sleep(4000); // the debounced replan
         window.localStorage.setItem('zone-probe.seeded', '1');
@@ -279,6 +287,14 @@
         out.changed = JSON.parse(window.localStorage.getItem('zone-probe.changed'));
         out.phase = seeded ? 'ready' : 'seeded';
         for (;;) {
+            const edit = Number(window.localStorage.getItem('zone-probe.edit'));
+            if (seeded && edit && Date.now() >= edit) {
+                window.localStorage.removeItem('zone-probe.edit');
+                const [m] = await ask('/api/medications', 'GET');
+                await ask(`/api/medications/${m.id}`, 'POST', { ...m, schedule: JSON.stringify({ type: 'daily', times: EDIT.times }) });
+                window.localStorage.setItem('zone-probe.changed', JSON.stringify({ name: m.name, from: ['20:00'], to: EDIT.times, at: Date.now() }));
+                out.changed = JSON.parse(window.localStorage.getItem('zone-probe.changed'));
+            }
             await read().then(() => { out.readError = null; }, (e) => { out.readError = err(e); });
             await sleep(500);
         }

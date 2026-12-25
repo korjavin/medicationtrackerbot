@@ -407,6 +407,29 @@ def screen(flow):
              f'reminders {plan}, missing {[hm(u) for u in gone]}, never due {[hm(u) for u in extra]}')
 
 
+def moved_clock(flow):
+    """The part zone-clock: what each step says, in the page's zone. Judged by a reader."""
+    def when(path):
+        d = json.load(open(path))
+        return d['page'].get('now', 0) if isinstance(d['page'], dict) else iso_ms(d['ios']['utc']) if d.get('ios') else 0
+    for path in sorted(glob.glob(os.path.join(base, f'{flow}-*.json')), key=when):
+        d = json.load(open(path))
+        name, page = os.path.basename(path)[len(flow) + 1:-5], d['page']
+        if not isinstance(page, dict):
+            line(flow, name, None if d['want'].startswith('not') else True, d['want'])
+            continue
+        z, now = page['zone'], page['now'] / 1000
+        t = lambda u: wall(u, z).strftime('%d %H:%M')
+        doses = page.get('doses')
+        plan = {}
+        for r in page.get('pending') or []:
+            plan.setdefault(r[0], []).append(wall(r[1], z).strftime('%H:%M'))
+        rows.append((flow, name, wall(now, z).strftime('%d %b %H:%M:%S ') + z, 'ON SCREEN ' + ('no timeline' if not (page.get('screen') or {}).get('rows') else ', '.join(f'{x[1][5:]} {x[3]} {x[0]}' for x in page['screen']['rows']) + ''.join(f' [folded {x[1]}]' for x in page['screen']['folds'] or []))
+                     + ' | data ' + ('not read' if doses is None else ', '.join(f'{t(iso(x[5]))} {x[4]}' for x in doses))
+                     + ' | planned ' + (', '.join(f"{t(k)} rings {'/'.join(v)}" for k, v in sorted(plan.items())) or 'none')
+                     + f" | shown {[t(r[0]) for r in page.get('delivered') or []]} presses waiting {len(page.get('actions') or [])} dialog {page.get('dialog')}"))
+
+
 def returns():
     """Case D: one line per return to the front."""
     late = tries = fixed = 0
@@ -458,7 +481,7 @@ def returns():
 flows = sorted(os.path.basename(p)[:-len('-0-home.json')] for p in glob.glob(os.path.join(base, '*-0-home.json')))
 for f in flows:
     try:
-        (returns() if f == 'returns' else screen(f) if f.startswith('screen') else changed(f) if f.startswith('changed-') else table(f))
+        (returns() if f == 'returns' else screen(f) if f.startswith('screen') else moved_clock(f) if f.startswith('clock-') else changed(f) if f.startswith('changed-') else table(f))
     except Exception as e:  # a broken file is one line, the other flows go on
         line(f, f'table failed: {type(e).__name__}: {e}', None)
 for r in rows:
