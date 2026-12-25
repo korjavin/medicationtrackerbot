@@ -1443,7 +1443,11 @@ async function bootstrap(ctx, { reduceAcked = true, epoch, seen, overtaken = fal
     cursor = cursorAt(body.snapshot_seq);
     // An import whose bump op this store already holds, but not its rows
     // (pullTail's importLanded): one from an older build has no `id` to tell by.
-    importUnseen = meta.importBumpSeq !== null && body.snapshot_seq >= meta.importBumpSeq && body.snapshot_seq > meta.lastSnapshotSeq;
+    // Read after the fetch, as another tab may have pulled the bump meanwhile. In
+    // a marked store the snapshot at lastSnapshotSeq is the one it could not read.
+    const now = await readMeta();
+    importUnseen = now.importBumpSeq !== null && body.snapshot_seq >= now.importBumpSeq
+      && (body.snapshot_seq > now.lastSnapshotSeq || now.integrityErrors > 0);
     records = await readSnapshot(ctx, body).catch(() => null);
     if (records) {
       if (own) {
@@ -1464,7 +1468,7 @@ async function bootstrap(ctx, { reduceAcked = true, epoch, seen, overtaken = fal
       // spins in a tight fetch loop that never resolves.
       cursor = {
         localLastSeq: Math.max(meta.localLastSeq ?? 0, body.snapshot_seq), lastSnapshotSeq: body.snapshot_seq,
-        importBumpSeq: null, integrityErrors: meta.integrityErrors || 1,
+        importBumpSeq: importUnseen ? now.importBumpSeq : null, integrityErrors: meta.integrityErrors || 1,
       };
       // What the mark does not say: the bulk is here, from before (readHorizonBasis).
       if (pulled && !meta.integrityErrors) cursor.wasWhole = true;

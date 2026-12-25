@@ -2,6 +2,7 @@
 // device's compaction snapshot. The newer one wins, as it does op by op: real
 // sync.js, one store per device, and a compaction that really ran.
 // For the person: testscenarios/common/unsent-edit-older-than-snapshot.yaml.
+import { IDBObjectStore } from 'fake-indexeddb';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { device, fixtureAccount, medicineOnTwoDevices, STOCK_SLOT, syncServer, uploadStore } from './helpers/two-devices.js';
 
@@ -102,7 +103,8 @@ describe('a snapshot that carries an import', () => {
     ['whose bump was never seen', false],
     ['whose bump was pulled before it', true],
     ['whose bump was pulled before it, unreadable at first', true, true],
-  ])('%s: the unsent edit stays and is sent', async (_what, bumpFirst, garbled) => {
+    ['of a build before the id (med-y5xo), bump pulled before it, unreadable at first', true, true, true],
+  ])('%s: the unsent edit stays and is sent', async (_what, bumpFirst, garbled, noId) => {
     const server = syncServer(); const ctx = await fixtureAccount();
     let a = await start(server, ctx); const b = await start(server, ctx);
     await put(a, ctx, 'note', { recordId: 'note-1', v: 'unsent' }, 150);
@@ -120,7 +122,12 @@ describe('a snapshot that carries an import', () => {
         return server.fetch(url, init);
       });
     }
+    const real = IDBObjectStore.prototype.put;
+    const spy = noId && vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (v, ...key) {
+      return real.call(this, v?.recordId === '__vault_import_bump__' ? { ...v, id: undefined } : v, ...key);
+    });
     await uploadStore(b.sync, ctx);
+    if (spy) spy.mockRestore();
     expect(server.bumps).toBe(1);
     expect(server.snapshots.length).toBe(1);
     if (garbled) { // the store is marked, and loads it again after a page reload
@@ -130,7 +137,8 @@ describe('a snapshot that carries an import', () => {
       a = await device(server, ctx, a.idb);
     }
     await pullOnly();
-    expect(await row(a, '__vault_import_bump__')).toHaveProperty('id'); // the import is loaded
+    expect((await a.sync.getSyncStatus(ctx)).integrityErrors).toBe(0); // the import is loaded
+    expect((await row(a, '__vault_import_bump__')).id === undefined).toBe(!!noId);
     expect(await row(a, 'note-1')).toMatchObject({ v: 'unsent', clientTs: T + 150 });
     expect(await queued(a)).toEqual(['note-1']);
     await sync1(a, ctx);
