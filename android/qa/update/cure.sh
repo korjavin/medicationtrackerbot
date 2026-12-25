@@ -3,7 +3,7 @@
 #   cure.sh build <one more patch>      commit it on tmp-zone-1.0-cure, push, start the build
 #   cure.sh fly <build run> <empty dir> [rows JSON] [APIs JSON]    check the package, start the flights
 set -euo pipefail
-B=tmp-zone-1.0-cure
+B=${B:-tmp-zone-1.0-cure}  # one file with everything: git branch tmp-zone-1.0-cure2 660af9b62~2, then B=tmp-zone-1.0-cure2 cure.sh build <file>
 case "$1" in
 build)
   back=$(git branch --show-current); git switch -q $B
@@ -24,7 +24,7 @@ for f in fs:
 print('in the package, equal to the commit:', fs)
 PY
   echo "versionCode $code sha256 $sha commit $head"
-  rows=${4:-'["added","alive","restart","late","return","unopened","ended","control","missed","straight"]'}
+  rows=${4:-'["added","missed","straight","alive","restart","late","return","unopened","control","ended"]'}
   timeout 30 gh workflow run android-qa.yml --ref tmp-zone-1.0 -f scenario="$rows" -f api_level="${5:-[34,35]}" -f old="$code" -f run="$2" -f sha="$sha"; sleep 8
   timeout 30 gh run list --branch tmp-zone-1.0 --limit 1 --json databaseId,status ;;
 esac
