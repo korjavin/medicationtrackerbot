@@ -1,0 +1,17 @@
+id: doctor-brief-local-days
+title: Every date in the doctor's brief is the day where the person lives
+platforms: [web, android, ios]
+preconditions:
+  - The account's time zone is Europe/Berlin
+  - A diary note written, and a medicine without a start day added, at 00:30 local time
+steps:
+  - Open the Doctor brief from Today at 00:30, keep Notes on, tap Print
+  - Ask the assistant for the brief (health.brief)
+invariants:
+  - The note carries its local day, not the UTC day before, in the list of notes to print, on the printed page and in the assistant's answer (bd med-w5vr); in America/New_York a note of 20:00 keeps that evening's day
+  - The medicine's Since, the range and "generated" on the printed page are local days too
+covered_by:
+  web: web/static/js/tests/brief.test.js
+  android: web/static/js/tests/brief.test.js  # the brief is built by the web layer in every shell
+  ios: web/static/js/tests/brief.test.js  # the brief is built by the web layer in every shell
+source: [bd med-w5vr]

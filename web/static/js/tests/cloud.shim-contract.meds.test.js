@@ -5179,7 +5179,7 @@ describe('a course\'s first and last day are planned in full', () => {
                 ...[[1, 4], ['Mon'], {}].map((days) => [json('daily', ['09:00'], days), check('Every day 09:00')]),
                 [json('monthly', ['09:00']), check('Every day 09:00')],
                 [json(undefined, ['09:00']), check('Every day 09:00')],
-                [json('weekly', ['09:00', '25:00'], [1, 'Thu']), check('Mondays 09:00')],
+                ...[json('weekly', ['09:00', '25:00'], [1, 'Thu']), json('weekly', ['09:00'], [1, 7])].map((s) => [s, check('Mondays 09:00')]),
                 // Nothing wrong with these.
                 ['09:00', ['scheduled', '09:00 · 30 left · lasts 30 days', []]],
                 [json('daily', ['09:00'], [0, 1, 2, 3, 4, 5, 6]), ['scheduled', '09:00 · 30 left · lasts 30 days', []]],
@@ -5188,6 +5188,21 @@ describe('a course\'s first and last day are planned in full', () => {
             ];
             await open(cases.map(([schedule]) => ({ schedule, ...(schedule?.includes('as_needed') ? { created_at: day(-1) } : {}) })));
             expect(cases.map(([schedule], i) => [schedule, shown(i + 1)])).toEqual(cases);
+        });
+
+        it('taken when needed is no fault, times or not: the list answer carries no warning', async () => {
+            await open([{ schedule: json('as_needed', ['09:00']) }, { schedule: json('as_needed') }, { schedule: '9:00' }]);
+            const list = await env.window.apiCall('/api/medications');
+            expect(Object.fromEntries(list.map((m) => [m.id, m.schedule_warning]))).toEqual({ 1: undefined, 2: undefined, 3: 'no_reminders' });
+        });
+
+        it('the stock sheet says no use a day and no days left while the schedule is in doubt', async () => {
+            await open([{ schedule: json('daily', ['09:00', '9pm']) }, { schedule: '9:00' }, { schedule: '09:00' }]);
+            const has = (id) => {
+                env.window.openStockSheet(env.window.medications.find((m) => m.id === id));
+                return env.document.querySelector('#stock-sheet .wg-meds-stocksheet__has').textContent;
+            };
+            expect([1, 2, 3].map(has)).toEqual(['App has 30', 'App has 30', 'App has 30 · 1 a day · lasts 30 days']);
         });
 
         it('low or out of stock: before that chip, and Update stays; an ended course and an untracked one', async () => {
@@ -5227,6 +5242,28 @@ describe('a course\'s first and last day are planned in full', () => {
             await save();
             expect(await stored()).toBe('{"type":"daily","times":["09:00"]}');
             expect(shown(1)).toEqual(['scheduled', '09:00 · 30 left · lasts 30 days', []]);
+        });
+
+        it('Save takes the chip away at once, before the answer is in', async () => {
+            await open([{ schedule: json('monthly', ['09:00']) }]);
+            expect(shown(1)[2]).toEqual(['Check schedule']);
+            row(1).click();
+            const real = env.window.offlineAwareApiCall;
+            let answer;
+            const held = new Promise((r) => { answer = r; });
+            const sent = vi.fn();
+            env.window.offlineAwareApiCall = async (path, method, ...rest) => {
+                if (method === 'POST') { sent(path); await held; }
+                return real(path, method, ...rest);
+            };
+            const saving = save();
+            await vi.waitFor(() => expect(sent).toHaveBeenCalledWith('/api/medications/1'));
+            expect(await stored()).toBe(json('monthly', ['09:00']));
+            await env.window.loadMeds(); // the open tab's own repaint on datastore:changed
+            expect(shown(1)).toEqual(['scheduled', '09:00 · 30 left · lasts 30 days', []]);
+            answer();
+            await saving;
+            expect(await stored()).toBe('{"type":"daily","times":["09:00"]}');
         });
 
         it.each([null, '', '08:00, 20:00', '9:00', 'null', '5', json('daily', '09:00'), json('daily', [900]), json('daily', [{ toString: null }])])('unreadable times: the editor opens it with no time, asks for one, and Save repairs it: %j', async (schedule) => {

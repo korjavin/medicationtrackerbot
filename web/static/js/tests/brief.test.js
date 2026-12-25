@@ -45,12 +45,12 @@ function spyingPort(seed) {
     };
 }
 
-function routerWith(seed, records) {
+function routerWith(seed, records, { now = NOW, timeZone = TZ } = {}) {
     return createApiRouter({}, {
         records: records || createInMemoryRecordsPort(seed),
         win: {},
-        now: () => NOW,
-        timeZone: TZ
+        now: () => now,
+        timeZone
     });
 }
 
@@ -604,6 +604,28 @@ describe('doctor-visit brief — GET /api/brief (med-5k6t.1)', () => {
         const { notes } = await call('/api/brief?days=30&sections=notes', 'GET');
 
         expect(notes).toEqual([{ id: '1000', date: '2026-08-19', text: 'dizzy after the morning dose' }]);
+    });
+
+    // The page prints the first ten characters of each of these.
+    it.each([
+        ['Europe/Berlin', '2026-08-19T22:30:00Z', '2026-08-20', '2026-08-20T00:30:00.000+02:00', '2026-07-21T00:30:00.000+02:00'],
+        ['America/New_York', '2026-08-20T00:00:00Z', '2026-08-19', '2026-08-19T20:00:00.000-04:00', '2026-07-20T20:00:00.000-04:00'],
+        // The other side of the clock change, and a zone off the whole hour.
+        ['America/St_Johns', '2026-11-10T02:00:00Z', '2026-11-09', '2026-11-09T22:30:00.000-03:30', '2026-10-10T23:30:00.000-02:30']
+    ])('dates a note, an added medicine and the range by the day in %s', async (timeZone, at, day, there, from) => {
+        const seed = {
+            note: [{ recordId: '1', deleted: false, content: 'dizzy', created_at: at }],
+            medication: [med('med-1', 'Metformin', '500mg', { created_at: at }), med('med-2', 'Zinc', '5mg', { created_at: at, start_date: '2026-08-01T00:00+02:00' })]
+        };
+        const now = Date.parse(at);
+        const pinned = { ...seed, settings: [{ recordId: 'settings', clientTs: 1, deleted: false, timezone: timeZone }] };
+        for (const call of [routerWith(seed, null, { now, timeZone }), routerWith(pinned, null, { now })]) {
+            const brief = await call('/api/brief?days=30&sections=notes,meds', 'GET');
+            expect(brief.notes).toEqual([{ id: '1', date: day, text: 'dizzy' }]);
+            expect(brief.medications.map((m) => m.started_at)).toEqual([there, '2026-08-01T00:00+02:00']);
+            expect(brief.range).toEqual({ days: 30, from, to: there, generated_at: there });
+            expect([from, there].map(Date.parse)).toEqual([now - 30 * DAY, now]);
+        }
     });
 
     it('averages food over the days actually logged, with the stored targets', async () => {

@@ -22,6 +22,7 @@
 // with the Food screen); re-deriving them here to align the edges would trade
 // a sub-day boundary for a second source of truth.
 
+import { offsetMsAt } from './bp.js';
 import { parseSchedule } from './medschedule.js';
 import { foldAdherence, adherenceKey, adherencePct } from './medintake.js';
 
@@ -93,6 +94,17 @@ function stat(values) {
   };
 }
 
+// A moment written with the zone's own offset ("2026-08-20T00:30:00.000+02:00"):
+// the same instant, and its first ten characters are the local day, which is
+// what the printed page shows.
+function localMoment(ms, timeZone) {
+  const offset = Math.round(offsetMsAt(ms, timeZone) / 60000);
+  const wall = new Date(ms + offset * 60000).toISOString();
+  if (offset === 0) return wall;
+  const hhmm = new Date(Math.abs(offset) * 60000).toISOString().slice(11, 16);
+  return wall.replace('Z', `${offset < 0 ? '-' : '+'}${hhmm}`);
+}
+
 // One human line per medication schedule, from the same parseSchedule the
 // dose planner uses. Unparseable schedules pass through verbatim.
 export function scheduleSummary(schedule) {
@@ -111,8 +123,9 @@ export function scheduleSummary(schedule) {
 // constructed in apishim.js createApiRouter, plus:
 //   settings — for the food targets shown next to the food averages
 //   now()    — current time in ms epoch
+//   timeZone — the account's zone: every day printed is a day there
 export function createBriefDomain({
-  bp, weight, vitals, notes, medications, intake, food, workout, trackers, settings, now,
+  bp, weight, vitals, notes, medications, intake, food, workout, trackers, settings, now, timeZone,
 }) {
   async function medsSection(fromMs, toMs, nowMs) {
     // archived:true lists ALL meds (medications.js list: `archived || !m.archived`).
@@ -139,7 +152,9 @@ export function createBriefDomain({
           name: m.name,
           dosage: m.dosage,
           schedule_summary: scheduleSummary(m.schedule),
-          started_at: m.start_date || m.created_at || null,
+          // A picked start day is stored with its own day in front; the moment
+          // the medicine was added is not.
+          started_at: m.start_date || (Number.isNaN(Date.parse(m.created_at)) ? null : localMoment(Date.parse(m.created_at), timeZone)),
           // null on an empty window too: "nothing was scheduled" is not "took
           // nothing" (analysis.js deliberately reports 0 there instead).
           adherence_pct: counts.scheduled ? round1(adherencePct(counts, null)) : null,
@@ -230,7 +245,7 @@ export function createBriefDomain({
     // `id` rides along so the presentation layer can offer a per-note include
     // checkbox before printing (bd med-29gh.5) — diary notes are the most
     // personal free text in the vault and the brief is handed to a stranger.
-    return rows.map((n) => ({ id: n.id, date: String(n.created_at || '').slice(0, 10), text: n.content }));
+    return rows.map((n) => ({ id: n.id, date: localMoment(Date.parse(n.created_at), timeZone).slice(0, 10), text: n.content }));
   }
 
   async function foodSection(days) {
@@ -302,12 +317,12 @@ export function createBriefDomain({
     const selected = new Set(normalizeSections(sections));
     const nowMs = now();
     const fromMs = nowMs - windowDays * DAY_MS;
-    const generatedAt = new Date(nowMs).toISOString();
+    const generatedAt = localMoment(nowMs, timeZone);
 
     const out = {
       range: {
         days: windowDays,
-        from: new Date(fromMs).toISOString(),
+        from: localMoment(fromMs, timeZone),
         to: generatedAt,
         generated_at: generatedAt,
       },
