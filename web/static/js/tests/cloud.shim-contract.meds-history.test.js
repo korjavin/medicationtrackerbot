@@ -1784,6 +1784,7 @@ describe('cloud shim contract — reminder horizon recompute-and-upload (web/dom
     // or read the stale empty-entry call as its own. Teardown must cancel it.
     it('tearing down an env cancels its pending debounced push (no cross-test leak)', async () => {
         const stale = loadCloudShimFrontendEnv({
+            realRecompute: true,
             seedRecords: { medication: [seedMedication({ inventory_count: 5 })] }
         });
         await stale.window.apiCall('/api/medication/reminder/toggle', 'POST', { enabled: true });
@@ -1799,6 +1800,7 @@ describe('cloud shim contract — reminder horizon recompute-and-upload (web/dom
         // schedule for a still-PENDING dose 2h ago must contain the forward
         // primary slot fire but NO hourly "REMINDER" nag entries.
         env = loadCloudShimFrontendEnv({
+            realRecompute: true,
             seedRecords: {
                 medication: [seedMedication({ recordId: 1, schedule: '08:00', inventory_count: 5 })],
                 intake: [seedIntake({
@@ -1832,6 +1834,7 @@ describe('cloud shim contract — reminder horizon recompute-and-upload (web/dom
         const slotMs = Math.floor((Date.now() - 26 * HOUR_MS) / 60000) * 60000;
         const slotIso = new Date(slotMs).toISOString();
         env = loadCloudShimFrontendEnv({
+            realRecompute: true,
             seedRecords: {
                 medication: [
                     seedMedication({ recordId: 1, name: 'Metformin' }),
@@ -1886,6 +1889,7 @@ describe('cloud shim contract — reminder horizon recompute-and-upload (web/dom
         const slotMs = Math.floor((Date.now() - 30 * 60 * 1000) / 60000) * 60000;
         const slotIso = new Date(slotMs).toISOString();
         env = loadCloudShimFrontendEnv({
+            realRecompute: true,
             seedRecords: {
                 medication: [
                     seedMedication({ recordId: 1, name: 'Metformin' }),
