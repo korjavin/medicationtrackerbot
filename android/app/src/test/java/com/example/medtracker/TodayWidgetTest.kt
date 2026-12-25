@@ -864,7 +864,7 @@ class TodayWidgetTest {
         at(61)
         full(de = false) { fire() }
         assertEquals("taken, it waits for room", emptyList<String>(), shade)
-        schedule(reminder("s:$noon", system + 5, "m"))
+        schedule(reminder("s:$noon", system + 4, "m")) // put back it is due a second later, still within the 5 s Fire looks ahead
         fire()
         assertEquals("the next repeat too", emptyList<String>(), shade)
         undoAgainAndFire() // a widget not redrawn yet
