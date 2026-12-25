@@ -3,11 +3,11 @@ import { describe, expect, it } from 'vitest';
 import { hangWatch } from '../../../../android/qa/own-hangs.mjs';
 
 const PKG = 'com.example.medtracker';
-// A real am_anr line of the emulator (android-qa 51829606875, the launcher). None of ours was saved: those runs kept
-// no events log. OURS has the pid and reason that run 51474097806 saved as "ANR in com.example.medtracker".
+// Real lines of the emulator: the launcher's from android-qa 51829606875, ours from 51834880842, where the app was
+// stopped on purpose (kill -STOP and a tap).
 const LAUNCHER = '12-25 18:35:29.516   518  2991 I am_anr  : [0,1089,com.google.android.apps.nexuslauncher,885767749,Input dispatching timed out (Application does not have a focused window)]';
-const OURS = '12-24 00:45:05.509   521 12513 I am_anr  : [0,12031,com.example.medtracker,814268230,Input dispatching timed out (b2600a6 com.example.medtracker/com.example.medtracker.MainActivity (server) is not responding. Waited 5000ms for FocusEvent(hasFocus=false))]';
-const LATER = OURS.replace('00:45:05.509', '00:51:12.004').replace('12031', '12890');
+const OURS = '12-25 19:19:26.940   554  4639 I am_anr  : [0,4369,com.example.medtracker,552123974,Input dispatching timed out (879620c com.example.medtracker/com.example.medtracker.MainActivity (server) is not responding. Waited 5003ms for MotionEvent(deviceId=-1, eventTime=85390000000, source=TOUCHSCREEN, displayId=0, action=DOWN, actionButton=0x00000000, flags=0x00000000, metaState=0x00000000, buttonState=0x00000000, classification=NONE, edgeFlags=0x00000000, xPrecision=1.0, yPrecision=1.0, xCursorPosition=nan, yCursorPosition=nan, pointers=[0: (540.0, 1200.0)]), policyFlags=0x6b000000).]';
+const LATER = OURS.replace('19:19:26.940', '19:23:44.766').replace('4369', '9001');
 
 const phone = (...lines) => {
     const p = { log: ['--------- beginning of events', ...lines] };
@@ -17,7 +17,7 @@ const phone = (...lines) => {
 describe('Android QA: a hang of our own app (bd med-haj2)', () => {
     it('fails the scenario, names the time and lists it', async () => {
         const results = {};
-        await expect(phone(LAUNCHER, OURS).check('smoke', results)).rejects.toThrow(/^our app stopped responding: 12-24 00:45:05\.509/);
+        await expect(phone(LAUNCHER, OURS).check('smoke', results)).rejects.toThrow(/^our app stopped responding: 12-25 19:19:26\.940/);
         expect(results.ownHangs).toEqual([{ scenario: 'smoke', line: OURS, tolerated: undefined }]);
     });
 
@@ -39,14 +39,14 @@ describe('Android QA: a hang of our own app (bd med-haj2)', () => {
         await expect(p.check('smoke', {})).rejects.toThrow('stopped responding');
         await p.check('back-exit', {});
         p.log.push(LATER);
-        await expect(p.check('back-stack', {})).rejects.toThrow(/^our app stopped responding: 12-24 00:51:12\.004[^;]*$/);
+        await expect(p.check('back-stack', {})).rejects.toThrow(/^our app stopped responding: 12-25 19:23:44\.766[^;]*$/);
     });
 
     it('keeps a hang the scenario cleared from the log', async () => {
         const p = phone(OURS);
         await p.look();
         p.log = [];
-        await expect(p.check('update-reminders', {})).rejects.toThrow('00:45:05.509');
+        await expect(p.check('update-reminders', {})).rejects.toThrow('19:19:26.940');
     });
 
     it('lists what lock-prompt tolerates, and does not fail it', async () => {

@@ -35,7 +35,7 @@ export function hangWatch(pkg, readLog = eventsLog) {
     if (!lines.length) return;
     const tolerated = TOLERATED[scenario];
     (results.ownHangs ||= []).push(...lines.map((line) => ({ scenario, line, tolerated })));
-    if (!tolerated) throw new Error(`our app stopped responding: ${lines.join('; ')}`);
+    if (!tolerated) throw new Error(`our app stopped responding: ${lines.map((l) => l.slice(0, 250)).join('; ')}`); // the reason can hold a whole touch event
   };
   return { look, check };
 }
