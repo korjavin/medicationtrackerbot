@@ -341,6 +341,7 @@ const ctx = {
 
 let failed = false;
 try {
+  await (await import('./probe-anr.mjs')).default(ctx).catch((e) => log('PROBE failed', e?.stack || e)); // TEMPORARY med-44c8
   await shell('settings put global hide_error_dialogs 1'); // no new ones over the app; Android then ends the app instead
   await applyInputs();
   // A freshly booted emulator keeps restarting Play services for a while, which can kill the app.
