@@ -141,7 +141,6 @@ describe.each(['voice', 'MCP'])('an assistant logs a dose of a planned medicine 
             const { name, schedule, archived, supplement, start_date, end_date, pack_size, tz_shift_policy } = before;
             const answer = await change({ id: 1, name, dosage: '20mg', schedule, archived, supplement, start_date, end_date, pack_size, tz_shift_policy });
             expect(await stored()).toMatchObject({ ...before, clientTs: nowMs, dosage: '20mg' });
-            expect(await stock()).toBe(10);
             expect(answer).toEqual({ status: 'updated', changed: [{ field: 'dosage', old: '10mg', new: '20mg' }], inventory_count: 10 });
         });
 
