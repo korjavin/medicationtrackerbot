@@ -1519,6 +1519,37 @@ due reminder is held while the app is restricted and closed, and posts once the
 restriction is lifted; `notifications.openRestriction` opens the system screen
 (`reminder-restricted-system-screen`) and Back returns.
 
+**What TalkBack says** (bd med-mgbv). uiautomator can't answer whether a toggle is announced as on
+or off: on WebView 124 and 161 it reports `checkable=false checked=false` for every toggle, while
+TalkBack says the state. The DevTools accessibility tree can't either: it is right also where
+TalkBack says nothing. What counts is the text TalkBack hands to the phone's voice.
+
+Heard when moving to a toggle, on and off:
+
+| Markup | WebView 113 (API 34, TalkBack 14.2) | 124 (API 35, TalkBack 15) | 161 (Chromium build; API 35, TalkBack 15, and API 36, TalkBack 16) |
+|---|---|---|---|
+| `role="switch"` (App lock, Track stock) | On / Off | On / Off | On / Off |
+| button with `role="checkbox"` + `aria-checked` (the ticks) | checked / not checked | checked / not checked | checked / not checked (API 35) |
+| button with `aria-pressed` | On / Off | On / Off | **no state**, only at the press |
+
+Not known: which version between 124 and 161 lost it, and whether a WebView from Google Play does
+the same. Runs before the ticks were changed: 51779052713 (113), 51783786284 (124), 51788152414 and
+51788155088 (161, API 35 and 36). After, with a first-run tick, a dose tick and the Space key:
+51791205128 (113), 51793332276 (124), 51791202598 (161).
+
+The scenario is not on master: it needs a debug-only voice and accessibility service. Both are on
+the branch `med-mgbv-talkback-spike`; merge the code to test into it, push, and read `talkback.txt`
+in the artifact:
+
+```bash
+gh workflow run android-qa.yml --ref med-mgbv-talkback-spike -f scenario=talkback -f api_level=34
+gh workflow run android-qa.yml --ref med-mgbv-talkback-spike -f scenario=talkback -f api_level=35
+gh workflow run android-qa.yml --ref med-mgbv-talkback-spike -f scenario=talkback -f api_level=35 -f webview_snapshot=true
+```
+
+Nothing in it may start UiAutomator (Playwright's `device.tap` / `wait` / `info` do): that switches
+TalkBack off.
+
 **Agent how-to.**
 
 ```bash

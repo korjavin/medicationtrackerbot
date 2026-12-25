@@ -213,7 +213,7 @@ describe('app.js medication, history and intake flows', () => {
 
       // Leave Aspirin (index 0) as it was; Magnesium → Not taken (intake 101).
       const checks = document.querySelectorAll('.med-confirm-check');
-      checks[0].setAttribute('aria-pressed', 'false');
+      checks[0].setAttribute('aria-checked', 'false');
       document.querySelector('#med-confirm-state [data-dose-state="pending"]').click();
 
       // The explicit undo of 101 does NOT persist.
@@ -393,7 +393,7 @@ describe('app.js medication, history and intake flows', () => {
       expect(checks.length).toBe(2);
 
       // Leave Aspirin as it was; Magnesium (index 1 → intake 101) → Not taken.
-      checks[0].setAttribute('aria-pressed', 'false');
+      checks[0].setAttribute('aria-checked', 'false');
       document.querySelector('#med-confirm-state [data-dose-state="pending"]').click();
       await window.updateIntakeHistory();
 
@@ -445,7 +445,7 @@ describe('meds-history confirm/skip flows (extracted module)', () => {
       const scheduled = new Date().toISOString();
       window.showMedicationConfirmModal([1, 2], ['Aspirin', 'Magnesium'], scheduled, 'confirm', [100, 101]);
       // Both rows are checked by default → both meds confirmed.
-      expect(document.querySelectorAll('.med-confirm-check[aria-pressed="true"]').length).toBe(2);
+      expect(document.querySelectorAll('.med-confirm-check[aria-checked="true"]').length).toBe(2);
 
       window.apiCall = vi.fn().mockResolvedValue({ updated: 2, unchanged: 0, failed: 0, failures: [] });
       const safeAlertSpy = vi.spyOn(window, 'safeAlert').mockImplementation(() => {});
@@ -471,7 +471,7 @@ describe('meds-history confirm/skip flows (extracted module)', () => {
     const { window, document, cleanup } = loadFrontendEnv();
     try {
       window.showMedicationConfirmModal([1], ['Aspirin'], new Date().toISOString(), 'confirm', [100]);
-      expect(document.querySelectorAll('.med-confirm-check[aria-pressed="true"]').length).toBe(1);
+      expect(document.querySelectorAll('.med-confirm-check[aria-checked="true"]').length).toBe(1);
 
       window.apiCall = vi.fn().mockRejectedValue(new Error('network down'));
       const safeAlertSpy = vi.spyOn(window, 'safeAlert').mockImplementation(() => {});
