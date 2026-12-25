@@ -429,6 +429,10 @@ export function createMedicationsDomain({
     const keepMatch = !performed && name.toLowerCase() === String(existing.name || '').trim().toLowerCase();
 
     const nowMs = now();
+    // The end as stored, of a course that is over, stays as stored: widened to
+    // the whole day it would bring that day's past doses back as due.
+    const end = courseEdge(input && input.end_date, '23:59', timeZone);
+    const over = !!end && input.end_date === existing.end_date && Date.parse(end) < nowMs;
     const updated = {
       ...existing,
       clientTs: nowMs,
@@ -437,7 +441,7 @@ export function createMedicationsDomain({
       schedule,
       archived,
       start_date: courseEdge(input && input.start_date, '00:00', timeZone),
-      end_date: courseEdge(input && input.end_date, '23:59', timeZone),
+      end_date: over ? existing.end_date : end,
       rxcui: keepMatch ? (existing.rxcui || '') : rxcui || '',
       normalized_name: keepMatch ? (existing.normalized_name || '') : normalizedName || '',
       tz_shift_policy: tzShiftPolicy,

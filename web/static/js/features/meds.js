@@ -1834,16 +1834,19 @@ async function saveMedication() {
     const euPick = medEuPickFor(name.trim());
     if (euPick) payload.ema_substances = euPick;
 
+    // Everything the editor holds is read before the first wait: another
+    // medicine may be open in it by the time this save goes on.
+    const editingId = editingMedId;
+    const dates = Promise.all([_medDateToSend('med-start-date'), _medDateToSend('med-end-date')]);
+
     const btn = document.getElementById('med-modal-save-btn');
     await withSubmit(btn, async () => {
-        payload.start_date = await _medDateToSend('med-start-date');
-        payload.end_date = await _medDateToSend('med-end-date');
+        [payload.start_date, payload.end_date] = await dates;
         // Optimistic: project the new/edited medication into the cached
         // `medications` array so the Meds Schedule list repaints before the
         // POST resolves. Edit replaces the matching row; create appends a
         // synthetic row with a `local_*` id (reconciled by the post-commit
         // loadMeds() refetch which writes authoritative server data).
-        const editingId = editingMedId;
         const localId = `local_optimistic_${Date.now()}`;
         const projected = {
             id: editingId || localId,
@@ -1878,8 +1881,8 @@ async function saveMedication() {
             // a generic alert, but this catch needs e.status to detect a 409
             // name+dosage duplicate and show a friendlier message.
             const directCall = window.offlineAwareApiCall || window.apiCallDirect;
-            if (editingMedId) {
-                res = await directCall(`/api/medications/${editingMedId}`, 'POST', payload);
+            if (editingId) {
+                res = await directCall(`/api/medications/${editingId}`, 'POST', payload);
             } else {
                 res = await directCall('/api/medications', 'POST', payload);
             }
@@ -1903,7 +1906,7 @@ async function saveMedication() {
         await window.DataStore.invalidateTags(['medications', 'history', 'gamification']);
         await window.DataStore.invalidateKey('next_intake');
 
-        closeModal();
+        if (editingMedId === editingId) closeModal();
         loadMeds();
     });
 }

@@ -4830,11 +4830,15 @@ describe('a course\'s first and last day are planned in full', () => {
         });
 
         // Opens `stored` in the editor and saves; what changed in the dose rows.
-        const resave = async (timeZone, now, { start = null, end }, edit = () => {}, pinned = null) => {
+        const resave = async (timeZone, now, { start = null, end }, edit = () => {}, pinned = null, raw = false) => {
             const { window, document } = open(timeZone, Date.parse('2026-12-28T05:00:00Z')); // when it is added
             if (pinned) await env.records.put('settings', { recordId: 'settings', clientTs: now, deleted: false, timezone: pinned });
             vi.spyOn(window.Date, 'now').mockReturnValue(now); // the page's own clock
             const { id } = await window.apiCall('/api/medications', 'POST', { name: 'Amoxicillin', dosage: '', schedule: DAILY, start_date: start, end_date: end });
+            if (raw) { // as stored then: create() makes a bare day a moment now
+                const [med] = await env.records.list('medication');
+                await env.records.put('medication', { ...med, start_date: start, end_date: end, clientTs: med.clientTs + 1 });
+            }
             clock = now;
             const rows = async () => {
                 const got = await window.apiCall(`/api/doses?from=${new Date(now - 4 * 86400000).toISOString()}&to=${new Date(now + 3 * 86400000).toISOString()}`);
@@ -4891,6 +4895,51 @@ describe('a course\'s first and last day are planned in full', () => {
             const end = '2026-12-31T00:00:00.000Z';
             await resave('America/New_York', Date.parse('2026-12-31T17:00:00Z'), { end }, () => {}, 'Pacific/Auckland');
             expect(await stored()).toEqual([null, end]);
+        });
+
+        // An assistant stored bare days before bd med-ls9g.
+        it.each(ZONES)('a bare end day already over is kept by every save, one still ahead becomes the whole day (%s)', async (timeZone, offset) => {
+            const times = (document) => { document.querySelector('.med-time-input').value = '08:30'; };
+            for (const [now, edit, want] of [
+                ['2027-01-01T17:00:00Z', undefined, '2026-12-31'],
+                ['2027-01-01T17:00:00Z', times, '2026-12-31'],
+                ['2026-12-31T17:00:00Z', undefined, `2026-12-31T23:59${offset}`],
+            ]) {
+                const got = await resave(timeZone, Date.parse(now), { end: '2026-12-31' }, edit, null, true);
+                expect((await stored())[1]).toBe(want);
+                if (want === '2026-12-31') expect(got.added).toEqual([]);
+                env.cleanup();
+            }
+            open(timeZone);
+        });
+
+        it('Save on one medicine, then another opened before it is through: each keeps its own', async () => {
+            const { window, document } = open('Europe/Berlin');
+            const add = async (name) => (await window.apiCall('/api/medications', 'POST',
+                { name, dosage: '1mg', schedule: DAILY, end_date: '2099-12-31T00:00:00.000Z' })).id;
+            const [a, b] = [await add('Amoxicillin'), await add('Bisoprolol')];
+            await window.loadMeds();
+
+            const real = window.apiCall;
+            let answer;
+            const held = new Promise((r) => { answer = r; });
+            window.apiCall = async (path, ...rest) => { if (path === '/api/settings') await held; return real(path, ...rest); };
+
+            window.showEditModal(a);
+            document.getElementById('med-dosage').value = '2mg';
+            const saving = window.saveMedication();
+            window.showEditModal(b);
+            document.getElementById('med-dosage').value = '9mg'; // typed, not saved
+            document.getElementById('med-end-date').value = '2099-12-30';
+            answer();
+            await saving;
+            await settle();
+
+            const meds = Object.fromEntries((await env.records.list('medication')).map((m) => [m.recordId, [m.name, m.dosage, m.end_date]]));
+            expect(meds[a]).toEqual(['Amoxicillin', '2mg', '2099-12-31T23:59+01:00']);
+            expect(meds[b]).toEqual(['Bisoprolol', '1mg', '2099-12-31T00:00:00.000Z']);
+            expect(document.getElementById('med-modal').classList.contains('hidden')).toBe(false);
+            expect(document.getElementById('med-dosage').value).toBe('9mg');
         });
 
         it.each(ZONES)('a day picked anew is the whole day, whatever was stored (%s)', async (timeZone, offset) => {
