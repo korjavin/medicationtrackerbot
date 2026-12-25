@@ -315,9 +315,12 @@ describe('sending a save', () => {
     await d.save({ schedule: daily('20:00') });
     at('20T09:00');
     await other.save({ schedule: daily('21:00') });
-    for (const x of [d, other, d]) { await x.pull(); await x.flush(); }
+    // Before either has the other's row.
     const [mine, theirs] = [await d.rows(), await other.rows()].map((rows) => rows.find(isBase));
-    expect(mine).toEqual(theirs);
+    expect(mine).toMatchObject({ clientTs: 0, schedule: OLD_MED.schedule });
+    expect(theirs).toEqual(mine);
+    for (const x of [d, other, d]) { await x.pull(); await x.flush(); }
+    for (const x of [d, other]) expect((await x.rows()).filter(isBase)).toEqual([mine]);
   });
 
   it('the record and then its history rows, in one request', async () => {
@@ -368,6 +371,7 @@ describe('sending a save', () => {
     // The queue's bodies are read in a transaction over both stores.
     const reads = read.mock.contexts.filter((store) => store.name === 'records' && store.transaction.mode === 'readonly'
       && [...store.transaction.objectStoreNames].includes('pending'));
-    expect(reads).toHaveLength(501 + 501 + 101);
+    const perRequest = [...new Set(reads.map((store) => store.transaction))].map((tx) => reads.filter((store) => store.transaction === tx).length);
+    expect(perRequest).toEqual([501, 501, 101]);
   }, 60000);
 });
