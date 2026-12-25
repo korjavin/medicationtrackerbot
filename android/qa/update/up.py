@@ -684,6 +684,22 @@ def row_running():
     sh('input keyevent KEYCODE_HOME'); ringtake(v1, None); opened(False); noloss()
 
 
+def readlock(when, secs=(0,)):
+    for w in secs:
+        time.sleep(w); r = find(id='settings-local-lock-toggle'); log('SWITCH', when, f'+{w}s', r[-1]['on'] if r else 'not on screen', r[-1:]); shot('switch-' + re.sub(r'\W+', '-', when))
+
+
+def row_switch():
+    """What does accessibility say about the App lock switch: just after, later, page reopened, app restarted; old build, updated, 1.0."""
+    adb('uninstall', PKG); install(OLD); start(); firstrun(); log('pin', sh('locksettings set-pin 1234')); sh(f'am force-stop {PKG}'); start(); web(); settings()
+    readlock('old, before'); tap(id='settings-local-lock-toggle'); pin(); readlock('old, switched on', (0, 3, 8, 20))
+    nav('Today'); settings(); readlock('old, settings reopened', (0, 5)); sh(f'am force-stop {PKG}'); opened(True); settings(); readlock('old, app restarted', (0, 5))
+    install(NEW, '-r'); opened(True, True); settings(); readlock('1.0 after the update', (0, 5))
+    tap(id='settings-local-lock-toggle'); there(5, c='EditText') and pin(); readlock('1.0, switched off', (0, 5))
+    tap(id='settings-local-lock-toggle'); pin(); readlock('1.0, switched on', (0, 3, 8, 20))
+    nav('Today'); settings(); readlock('1.0, settings reopened', (0, 5)); sh(f'am force-stop {PKG}'); opened(True); settings(); readlock('1.0, app restarted', (0, 5))
+
+
 def main():
     global H
     adb('root'); time.sleep(3); adb('wait-for-device'); sh('logcat -G 16M'); adb('logcat', '-c')
