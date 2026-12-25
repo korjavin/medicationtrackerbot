@@ -10,11 +10,13 @@ steps:
   - Say the dose and the meal in a voice call (the call's own blood pressure tool always records the present time)
   - Send "I took it an hour ago"
   - Shortly after midnight send "blood pressure 120 over 80 yesterday at 23:30"
+  - Shortly after midnight say in a voice call "I took it at 11 pm"
   - Ask an assistant to add a medicine at 08:00 and 21:00 with a first and a last day; look at it under My meds without saving the edit form
 invariants:
   - The app shows the dose at 12:00, the reading at 08:00 and the meal at 13:00, whatever zone the phone or browser that handled the message is in
   - "\"An hour ago\" is one hour before the message"
   - "\"Yesterday\" is the day before the person's own day, not the UTC day"
+  - "The dose told after midnight is on the evening just past; no dose or reading is ever stored for a time still ahead"
   - The medicine shows the first and last day as said; both days have both doses, the day before and the day after have none
   - A record stored before keeps its time
 covered_by:

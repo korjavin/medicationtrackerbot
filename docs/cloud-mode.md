@@ -1226,6 +1226,9 @@ Claude Desktop ──stdio── cmd/mcpshim ──wss:// ciphertext ──► c
   the person's bare day there. `medications.create` / `update` (`web/domain/medications.js`, `courseEdge`) store a
   bare day, which is also what the edit form sends, as its first minute, or as an end its last: a course runs
   through its end day (bd med-69lj).
+  A write whose `taken_at` or `measured_at` is more than five minutes ahead is refused and stores nothing,
+  however the time was written: shortly after midnight a model that takes the UTC date for the person's
+  sends last evening's dose as `today 23:00`. `eaten_at` is not checked, a meal may be logged ahead.
 - **Write ops require `mode: 'write'` plus a non-empty `intent`.** Any catalog op with
   `risk: 'write'` is refused otherwise, with an error naming both fields so an agent
   self-corrects. This means an old shim calling `bp.create` with a bare `{op, params}` is now
