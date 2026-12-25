@@ -1248,7 +1248,7 @@ Claude Desktop ──stdio── cmd/mcpshim ──wss:// ciphertext ──► c
   through its end day (bd med-69lj).
   `medications.update` changes only the fields it is sent (bd med-f840). `null` clears `start_date`, `end_date`
   and `pack_size`, and for `inventory_count` stops tracking; for any other field it is the same as left out, and
-  so is an empty text in any field (bd med-6479). Only an empty dosage is stored, because the editor may clear it.
+  so is an empty text in any field, also in `medications.create` (bd med-6479, med-lfmh). Only an empty dosage is stored, because the editor may clear it.
   One date that does not fit the kept other one is refused, and so is a schedule that is not a string, also in
   `medications.create`: the operation's schema only warns. The answer is
   `{status, changed: [{field, old, new}], inventory_count}`, with an empty `changed` when nothing changed and the
