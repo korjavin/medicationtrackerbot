@@ -136,9 +136,6 @@ describe('an import that can upload', () => {
     await open(reloaded, ctx);
     expect(await fresh()).toEqual(['bp-1', 'bp-2', 'bp-file']);
   });
-
-  // The refusal ends the wait, so this device goes on compacting: with what
-  // the other device saved, and with the import, which then fits.
 });
 
 describe('an import that cannot pull', () => {
@@ -858,7 +855,7 @@ describe('an import the server refused', () => {
       expect({ a: await open(a, ctx), b: await open(b, ctx), fresh: await fresh() }).toEqual({ a: HERE, b: HERE, fresh: HERE });
     }, 30000);
 
-    it('taken, loaded and compacted by another device before the check: over at the next look', async () => {
+    it('taken, loaded and compacted by another device before the check: found in the saved state, and said so', async () => {
       const { server, ctx, a, b, fresh } = await refused('snapshot');
       accept(server);
       aroundUpload(server, { after: async () => {
@@ -866,7 +863,7 @@ describe('an import the server refused', () => {
         await compact(b, ctx);
         a.use();
       } });
-      await a.sync.retryStoppedSync(ctx);
+      expect(await a.sync.retryStoppedSync(ctx)).toMatchObject({ importRejected: false, importLanded: true });
       expect(await open(a, ctx)).toEqual(HERE);
       expect(await status(a, ctx)).toMatchObject({ importRejected: false, importPending: false, restoreBlocked: false, wedged: false });
       expect(await a.sync.importWasOvertaken()).toBe(false);
