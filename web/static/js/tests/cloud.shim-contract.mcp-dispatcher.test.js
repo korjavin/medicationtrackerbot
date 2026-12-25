@@ -74,11 +74,13 @@ describe.each(['voice', 'MCP'])('an assistant logs a dose of a planned medicine 
     const med = (recordId, name, schedule) => ({
         recordId, name, dosage: '10mg', schedule: JSON.stringify(schedule), inventory_count: 10, created_at: iso(at(0) - 30 * 86400000), clientTs: 1, deleted: false,
     });
-    const now = () => at(12, 30);
+    let nowMs;
+    const now = () => nowMs;
     let env;
     let dispatcher;
 
     beforeEach(() => {
+        nowMs = at(12, 30);
         vi.stubGlobal('fetch', vi.fn(async () => new Response('{}'))); // the relay's re-fire cancel
         env = loadCloudShimFrontendEnv({
             now, timeZone: 'UTC',
@@ -164,5 +166,127 @@ describe.each(['voice', 'MCP'])('an assistant logs a dose of a planned medicine 
             expect((await call('medications.log_past', params)).result.status).toBe('ok');
         }
         expect(await intakes()).toEqual([1, 2].map(() => [expect.stringMatching(/^intake-manual-/), 'TAKEN', dose.taken_at]));
+    });
+
+    // bd med-e8y6: planned at 08:00 and 20:00, noon unless a test says otherwise.
+    describe('a planned dose that is still ahead', () => {
+        const [MORNING, EVENING] = [8, 20].map((h) => `intake-1-${at(h) / 1000}`);
+        const plan = (id, name, ...times) => env.records.put('medication', { ...med(id, name, { type: 'daily', times }), clientTs: 2 });
+        const taken = async () => (await intakes()).filter(([, status]) => status === 'TAKEN').map(([id]) => id).sort();
+        const take = (id, more = {}) => call('medications.doses.act', { action: 'take', occ_ids: [id], ...more });
+        const next = (params = {}) => call('medications.trigger_next_intake', params);
+        async function expectNothing(res, ...said) {
+            expect(res.result).toBeUndefined();
+            expect(res.error).toMatchObject({ code: -32602 });
+            expect(res.error.message).toMatch(/^Nothing was stored/);
+            for (const text of said) expect(res.error.message).toContain(text);
+        }
+        beforeEach(async () => { nowMs = at(12); await plan(1, 'Lisinopril', '08:00', '20:00'); });
+
+        it.each([
+            ['medications.doses.act', { action: 'take', occ_ids: [MORNING, EVENING] }, [MORNING, EVENING]],
+            ['medications.confirm_schedule', { scheduled_at: iso(at(20)), medication_ids: [1] }, [EVENING]],
+            ['medications.confirm_schedule', { intake_ids: [EVENING] }, [EVENING]],
+            ['medications.intake.update', { updates: [{ id: EVENING, status: 'TAKEN' }] }, [EVENING]],
+        ])('%s %j: refused as a whole, stored once with early, and the answer says so', async (op, params, doses) => {
+            if (op === 'medications.intake.update') { // it needs a row: skipped by mistake
+                await call('medications.doses.act', { action: 'skip', occ_ids: [EVENING] });
+            }
+            const before = await intakes();
+            await expectNothing(await call(op, params), `${EVENING} is planned for ${iso(at(20))}`, `Due already and not taken: ${MORNING}, planned for ${iso(at(8))}`,
+                'medications.log_past with "extra": true', 'repeat this call with "early": true', 'store nothing and ask');
+            expect(await intakes()).toEqual(before);
+            expect(await stock()).toBe(10);
+            for (let i = 0; i < 2; i++) { // said twice: still one dose
+                expect((await call(op, { ...params, early: true })).result.result.tell_user).toBe('✅ Lisinopril: today\'s 20:00 dose is marked as taken. You won\'t be reminded of it.\n'
+                    + 'Was it an extra dose? Then open the 20:00 dose in the app, set it to Not taken, and log the extra dose.');
+                expect(await taken()).toEqual([...doses].sort());
+                expect(await stock()).toBe(10 - doses.length);
+                if (op !== 'medications.doses.act') break;
+                await take(EVENING, { action: 'undo' });
+            }
+        });
+
+        it('up to an hour ahead needs no word, a minute more does', async () => {
+            nowMs = at(18, 59);
+            await expectNothing(await take(EVENING));
+            nowMs = at(19);
+            expect((await take(EVENING)).result.result.tell_user).toBeUndefined();
+            expect(await taken()).toEqual([EVENING]);
+        });
+
+        it('the answer names only what is stored, and early on a due dose adds nothing', async () => {
+            expect((await take(MORNING, { early: true })).result.result.tell_user).toBeUndefined();
+            await call('medications.doses.act', { action: 'skip', occ_ids: [EVENING] });
+            const res = await take(EVENING, { early: true });
+            expect(res.result.result).toMatchObject({ updated: 0 });
+            expect(res.result.result.tell_user).toBeUndefined();
+        });
+
+        it('a failed look-up for the sentence does not fail a dose that is stored', async () => {
+            const { list } = env.records;
+            let failed = 0;
+            env.records.list = async (type) => {
+                if (!new Error().stack.includes('earlyTakenText')) return list(type);
+                failed++;
+                throw new Error('storage');
+            };
+            const res = await take(EVENING, { early: true });
+            env.records.list = list;
+            expect(failed).toBeGreaterThan(0);
+            expect(await taken()).toEqual([EVENING]);
+            expect(res.error).toBeUndefined();
+            expect(res.result.result.tell_user).toBeUndefined();
+        });
+
+        it.each([[{ medication_ids: '1' }], [{ medication_ids: '11' }], [{ intake_ids: EVENING }]])('confirm_schedule takes lists only: %j stores nothing', async (params) => {
+            const { error } = await call('medications.confirm_schedule', { scheduled_at: iso(at(20)), ...params });
+            expect(error.message).toMatch(/^Nothing was saved by this call/);
+            expect(await intakes()).toEqual([]);
+        });
+
+        // RE8Y6 A: trigger_next_intake never stores.
+        it.each([[{}], [{ early: true }]])('trigger_next_intake %j: nothing, however soon, repeated or side by side', async (params) => {
+            for (const ms of [at(7, 59), at(12), at(19, 59)]) {
+                nowMs = ms;
+                for (const res of [await next(params), await next(params), ...await Promise.all([next(params), next(params)])]) {
+                    await expectNothing(res, ms < at(8) ? MORNING : EVENING, 'medications.doses.act, action "take"');
+                }
+            }
+            expect(await intakes()).toEqual([]);
+            expect(await stock()).toBe(10);
+        });
+
+        it('trigger_next_intake names every due dose, whatever its medicine, before the one ahead; the due one is then taken', async () => {
+            nowMs = at(8, 5);
+            await plan(1, 'Lisinopril', '08:00');
+            await plan(3, 'Metformin', '08:50');
+            await plan(4, 'Aspirin', '07:30');
+            await env.records.put('medication', { ...med(5, 'Old', { type: 'daily', times: ['07:45'] }), clientTs: 2, archived: true });
+            const { error } = await next();
+            const spots = [`intake-4-${at(7, 30) / 1000}, planned for ${iso(at(7, 30))} (Aspirin)`, `${MORNING}, planned for ${iso(at(8))} (Lisinopril)`, `Still ahead: intake-3-${at(8, 50) / 1000}`]
+                .map((text) => error.message.indexOf(text));
+            expect(spots.every((n) => n > 0)).toBe(true);
+            expect(spots).toEqual([...spots].sort((a, b) => a - b));
+            expect(error.message).not.toContain('Old');
+            await take(MORNING);
+            expect(await taken()).toEqual([MORNING]);
+        });
+
+        it('trigger_next_intake with nothing ahead in 12 hours names yesterday evening\'s open dose', async () => {
+            await env.records.put('ledgercut', { recordId: 'ledgercut', clientTs: 0, deleted: false, at: iso(at(0) - 86400_000) });
+            nowMs = at(6);
+            await plan(1, 'Lisinopril', '20:00');
+            await expectNothing(await next(), `Due already and not taken: intake-1-${(at(20) - 86400_000) / 1000}`);
+            await plan(1, 'Lisinopril', '19:00'); // 13 hours ahead, and 11 back
+            nowMs = at(6, 30);
+            await expectNothing(await next(), 'Due already and not taken: intake-1-');
+            expect(await taken()).toEqual([]);
+        });
+
+        it('trigger_next_intake with nothing due or ahead says so', async () => {
+            await env.records.put('medication', { ...med(1, 'Lisinopril', { type: 'as_needed' }), clientTs: 3 });
+            await expectNothing(await next(), 'No open dose was found', 'medications.doses.list');
+        });
     });
 });

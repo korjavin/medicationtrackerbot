@@ -1500,8 +1500,8 @@ export const CATALOG = [
     "method": "POST",
     "path": "/api/medications/trigger-next-intake",
     "risk": "write",
-    "description": "Confirm the user's next upcoming dose immediately (within a 12-hour window). Useful for \"I'm taking it now, mark it taken early\". Returns 404 if nothing is scheduled in the next 12 hours.",
-    "response_summary": "Object {status:\"confirmed\", scheduled_at, taken_at, medication_count, medication_names[]}."
+    "description": "Do not use: stores nothing. Always answers with an error that names the open doses. To record a dose that was taken, also one taken early, find its occId with medications.doses.list and call medications.doses.act with action \"take\".",
+    "response_summary": "Always an error naming the doses that are due and the next ones ahead; nothing is stored."
   },
   {
     "id": "medications.tz_plan.approve",

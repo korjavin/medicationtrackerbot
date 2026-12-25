@@ -4467,6 +4467,52 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
                 }
             });
 
+            // bd med-e8y6: trigger_next_intake named no dose, so any due one may be meant.
+            describe('trigger_next_intake with a due dose', () => {
+                const next = call('medications.trigger_next_intake');
+                const other = { recordId: 'med-b', name: 'Amlodipine', dosage: '5mg', schedule: '{"type":"daily","times":["00:00"]}', created_at: '2025-12-01T00:00:00Z', deleted: false, clientTs: 1 };
+
+                it('"I\'m taking it now" at 08:05, 08:00 is open: the model takes that one, once', async () => {
+                    const DOSE = SLOT_UNIX + 8 * 3600;
+                    for (const [verbosity, reply] of [['generic', DONE_TEXT], ['detailed', SAVED_LINE]]) {
+                        vi.setSystemTime((DOSE + 305) * 1000);
+                        const records = await vaultAt({ verbosity, times: '{"type":"daily","times":["08:00","20:00"]}' });
+                        const read = (messages) => {
+                            const told = messages.at(-1).content;
+                            expect(told).toContain(`Due already and not taken: ${at(DOSE)}, planned for`);
+                            return act(told.match(/not taken: (\S+), planned/)[1]);
+                        };
+                        const p = await run([next, read], { records, text: free('I\'m taking it now', DOSE + 300 - MSG_UNIX) });
+                        expect(await ids(p)).toEqual([at(DOSE)]);
+                        expect(await p.stock()).toBe(29);
+                        expect(p.replies()).toHaveLength(1);
+                        expect(p.replies()[0]).toContain(reply);
+                        expect(p.replies()[0]).not.toContain('Not saved');
+                    }
+                });
+
+                it('of another medicine: "Not saved", no question about the dose ahead; taken, it is saved', async () => {
+                    const vault = async () => {
+                        const records = await vaultAt({ times: only20 });
+                        await records.put('medication', other);
+                        return records;
+                    };
+                    const all = async (p) => (await p.records.list('intake')).map((r) => [r.recordId, r.status]);
+                    const stops = await run([next], { records: await vault() });
+                    expect(stops.replies()).toEqual([NOT_SAVED_TEXT]);
+                    expect(await all(stops)).toEqual([]);
+                    const p = await run([next, act(`intake-med-b-${SLOT_UNIX}`)], { records: await vault() });
+                    expect(await all(p)).toEqual([[`intake-med-b-${SLOT_UNIX}`, 'TAKEN']]);
+                    expect(p.replies()).toEqual([DONE_TEXT]);
+                });
+
+                it('nothing due or ahead: "Not saved"', async () => {
+                    const p = await run([next], { records: await vaultAt({ times: '{"type":"daily","times":["18:00"]}' }) });
+                    expect(p.replies()).toEqual([NOT_SAVED_TEXT]);
+                    expect(await p.taken()).toEqual([]);
+                });
+            });
+
             it('a due dose from more than six hours before, still today, counts as well', async () => {
                 vi.setSystemTime((SLOT_UNIX + 18 * 3600 + 5) * 1000);
                 const p = await run([early(at(EVENING), {})], { records: await vaultAt({ times: '{"type":"daily","times":["02:00","20:00"]}' }), text: free('took my pill', 16 * 3600) });
