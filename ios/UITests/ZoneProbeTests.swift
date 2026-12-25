@@ -68,6 +68,123 @@ final class ZoneProbeTests: XCTestCase {
         shot("4-restart-timeline")
     }
 
+    // MARK: The part zone-clock: the Mac's clock moves (zone-helper.sh clock)
+
+    /// Webb's case: 20:00 daily in Berlin, changed on 6 January 08:30 to 08:00 and
+    /// 20:00, New York from 13:00 on. Take only on reminders. Times are UTC.
+    func testClockChangedMedicine() {
+        flow = "clock-changed"
+        defer { app.terminate() }
+        clock("2027-01-06T07:20:00Z")
+        guard start(berlin) else { return }
+        openTimeline()
+        record("0-before", fresh())
+        clock("2027-01-06T07:30:05Z") // 08:30 in Berlin: the page changes the medicine
+        _ = page(30) { $0["changed"] is [String: Any] }
+        Thread.sleep(forTimeInterval: 8)
+        record("0-home", fresh())
+        shot("0-home")
+        XCUIDevice.shared.press(.home)
+        Thread.sleep(forTimeInterval: 20)
+        clock("2027-01-06T18:00:00Z")
+        helper("set", newYork, step: "1-new-york")
+        Thread.sleep(forTimeInterval: 3)
+        look("1-1300")
+        stop("2-1400", "2027-01-06T18:59:40Z", rings: false)
+        stop("3-2000", "2027-01-07T00:59:40Z", rings: true)
+        stop("4-0200", "2027-01-07T06:59:40Z", rings: false)
+        stop("5-0800", "2027-01-07T12:59:40Z", rings: true)
+        reopen("6-reopened")
+    }
+
+    /// A dose missed at home (17:34) and moved by Berlin - New York - Berlin
+    /// within half a minute: the planned hour 23:34, Take, and the day after.
+    func testClockMovedDose() {
+        flow = "clock-moved"
+        defer { app.terminate() }
+        clock("2027-01-08T18:36:00Z")
+        guard start(berlin) else { return }
+        openTimeline()
+        record("0-home", fresh())
+        for (i, to) in [newYork, berlin].enumerated() {
+            helper("flip", to, step: "\(i + 1)")
+            Thread.sleep(forTimeInterval: 15)
+            record("\(i + 1)-15s", page(2) { _ in true })
+            shot("\(i + 1)-15s")
+        }
+        Thread.sleep(forTimeInterval: 5)
+        record("3-before-ring", fresh())
+        XCUIDevice.shared.press(.home)
+        stop("4-ring", "2027-01-08T22:33:40Z", rings: true, lookFirst: true)
+        stop("5-repeat", "2027-01-08T23:33:40Z", rings: false)
+        stop("6-next-day", "2027-01-09T16:33:40Z", rings: true)
+        stop("7-next-night", "2027-01-09T22:33:40Z", rings: false)
+        reopen("8-reopened")
+    }
+
+    private func clock(_ utc: String) {
+        guard let at = ISO8601DateFormatter().date(from: utc) else { return XCTFail("no time \(utc)") }
+        helper("clock", "\(Int(at.timeIntervalSince1970))", step: "clock")
+        let off = Date().timeIntervalSince(at)
+        if abs(off) > 20 { XCTFail("the clock did not move: \(off) s off") }
+    }
+
+    /// Opens the app, reads reminders and list, and goes back to the home screen.
+    private func look(_ step: String) {
+        let opened = Date()
+        app.activate()
+        record("\(step)-now", since(opened, 20, list: false))
+        Thread.sleep(forTimeInterval: 16)
+        record("\(step)-list", fresh())
+        shot("\(step)-list")
+        // An open timeline is not repainted by the clock: "list" is it as it
+        // stood after the return, "tabs" after Today and Meds were tapped.
+        tab("Today")
+        openTimeline()
+        Thread.sleep(forTimeInterval: 2)
+        record("\(step)-tabs", page(5) { $0["timeline"] is String })
+        shot("\(step)-tabs")
+        XCUIDevice.shared.press(.home)
+        Thread.sleep(forTimeInterval: 4)
+    }
+
+    private func reopen(_ step: String) {
+        app.terminate()
+        launch()
+        _ = ready()
+        openTimeline()
+        Thread.sleep(forTimeInterval: 3)
+        record(step, fresh())
+        shot(step)
+    }
+
+    /// Moves the clock to 20 s before a full moment with the app in the
+    /// background and waits. `rings`: a reminder is expected and Take is pressed on it.
+    /// iOS may not follow a moved clock by itself: then the app is opened once
+    /// ("opened first" in the record), which hands iOS the plan anew.
+    private func stop(_ step: String, _ utc: String, rings: Bool, lookFirst: Bool = false) {
+        clock(utc)
+        var how = "by itself"
+        var rang = reminder().waitForExistence(timeout: 80)
+        if rings, !rang {
+            how = "opened first"
+            clock(utc)
+            look("\(step)-replanned")
+            rang = reminder().waitForExistence(timeout: 80)
+        }
+        shot("\(step)-screen")
+        record("\(step)-rang", nil, want: rang ? "rang, \(how): \(reminder().label)" : "nothing rang")
+        helper("store", "-", step: "\(step)-rang")
+        if lookFirst { look("\(step)-before-take") }
+        if rings {
+            let pressed = rang && pressTakeOnReminder {}
+            record("\(step)-take", nil, want: pressed ? "pressed" : "not pressed")
+            Thread.sleep(forTimeInterval: 5)
+            helper("store", "-", step: "\(step)-take")
+        }
+        look(step)
+    }
+
     /// Ten returns to the front with the zone switched meanwhile, after short
     /// and long stays in the background. Nothing is marked or tapped.
     func testReturns() {
@@ -459,7 +576,7 @@ final class ZoneProbeTests: XCTestCase {
 
     private func page(_ timeout: TimeInterval, _ ok: ([String: Any]) -> Bool) -> [String: Any]? {
         let node = app.webViews.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH %@", "{\"probe\":\"zone\"")).firstMatch
-        let end = Date().addingTimeInterval(timeout)
+        let end = ProcessInfo.processInfo.systemUptime + timeout // the wall clock may be moved
         repeat {
             if node.exists {
                 let raw = node.label // WebKit appends the role
@@ -467,7 +584,7 @@ final class ZoneProbeTests: XCTestCase {
                    let page = (try? JSONSerialization.jsonObject(with: Data(raw[...brace].utf8))) as? [String: Any], ok(page) { return page }
             }
             Thread.sleep(forTimeInterval: 0.1)
-        } while Date() < end
+        } while ProcessInfo.processInfo.systemUptime < end
         return nil
     }
 
@@ -505,8 +622,8 @@ final class ZoneProbeTests: XCTestCase {
             try "\(id) \(verb) \(arg)\n".write(toFile: "\(dir)/req.tmp", atomically: false, encoding: .utf8)
             try FileManager.default.moveItem(atPath: "\(dir)/req.tmp", toPath: "\(dir)/req")
         } catch { return XCTFail("no helper: \(error)") }
-        let end = Date().addingTimeInterval(90)
-        while Date() < end {
+        let end = ProcessInfo.processInfo.systemUptime + 90
+        while ProcessInfo.processInfo.systemUptime < end {
             if let answer = try? String(contentsOfFile: "\(dir)/ans-\(id)", encoding: .utf8) {
                 print("ZONE \(flow) \(step) helper \(verb) \(arg): \(answer.replacingOccurrences(of: "\n", with: " | ")) runner \(QA.json(native()))")
                 return

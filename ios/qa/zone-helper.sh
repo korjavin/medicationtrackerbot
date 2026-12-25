@@ -3,6 +3,20 @@
 # the Simulator, on a request file from ios/UITests/ZoneProbeTests.swift:
 #   /tmp/zone-probe/req = "<id> set|flip <zone>" | "<id> store -" | "<id> notify -"
 # The answer is /tmp/zone-probe/ans-<id>. Usage: zone-helper.sh <udid> <out dir>
+# "<id> clock <epoch>" moves the Mac's clock (the part zone-clock only);
+# "zone-helper.sh restore" puts the real time back. python's monotonic clock
+# does not follow the wall clock and is one for all processes.
+real=/tmp/zone-real
+setclock() { sudo date -u "$(date -u -r "$1" +%m%d%H%M%Y.%S)" > /dev/null; }
+if [ "$1" = restore ]; then
+  [ -f "$real" ] || exit 0
+  setclock "$(python3 -c 'import sys,time; print(round(float(open(sys.argv[1]).read()) + time.monotonic()))' "$real")"
+  sudo systemsetup -setusingnetworktime on 2>&1
+  sudo sntp -sS time.apple.com 2>&1 || true
+  rm -f "$real"
+  date -u
+  exit 0
+fi
 udid="$1" out="$2" dir=/tmp/zone-probe
 rm -rf "$dir"
 mkdir -p "$dir"
@@ -23,6 +37,12 @@ while :; do
                echo "how=symlink" ;;
           esac
           ;;
+        clock)
+          if [ ! -f "$real" ]; then
+            sudo systemsetup -setusingnetworktime off 2>&1 | tr '\n' ' '
+            python3 -c 'import time; print(time.time() - time.monotonic())' > "$real"
+          fi
+          setclock "$arg"; echo "how=date asked=$arg got=$(date +%s)" ;;
         # What a phone's own zone change posts, sent inside the Simulator.
         notify) xcrun simctl spawn "$udid" notifyutil -p com.apple.system.timezone 2>&1; echo "how=notifyutil" ;;
       esac
