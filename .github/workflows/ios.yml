@@ -15,7 +15,8 @@ name: iOS
 # Health write-back), data (backup, stash) and rest (every other class,
 # today Lock + Navigation), update (A/B banner), degraded (boot recovery),
 # eu (EU register), move (local-to-cloud account half), health and health-denied (separate Health permission states),
-# held (open-session refresh), reminders and reminders-denied, pull-delete
+# held (open-session refresh), reminders, reminders-denied and
+# reminders-replace (due while the list is replaced, bd med-lc8d), pull-delete
 # (account pull and deletion), swipe (session exercises), local-state (the
 # lost database, bd med-4kmt.6) and join-erase (bd med-4kmt.26), joined by the `qa` gate. Lists: env QA_PARTS.
 on:
@@ -64,7 +65,7 @@ on:
         type: boolean
         default: false
       qa_parts:
-        description: Flow QA of only these comma-separated parts (account,core,data,update,degraded,eu,move,health,health-denied,held,reminders,reminders-denied,ios-settings,pull-delete,swipe,local-state,join-erase,food-swipe,food-entries,food-entries-timer,rest; implies qa, never the qa gate); empty with qa = all + the gate
+        description: Flow QA of only these comma-separated parts (account,core,data,update,degraded,eu,move,health,health-denied,held,reminders,reminders-denied,reminders-replace,ios-settings,pull-delete,swipe,local-state,join-erase,food-swipe,food-entries,food-entries-timer,rest; implies qa, never the qa gate); empty with qa = all + the gate
         type: string
         default: ''
 
@@ -86,6 +87,7 @@ env:
      "held": ["FlowQAHeldRefreshTests"],
      "reminders": ["FlowQARemindersTests"],
      "reminders-denied": ["FlowQARemindersDeniedTests"],
+     "reminders-replace": ["FlowQAReplaceTests"],
      "ios-settings": ["FlowQAIOSSettingsTests"],
      "pull-delete": ["FlowQAPullDeleteTests"],
      "swipe": ["FlowQAWorkoutSwipeTests"],

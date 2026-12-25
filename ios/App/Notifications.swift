@@ -20,6 +20,9 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
         didSet { if let tap = pending, let onOpen { pending = nil; onOpen(tap.0, tap.1) } }
     }
     private var pending: (String, String?)?
+    #if DEBUG
+    private var qaRang: [[String: Any]] = []
+    #endif
 
     /// The vault the shell has open: "local" or the account host, nil before
     /// the shell sets it (bd med-o7zq.9). Every reminder carries it.
@@ -93,6 +96,17 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
                     guard c.userInfo["vault"] as? String == owner, let tag = c.userInfo["tag"] as? String else { return nil }
                     return ["tag": tag, "body": c.body, "fireAtUnix": c.userInfo["fireAtUnix"] ?? 0, "category": c.categoryIdentifier]
                 }, nil)
+            // FlowQAReplaceTests (ios/qa/replace-probe.js, bd med-lc8d): every ring
+            // while the app was open, and a button press on a row.
+            case "notifications.qaRang":
+                reply(qaRang, nil)
+            case "notifications.qaPress":
+                guard let owner, owner == vault, var info = args["item"] as? [String: Any], let action = args["action"] as? String else {
+                    reply(nil, "stale"); return
+                }
+                info["vault"] = owner
+                await press(action, info: info, title: "QA", body: "QA")
+                reply(true, nil)
             #endif
             case "notifications.test":
                 guard let owner, owner == vault else { reply(nil, "stale"); return }
@@ -276,6 +290,13 @@ final class Notifications: NSObject, UNUserNotificationCenterDelegate {
         let show: UNNotificationPresentationOptions = [.banner, .list, .sound]
         let kind = notification.request.trigger is UNPushNotificationTrigger
             ? notification.request.content.userInfo["kind"] as? String : nil
+        #if DEBUG
+        let info = notification.request.content.userInfo
+        if let tag = info["tag"] as? String, let due = info["fireAtUnix"] as? Double {
+            let at = notification.date.timeIntervalSince1970
+            Task { @MainActor in qaRang.append(["tag": tag, "fireAtUnix": due, "at": at]) }
+        }
+        #endif
         Task { @MainActor in
             guard let kind, let shell = Shell.current else { return completionHandler(show) }
             shell.pushEvent(kind) { took in completionHandler(took ? [] : show) }
