@@ -3094,8 +3094,8 @@ For the person who tests:
 - **Changes made on another device reach this phone's reminders only while the app
   runs here.** The phone rings from the list it stored. After a medicine is added,
   changed or stopped, or a dose taken, on another device, the phone keeps the old
-  list until the app here pulls the change: at the latest at the next open with a
-  connection. Until then a new medicine doesn't ring, and an old time or a dose
+  list until the app here pulls the change, normally at the next open, once it is
+  unlocked and the sync gets through. Until then a new medicine doesn't ring, and an old time or a dose
   already taken still does. Server push (FCM) would not change this: the server
   sends no wake for a synced change (`internal/cloudserver/relay.go`, `sendNative`).
 - Minimum Android 12 (API 31); Health Connect needs Android 14 (see the top of this doc).
