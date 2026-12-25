@@ -202,13 +202,14 @@
             + 'say from when on you can see them. Where the operation takes a smaller window (days/limit) or a query, ask with that';
         // A list that reaches ahead (planned doses) can lose rows at both ends.
         const LATEST_HINT = 'the rows furthest from now were left out of these lists, but they exist: never say there was nothing before a list\'s oldest_kept '
-            + 'or that nothing is planned after its latest_kept, and at that very time there may be more rows. If a list has only one of the two, nothing is missing at its other end. For the rest ask for a '
+            + 'or that nothing is planned after its latest_kept, and at that very time there may be more rows. If a list has only one of the two, no row of another time is missing at its other end. For the rest ask for a '
             + 'shorter time (from/to, days, limit) where the operation takes one';
         const NO_TIME_HINT = '. A list here with neither oldest_kept nor latest_kept has more rows too, but not necessarily older ones';
         // The rows' own time or day: the first field by which the whole list is in order; the row's own fields before those one
         // level down or in the first row of an inner list (a day's food). `near` has the rows' places, the one nearest to now first; the nearest n are
         // always one piece of the list, which begins at `from[n]`.
-        const timeOf = (rows, now) => {
+        // A day without a time begins at the person's own midnight (`zone` is their offset).
+        const timeOf = (rows, now, zone) => {
             const inner = (v) => (Array.isArray(v) ? v[0] : v);
             const flat = rows.map((r) => (r && typeof r === 'object'
                 ? Object.assign({}, r, ...Object.values(r).map(inner).filter((v) => v && typeof v === 'object'), r) : {}));
@@ -217,7 +218,7 @@
             if (own.name !== undefined && (own.createdAt || own.created_at)) return null;
             for (const key of Object.keys(flat[0] || {})) {
                 const of = (i) => String(flat[i][key]);
-                const at = flat.map((_, i) => (/^\d{4}-\d\d-\d\d/.test(of(i)) ? Date.parse(of(i)) : NaN));
+                const at = flat.map((_, i) => (/^\d{4}-\d\d-\d\d/.test(of(i)) ? Date.parse(of(i).length === 10 ? `${of(i)}T00:00:00${zone}` : of(i)) : NaN));
                 const oldestFirst = at[0] < at[at.length - 1];
                 if (at[0] === at[at.length - 1] || !at.every((t, i) => !Number.isNaN(t) && (!i || (oldestFirst ? at[i - 1] <= t : at[i - 1] >= t)))) continue;
                 const near = [];
@@ -237,13 +238,15 @@
         const capResult = (value) => {
             const full = JSON.stringify(value);
             if (full === undefined || bytes(full) <= MAX_RESULT) return full;
-            const now = Date.parse(String(value && value.counted_at).split(' ')[0]) || Date.now();
+            const countedAt = String(value && value.counted_at).split(' ')[0];
+            const now = Date.parse(countedAt) || Date.now();
+            const [zone] = countedAt.match(/(Z|[+-]\d\d:\d\d)$/) || [''];
             // Every list within 3 levels (the dispatcher wraps rows in {status, result: {...}}).
             const lists = [];
             const walk = (v, path) => {
                 if (Array.isArray(v)) {
                     if (!v.length) return;
-                    const time = timeOf(v, now);
+                    const time = timeOf(v, now, zone);
                     const days = time ? time.near.map((i) => time.of(i).slice(0, 10)) : []; // nearest to now first
                     const two = [...new Set(days)].slice(0, 2);
                     lists.push({ path, rows: v, time, texts: new Set(v.map((r) => JSON.stringify(r))), repeats: false,

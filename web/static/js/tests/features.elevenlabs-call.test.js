@@ -1492,7 +1492,7 @@ describe('features/elevenlabs-call.js — cloud dynamic MCP client-tools', () =>
         const later = first + kept.length < all.length;
         expect(said.lists).toEqual([{ list: 'result', omitted: all.length - kept.length,
             ...(older ? { oldest_kept: kept[0].plannedAt } : {}), ...(later ? { latest_kept: kept.at(-1).plannedAt } : {}) }]);
-        expect(said.hint).toMatch(later ? /or that nothing is planned after its latest_kept.*only one of the two, nothing is missing at its other end/ : /never say there were none before oldest_kept/);
+        expect(said.hint).toMatch(later ? /or that nothing is planned after its latest_kept.*only one of the two, no row of another time is missing at its other end/ : /never say there were none before oldest_kept/);
     });
 
     it('a list that starts with the newest row and reaches ahead is cut at both ends', async () => {
@@ -1560,6 +1560,32 @@ describe('features/elevenlabs-call.js — cloud dynamic MCP client-tools', () =>
         expect(said.result.readings[0].id).toBe('new');
         expect(said.lists).toEqual([{ list: 'readings', omitted: 301 - said.result.readings.length }]);
         expect(said.hint).not.toMatch(/oldest/);
+        // The same at the other end: many doses at one time still to come.
+        const ahead = await voiceAnswer(async () => ({ status: 200, counted_at: '2026-12-23T08:00:00Z', result: { doses: [{ measured_at: '2026-12-23T08:00:00Z', systolic: 130, id: 'now' }, ...same] } }));
+        expect(ahead.result.doses[0].id).toBe('now');
+        expect(ahead.lists).toEqual([{ list: 'doses', omitted: 301 - ahead.result.doses.length }]);
+    });
+
+    it('diary notes have no name and only the time they were written: that is their time line', async () => {
+        const at = (h) => new Date(Date.parse('2026-12-25T08:00:00Z') - h * 36e5).toISOString();
+        const notes = Array.from({ length: 100 }, (_, i) => ['note', { recordId: String(Date.parse(at(i))), content: `dizzy ${'n'.repeat(200)}`, tag: null, created_at: at(i) }]);
+        const { full, said } = await vaultAnswer('2026-12-25T10:00:00Z', notes, 'health.notes.list', { limit: 100 });
+        expect(said.result).toEqual(full.result.slice(0, said.result.length));
+        expect(said.lists).toEqual([{ list: 'result', omitted: 100 - said.result.length, oldest_kept: said.result.at(-1).created_at }]);
+    });
+
+    it("a row's own time counts before one inside it, whatever the inner field is called", async () => {
+        const at = (h) => new Date(Date.parse('2026-12-25T08:00:00Z') + h * 36e5).toISOString();
+        const rows = Array.from({ length: 300 }, (_, i) => ({ at: at(-i), last: { since: at(i - 400), at: at(i - 400) } }));
+        const said = await voiceAnswer(async () => ({ status: 200, counted_at: '2026-12-25T10:00:00Z', result: rows }));
+        expect(said.result).toEqual(rows.slice(0, said.result.length));
+        expect(said.lists[0].oldest_kept).toBe(said.result.at(-1).at);
+    });
+
+    it("shortly after midnight far east of Greenwich today's row is nearer than yesterday's", async () => {
+        const notes = ['2026-12-25', '2026-12-24'].map((date) => ({ date, text: 'n'.repeat(8000) }));
+        const said = await voiceAnswer(async () => ({ status: 200, counted_at: '2026-12-25T00:05:00+14:00 (Friday)', result: { notes } }));
+        expect(said.result.notes).toEqual([notes[0]]);
     });
 
     it('registers no clientTools without a dispatcher', async () => {
