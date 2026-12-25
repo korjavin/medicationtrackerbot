@@ -11,7 +11,7 @@ steps:
   - Tap Not now, then go back to using the app without an account
 invariants:
   - '"Erase didn''t finish" stays or comes back until the old records are really erased, Not now is tapped or the app is closed'
-  - A Try again less than 10 minutes after a failed one tries to erase again, if that one failed before its own 10 minutes were over
+  - "A Try again less than 10 minutes after a failed one tries to erase again, if that one failed before its own 10 minutes were over; on an Android phone too full to store the time of the failure, the 10 minutes still count from the older time"
   - Once the old records are erased, no reminder for them comes any more
   - "Once the old records are erased, their reminders already shown are gone too; on iOS they can stay if the app is killed right after the wipe and before its cleanup, and one shown by an old app version that did not mark whose records it was for can stay too"
   - The late cleanup keeps records set aside since the join by leaving the account (the leave stash)
