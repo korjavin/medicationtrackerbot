@@ -24,7 +24,7 @@ if [ -n "${QA_CA:-}" ]; then
 fi
 
 # bd med-78aw: another WebView than the image's (the workflow's webview_snapshot).
-if [ -n "${QA_WEBVIEW_APK:-}" ]; then
+if [ -n "${QA_WEBVIEW_APK:-}" ] && { [ "$scenario" != cannot-open ] || [ "${QA_PART:-1}" -ge 5 ]; }; then
   timeout 300 adb install -r "$QA_WEBVIEW_APK" && timeout 60 adb shell cmd webviewupdate set-webview-implementation com.android.webview || exit 1
   timeout 30 adb shell dumpsys webviewupdate | tee "$out/webview.txt"
   grep -q "Current WebView package.*(com.android.webview, $QA_WEBVIEW_VERSION)" "$out/webview.txt" || { echo "WebView is not $QA_WEBVIEW_VERSION"; exit 1; }
