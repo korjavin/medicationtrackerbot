@@ -23,6 +23,8 @@ import { JSDOM } from 'jsdom';
 import { allowConsoleNoise } from './helpers/setup.js';
 import { createVoiceLLMResponder } from '../../../cloud/js/voice-llm-responder.js';
 import { operatorName } from '../../../cloud/js/operator-name.js';
+import { createDispatcher } from '../../../cloud/js/mcp-responder.js';
+import { createVitalsDomain } from '../../../domain/vitals.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -1335,7 +1337,9 @@ describe('features/elevenlabs-call.js — cloud dynamic MCP client-tools', () =>
             expect(n.truncated).toBe(true);
             expect(n.result.notes.length + n.omitted).toBe(400);
             expect(n.result.notes[0].id).toBe(0);
-            expect(typeof n.hint).toBe('string');
+            // No time in these rows: the start stays, and nothing is said about older rows.
+            expect(n.hint).toMatch(/smaller window/);
+            expect(n.lists).toEqual([{ list: 'notes', omitted: n.omitted }]);
 
             const bare = await opts.clientTools.mcp_call({ op: 'bare.list' });
             expect(bare.length).toBeLessThanOrEqual(14 * 1024);
@@ -1354,6 +1358,79 @@ describe('features/elevenlabs-call.js — cloud dynamic MCP client-tools', () =>
         } finally {
             cleanup();
         }
+    });
+
+    // med-m3j5: the oldest rows go first, in every list; the answer names the oldest one it kept.
+    const voiceAnswer = async (handle) => {
+        const { window, cleanup } = createConversationEnv();
+        try {
+            window.__MEDTRACKER_CLOUD__ = true;
+            window.CloudMCPDispatcher = { handle };
+            const { opts } = await startCall(window);
+            const text = await opts.clientTools.mcp_call({ op: 'health.overview' });
+            expect(Buffer.byteLength(text)).toBeLessThanOrEqual(14 * 1024);
+            return JSON.parse(text);
+        } finally {
+            cleanup();
+        }
+    };
+
+    it.each([[24, '09:10'], [24, '23:30'], [8, '23:30'], [3, '23:30']])('a health overview with %i heart rate and SpO2 readings a day keeps the newest of both at %s', async (perDay, time) => {
+        const nowMs = Date.parse(`2026-12-25T${time}:00Z`);
+        const rows = { sleep: [], daystats: [], hrsample: [], spo2sample: [] };
+        for (let d = 0; d < 30; d++) {
+            const day = new Date(nowMs - d * 864e5).toISOString().slice(0, 10);
+            const samples = (base) => Array.from({ length: perDay }, (_, i) => ({ date_time: `${day}T${String((i * 24) / perDay).padStart(2, '0')}:00:00Z`, value: base + (i % 9) }))
+                .filter((x) => Date.parse(x.date_time) <= nowMs);
+            rows.hrsample.push({ recordId: `hrsample-${day}`, day, samples: samples(60) });
+            rows.spo2sample.push({ recordId: `spo2sample-${day}`, day, samples: samples(90) });
+            rows.sleep.push({ recordId: `sleep-${day}`, day, start_time: `${day}T00:00:00Z`, end_time: `${day}T06:00:00Z`, total_minutes: 360, light_minutes: 240, deep_minutes: 60, rem_minutes: 50, awake_minutes: 10 });
+            rows.daystats.push({ recordId: `daystats-${day}`, day, steps: 8000 + d });
+        }
+        const list = async (type) => rows[type] || [];
+        const records = { list, listRaw: list, listRange: async (type, a, b) => (await list(type)).filter((r) => r.recordId >= a && r.recordId <= b) };
+        const vitals = createVitalsDomain({ records, now: () => nowMs, timeZone: 'UTC' });
+        const router = Object.assign(async () => vitals.overview(), { accountTimeZone: async () => 'UTC' });
+        const dispatcher = createDispatcher({ router, now: () => nowMs });
+        const full = await dispatcher.handle('mcp_call', { operation_id: 'health.overview' });
+        const said = await voiceAnswer(() => dispatcher.handle('mcp_call', { operation_id: 'health.overview' }));
+
+        expect(said).toMatchObject({ truncated: true, counted_at: full.counted_at, say_times: full.say_times });
+        expect(said.counted_at).toBeTruthy();
+        expect(said.hint).toMatch(/oldest rows.*never say there were none before oldest_kept/);
+        const cut = [];
+        for (const [key, all] of Object.entries(full.result).filter(([, v]) => Array.isArray(v) && v.length)) {
+            const kept = said.result[key];
+            expect(kept.length, key).toBeGreaterThan(0);
+            expect(kept, key).toEqual(all.slice(-kept.length));
+            if (kept.length < all.length) cut.push({ list: key, omitted: all.length - kept.length, oldest_kept: kept[0].timestamp || kept[0].date || kept[0].day });
+        }
+        expect(said.lists).toEqual(cut);
+        expect(said.omitted).toBe(cut.reduce((n, c) => n + c.omitted, 0));
+        const names = cut.map((c) => c.list);
+        for (const key of ['heart_rate_history', 'spo2_history']) {
+            const twoDays = (list) => list.filter((r) => r.timestamp >= '2026-12-24');
+            expect(twoDays(said.result[`${key}_7d`])).toEqual(twoDays(full.result[`${key}_7d`]));
+            expect(names).toContain(`${key}_30d`); // the repeated rows go first
+        }
+        // The month of nights and steps doesn't pay for them; only late in the day, with 24 a day, its oldest week does.
+        for (const key of ['sleep_stats_30d', 'step_stats_30d']) {
+            if (perDay === 24 && time === '23:30') expect(said.result[key].length).toBeGreaterThan(20);
+            else expect(said.result[key]).toHaveLength(30);
+        }
+    });
+
+    it.each([
+        ['blood pressure', (at) => ({ measured_at: at, systolic: 120, note: 'n'.repeat(80) }), (r) => r.measured_at],
+        ['doses', (at) => ({ id: 1, scheduled_at: at, taken_at: null, note: 'n'.repeat(80) }), (r) => r.scheduled_at],
+        ['workouts, with the day one level down', (at) => ({ session: { id: 1, scheduled_date: at.slice(0, 10) }, group_name: 'n'.repeat(80) }), (r) => r.session.scheduled_date],
+    ])('a long list that starts with the newest row keeps its start: %s', async (_, row, when) => {
+        const rows = Array.from({ length: 300 }, (__, i) => row(new Date(Date.parse('2026-12-25T07:00:00Z') - i * 864e5).toISOString()));
+        const goals = [{ id: 7 }];
+        const said = await voiceAnswer(async () => ({ status: 'ok', result: { rows, goals } }));
+        expect(said.result.rows.length).toBeGreaterThan(50);
+        expect(said.result).toEqual({ rows: rows.slice(0, said.result.rows.length), goals });
+        expect(said.lists).toEqual([{ list: 'rows', omitted: 300 - said.result.rows.length, oldest_kept: when(said.result.rows.at(-1)) }]);
     });
 
     it('registers no clientTools without a dispatcher', async () => {

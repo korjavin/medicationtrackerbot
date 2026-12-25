@@ -197,44 +197,86 @@
         const MAX_RESULT = 14 * 1024;
         const bytes = (s) => encodeURIComponent(s).replace(/%[0-9A-F]{2}/g, '_').length; // no TextEncoder in jsdom windows; // UTF-8 bytes: Cyrillic is 2 B/char
         const HINT ='ask with a smaller window (days/limit) or a query';
+        // med-m3j5: older rows are there, so "none before that" would be false. health.overview takes no window.
+        const OLDEST_HINT = 'the oldest rows of these lists were left out, but they exist: never say there were none before oldest_kept, '
+            + 'say from when on you can see them. Where the operation takes a smaller window (days/limit) or a query, ask with that';
+        // The rows' own time or day: the first field, also one level down, by which the whole list is in order.
+        const timeOf = (rows) => {
+            const flat = rows.map((r) => (r && typeof r === 'object'
+                ? Object.assign({}, ...Object.values(r).filter((v) => v && typeof v === 'object' && !Array.isArray(v)), r) : {}));
+            for (const key of Object.keys(flat[0] || {})) {
+                const at = flat.map((r) => (/^\d{4}-\d\d-\d\d/.test(r[key]) ? Date.parse(r[key]) : NaN));
+                const up = at[0] < at[at.length - 1];
+                if (at[0] !== at[at.length - 1] && at.every((t, i) => !Number.isNaN(t) && (!i || (up ? at[i - 1] <= t : at[i - 1] >= t)))) {
+                    return { oldestFirst: up, of: (i) => flat[i][key] };
+                }
+            }
+            return null;
+        };
         const capResult = (value) => {
             const full = JSON.stringify(value);
             if (full === undefined || bytes(full) <= MAX_RESULT) return full;
-            // Largest array within 3 levels (the dispatcher wraps rows in
-            // {status, result: {...}}), addressed by key path.
-            let bestPath = null;
-            let bestSize = -1;
+            // Every list within 3 levels (the dispatcher wraps rows in {status, result: {...}}).
+            const lists = [];
             const walk = (v, path) => {
                 if (Array.isArray(v)) {
-                    const size = JSON.stringify(v).length;
-                    if (size > bestSize) { bestSize = size; bestPath = path; }
+                    if (!v.length) return;
+                    const time = timeOf(v);
+                    const days = time ? v.map((r, i) => time.of(i).slice(0, 10)) : [];
+                    const newest = [...new Set(time && time.oldestFirst ? [...days].reverse() : days)];
+                    lists.push({ path, rows: v, time, texts: new Set(v.map((r) => JSON.stringify(r))), repeats: false,
+                        daily: newest.length === v.length, twoDays: days.filter((d) => newest.slice(0, 2).includes(d)).length });
                 } else if (v && typeof v === 'object' && path.length < 3) {
                     Object.keys(v).forEach((k) => walk(v[k], path.concat(k)));
                 }
             };
             walk(value, []);
-            const atPath = (v, path) => path.reduce((o, k) => o[k], v);
-            const arr = bestPath ? atPath(value, bestPath) : null;
-            if (arr && arr.length) {
-                const build = (n) => {
-                    const marker = { truncated: true, omitted: arr.length - n, hint: HINT };
-                    const kept = arr.slice(0, n);
-                    if (!bestPath.length) return JSON.stringify([...kept, marker]);
-                    const root = Array.isArray(value) ? [...value] : { ...value };
-                    let node = root;
-                    bestPath.slice(0, -1).forEach((k) => { node[k] = Array.isArray(node[k]) ? [...node[k]] : { ...node[k] }; node = node[k]; });
-                    node[bestPath[bestPath.length - 1]] = kept;
-                    return JSON.stringify({ ...root, ...marker });
+            // A 30-day list holds the rows of its 7-day list again.
+            lists.forEach((l, i) => {
+                l.repeats = lists.some((o, j) => (l.rows.length > o.rows.length || (l.rows.length === o.rows.length && i > j))
+                    && [...o.texts].every((t) => l.texts.has(t)));
+            });
+            const build = (keeps) => {
+                const cut = new Map();
+                const marks = [];
+                lists.forEach(({ path, rows, time }, i) => {
+                    const keep = keeps[i];
+                    if (keep === rows.length) return;
+                    const from = time && time.oldestFirst ? rows.length - keep : 0;
+                    cut.set(rows, rows.slice(from, from + keep));
+                    marks.push({ list: path[path.length - 1], omitted: rows.length - keep,
+                        ...(time && keep ? { oldest_kept: time.of(time.oldestFirst ? from : keep - 1) } : {}) });
+                });
+                const marker = { truncated: true, omitted: marks.reduce((sum, m) => sum + m.omitted, 0), lists: marks,
+                    hint: marks.some((m) => m.oldest_kept) ? OLDEST_HINT : HINT };
+                const copy = (v, depth) => {
+                    if (cut.has(v)) return cut.get(v);
+                    if (!v || typeof v !== 'object' || Array.isArray(v) || depth === 3) return v;
+                    return Object.fromEntries(Object.keys(v).map((k) => [k, copy(v[k], depth + 1)]));
                 };
-                let lo = 0, hi = arr.length;
+                const kept = copy(value, 0);
+                return JSON.stringify(Array.isArray(kept) ? [...kept, marker] : { ...kept, ...marker });
+            };
+            // Which lists give way, and down to how many rows; the longest one first. A list that repeats another, with
+            // several rows a day, goes first; the rows of the two newest days of every list go last.
+            const stages = lists.length ? [
+                [(l) => l.repeats && !l.daily, () => 1],
+                [() => true, (l) => l.twoDays],
+                [() => true, () => 0],
+            ] : [];
+            let keeps = lists.map((l) => l.rows.length);
+            for (const [gives, least] of stages) {
+                const capped = (n) => lists.map((l, i) => (gives(l) ? Math.min(keeps[i], Math.max(n, least(l))) : keeps[i]));
+                let lo = 0, hi = Math.max(...keeps);
                 while (lo < hi) {
                     const mid = (lo + hi + 1) >> 1;
-                    if (bytes(build(mid)) <= MAX_RESULT) lo = mid; else hi = mid - 1;
+                    if (bytes(build(capped(mid))) <= MAX_RESULT) lo = mid; else hi = mid - 1;
                 }
-                const trimmed = build(lo);
+                keeps = capped(lo);
+                const trimmed = build(keeps);
                 if (bytes(trimmed) <= MAX_RESULT) return trimmed;
             }
-            // No array to trim: cut the serialized string, keep the marker parseable.
+            // No list to trim, or not enough: cut the serialized string, keep the marker parseable.
             const text = typeof value === 'string' ? value : full;
             let n = MAX_RESULT - 300;
             let out;
