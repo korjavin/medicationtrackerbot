@@ -179,13 +179,13 @@ function _formatMedDateRange(startIso, endIso) {
 const MEDS_WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const MEDS_WEEKDAYS_LONG = ['Sundays', 'Mondays', 'Tuesdays', 'Wednesdays', 'Thursdays', 'Fridays', 'Saturdays'];
 
-// With a schedule_warning (medications.js, bd med-8tj5) only what is readable
-// of it, as it rings: a daily one with days, or an unknown type, every day.
+// Only readable times and days are shown. With a schedule_warning (medications.js,
+// bd med-8tj5) a daily one with some days, or an unknown type, rings every day.
 function _myMedsWhen(med, schedule) {
     const type = schedule && schedule.type;
     if (type === 'as_needed') return 'When needed';
     const warning = med.schedule_warning;
-    const readable = (list, ok) => (Array.isArray(list) ? list : []).filter((v) => !warning || ok(v));
+    const readable = (list, ok) => (Array.isArray(list) ? list : []).filter(ok);
     const times = readable(schedule && schedule.times, (t) => typeof t === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(t)).join(', ');
     if (warning === 'no_reminders' || (warning && !times)) return 'Set when you take it';
     const days = readable(schedule && schedule.days, (d) => typeof d === 'number' && MEDS_WEEKDAYS[d]);
