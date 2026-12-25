@@ -1223,9 +1223,11 @@ Claude Desktop ──stdio── cmd/mcpshim ──wss:// ciphertext ──► c
 - **Times in an answer** (bd med-detv): the dispatcher rewrites every moment in a result, warning or
   dose refusal as the same moment on the person's clock with the offset of its own day
   (`2026-12-25T08:05:00+01:00`; in UTC it stays `Z`), for voice, Telegram and MCP alike: a model reads
-  `07:05Z` out as "five past seven". Fields that mean a calendar day (`DAY_FIELDS`) stay as they are, and so do
-  times kept as a number of milliseconds (`source_start_ms`, a reminder's `snoozed_until`); the
-  app's own pages and what is stored are untouched, and a time sent back in that form is passed on in UTC.
+  `07:05Z` out as "five past seven". Fields that mean a calendar day (`DAY_FIELDS`) stay as they are. A time the
+  domains give in milliseconds is written the same way (bd med-pl36): `MS_FIELDS` names them (`timestamp` of heart
+  rate and SpO2, `source_start_ms`, `source_end_ms`, a reminder's `snoozed_until` and `dont_remind_until`, where 0
+  becomes `null`); a new one is added there. The app's own pages and what is stored are untouched, and a time sent
+  back in that form is passed on in UTC.
   The zone's name (`tz`, `timeZone`) is left out of the answer; only `medications.tz_plan.current` names zones.
   `current_time` in every `mcp_help` answer has the same form plus the weekday (`2026-12-25T10:10:00+01:00 (Friday)`):
   beside a clock in UTC, models counted the time passed an hour short.
@@ -1238,8 +1240,8 @@ Claude Desktop ──stdio── cmd/mcpshim ──wss:// ciphertext ──► c
   it is about, carries `counted_at`, the clock its phrases were counted at, in the form of `current_time` (on Telegram
   the time the message was sent), and `say_times`, one sentence: say each time as written, never move it to today's
   clock. Voice calls no `mcp_help`, and ElevenLabs keeps its own copy of voice's tool descriptions, so the answer is
-  the one place that reaches it. An answer with calendar days only, or with milliseconds, has neither
-  (`food.days.list`, `health.overview`, `workouts.sessions.next` before the workout is started).
+  the one place that reaches it. An answer with calendar days only has neither
+  (`food.days.list`, `workouts.sessions.next` before the workout is started).
 - **The `mcp_call` envelope** (canonical definition: `createDispatcher` in `web/cloud/js/mcp-responder.js`): `operation_id` (with
   `op` kept as a back-compat alias), `params`, `path_params`, `body`, `mode`, `intent`. The three
   definitions that must stay in lockstep are `web/cloud/js/mcp-responder.js`,

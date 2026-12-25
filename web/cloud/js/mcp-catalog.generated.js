@@ -2352,7 +2352,7 @@ export const CATALOG = [
         }
       }
     },
-    "response_example": "[\n  {\"id\": 88, \"activity_name\": \"Outdoor Running\", \"source_start_ms\": 1777612200000, \"source_end_ms\": 1777614600000, \"duration_sec\": 2400, \"distance_m\": 5200, \"steps\": 5400, \"calories\": 320, \"heart_rate_avg\": 148}\n]"
+    "response_example": "[\n  {\"id\": 88, \"activity_name\": \"Outdoor Running\", \"source_start_ms\": \"2026-05-01T05:10:00Z\", \"source_end_ms\": \"2026-05-01T05:50:00Z\", \"duration_sec\": 2400, \"distance_m\": 5200, \"steps\": 5400, \"calories\": 320, \"heart_rate_avg\": 148}\n]"
   },
   {
     "id": "workouts.miband.update",

@@ -656,6 +656,39 @@ describe('mcp-responder dispatch', () => {
         });
       });
 
+      describe('times the app keeps in milliseconds', () => {
+        const HR = '2026-10-24T16:00:00.000Z'; // the evening before the autumn change
+        const HR2 = '2026-10-25T07:00:00.000Z'; // the morning after
+        it.each([
+          ['Europe/Berlin', ['2026-10-24T18:00:00+02:00', '2026-10-25T08:00:00+01:00'], '2026-10-25T11:05:00+01:00', '2026-10-25T09:05:00+01:00 (Sunday)'],
+          ['UTC', [HR, HR2], '2026-10-25T10:05:00.000Z', '2026-10-25T08:05:00Z (Sunday)'],
+        ])('are written with their offset for %s; a stored pause stays a number', async (account, times, pause, clock) => {
+          const { records, call } = await setup({ account, device: 'UTC', at: '2026-10-25T08:05:00Z' });
+          for (const [type, value] of [['hrsample', 71], ['spo2sample', 97]]) {
+            for (const at of [HR, HR2]) {
+              const day = at.slice(0, 10);
+              await records.put(type, { recordId: `${type}-${day}`, clientTs: 1, deleted: false, day, samples: [{ date_time: at, value }] });
+            }
+          }
+          const seen = await call('health.overview', {}, 'read_only');
+          expect(seen.counted_at).toBe(clock);
+          for (const list of ['heart_rate_history_7d', 'heart_rate_history_30d', 'spo2_history_7d', 'spo2_history_30d']) {
+            expect(seen.result[list].map((r) => r.timestamp), list).toEqual(times);
+          }
+          for (const kind of ['bp', 'weight']) {
+            const none = await call(`health.${kind}.reminder.status`, {}, 'read_only');
+            expect(none.result).toMatchObject({ snoozed_until: null, dont_remind_until: null });
+            expect(none).not.toHaveProperty('counted_at');
+            await call(`health.${kind}.reminder.snooze`, {});
+            const paused = await call(`health.${kind}.reminder.status`, {}, 'read_only');
+            expect(paused).toMatchObject({ result: { snoozed_until: pause, dont_remind_until: null }, counted_at: clock });
+            // Sent back whole, the pause is not overwritten: the stored value stays a number.
+            await call(`health.${kind}.reminder.toggle`, { ...paused.result, enabled: true });
+            expect((await records.list(`${kind}reminderpref`))[0].snoozed_until).toBe(Date.parse(pause));
+          }
+        });
+      });
+
       it('a refusal that names a planned dose does so too', async () => {
         const { call } = await setup({ account: 'Europe/Berlin', device: 'UTC', at: '2026-07-10T12:00:00Z' });
         await call('medications.create', { name: 'Ibuprofen', dosage: '1', schedule: '{"type":"daily","times":["20:00"]}', start_date: '2026-07-10' });
@@ -699,6 +732,7 @@ describe('mcp-responder dispatch', () => {
         const local = new Set();
         const AGO = { taken_at: 'taken_ago', last_taken_at: 'last_taken_ago', takenAt: 'takenAgo' };
         const counted = []; // the operations that say what time it is
+        const MS = ['timestamp', 'source_start_ms', 'source_end_ms', 'snoozed_until', 'dont_remind_until'];
         const walk = (op, key, before, after) => {
           if (before && typeof before === 'object') {
             expect(before).not.toBeInstanceOf(Date);
@@ -708,7 +742,12 @@ describe('mcp-responder dispatch', () => {
             return;
           }
           const isDay = DAYS.includes(key) || (op.id === 'health.brief' && key === 'started_at');
-          if (isDay || !/\d{4}-\d\d-\d\d[T ]\d\d:\d\d/.test(before)) {
+          if (typeof before === 'number' && MS.includes(key)) {
+            if (!before ? after !== null : !/[+]0[12]:00$/.test(after) || Date.parse(after) !== before) wrong.push(`${op.id} ${key}: ${before} left as ${after}`);
+            else if (before) local.add(op.id);
+          } else if (before > 1e12 && before < 4e12 && key !== 'id') { // a watch workout's id is the moment it began
+            wrong.push(`${op.id} ${key}: ${before} looks like milliseconds; if it is a time, name it in MS_FIELDS and here`);
+          } else if (isDay || !/\d{4}-\d\d-\d\d[T ]\d\d:\d\d/.test(before)) {
             if (after !== before) wrong.push(`${op.id} ${key}: ${before} became ${after}`);
           } else if (/T00:00(:00(\.0+)?)?Z$/.test(before)) {
             wrong.push(`${op.id} ${key}: ${before} looks like a day; if it is one, name it in DAY_FIELDS and here`);
@@ -733,7 +772,7 @@ describe('mcp-responder dispatch', () => {
         // named here on purpose, because it has none or no row in this vault.
         expect(CATALOG.filter((o) => o.risk === 'read' && !local.has(o.id)).map((o) => o.id).sort()).toEqual([
           'food.days.list', 'food.products.search', 'food.stats.read', 'food.targets.read', 'health.bp.goal.read',
-          'health.bp.reminder.status', 'health.bp.stats', 'health.overview', 'health.weight.reminder.status',
+          'health.bp.stats', 'health.weight.reminder.status',
           'medications.inventory.low', 'trackers.history', 'workouts.exercises.list', 'workouts.exercises.unique',
           'workouts.locations.export', 'workouts.plans.export', 'workouts.progression_preview', 'workouts.sessions.next',
           'workouts.stats.read',
