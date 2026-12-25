@@ -2481,6 +2481,8 @@ describe('cloud MCP response_example conformance', () => {
       case 'workouts.rotation.state': return { params: { group_id: ids.groupID } };
       case 'workouts.exercise_library.merge': return { params: { id: ids.swingsDupID, into_id: ids.swingsID } };
       case 'medications.restocks.list': return { path_params: { id: String(ids.medID) } };
+      // Tomorrow's 20:00 dose.
+      case 'medications.intake.delete': return { params: { intake_ids: [`intake-${ids.medID}-${Date.parse('2026-07-07T20:00:00.000Z') / 1000}`] } };
       // Now, an hour before the seeded 13:00 dose, still open: carries open_planned_dose (med-qwkt).
       case 'medications.log_past': return { params: { medication_id: ids.medID, taken_at: '2026-07-06T12:00:00.000Z', extra: true } };
       case 'trackers.history': return { params: { days: 2 }, path_params: { id: ids.trackerID } };
