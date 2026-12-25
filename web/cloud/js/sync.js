@@ -2302,9 +2302,12 @@ async function flushPendingUnlocked(ctx, { pastWedge = false } = {}) {
 // replace the account's copy, so the account is not loaded over it. A pull that
 // failed is not that. The mailbox drain asks at each round (inbox.js, bd
 // med-gkfu): waiting for a full pull here could hold its messages for good.
+// While a refused restore pauses syncing they wait, also when another tab paused
+// it after the drain began (bd med-pzc6).
 const isAuthority = (meta) => meta.forceSnapshotPending;
 export async function storeIsAuthority() {
-  return isAuthority(await readMeta());
+  const meta = await readMeta();
+  return isAuthority(meta) && !meta.restoreBlocked;
 }
 
 // Pull-on-open: bootstrap (snapshot + tail) on first run, incremental tail
