@@ -491,14 +491,14 @@ section, url}`, the last one the "Open the app to keep reminders running" notice
   Enable opens its settings.
 - **Full phone (bd med-ehnp, med-sph6):** Android writes a settings file beside the old one;
   without room the new list is only in memory and the next process reads the old one: a taken
-  dose, or the vault that was left. So the list, the "has rung" mark, the shown reminders and `clear`
-  are then written over the old file in place, which needs no room
-  ([`FullDisk.kt`](../android/app/src/main/java/com/example/medtracker/FullDisk.kt)); `clear` deletes the
-  file when even that fails. An account or mode change is stored the same way, else the next
-  start opens the vault that was left. Limits: a list longer than the old file has room for loses its last
-  reminders on the disk only, until a write with room; without an old file nothing is stored; a power cut
-  in the middle of such a write can leave a file that reads as empty, until the app is opened. A button press is not
-  written this way: it is refused and the reminder stays (bd med-5zu8).
+  dose, or the vault that was left. So the app keeps a 1 MB spare file (`no_backup/spare`, made while more than
+  32 MB are free): when the list, the "has rung" mark, the shown reminders or `clear` is refused, the spare is
+  deleted, Android writes again its own safe way, and the spare takes the room back
+  ([`FullDisk.kt`](../android/app/src/main/java/com/example/medtracker/FullDisk.kt)). `clear` deletes the
+  list's file when even that fails. An account or mode change is stored the same way, else the next
+  start opens the vault that was left. Limit: a phone that was already full when this version came has no spare,
+  and something else can take its room first; then the old list stays on the disk, whole, as before. A button press doesn't
+  use the spare: it is refused and the reminder stays (bd med-5zu8).
 - **Battery use "Restricted" (bd med-nt9p.78):** Android then holds the alarm
   until the user lifts it, exact grant or not. `notifications.restriction` →
   `{restricted, canOpenSettings}`: `restricted` is
@@ -2187,7 +2187,7 @@ opened it again; Android 15, WebView 124). So the page opens nothing, calls
   is dropped, rather than ringing for a dose already taken. Later repeats still ring; with
   reminders set to ring only once there is none, and only Today shows the dose. Before the end the shell writes the list again, if the disk
   takes it now, and an end without a start sets the alarm again too.
-  On a full phone the list and the mark are written in place (Full phone, above), so the old list is left only where that fails too.
+  On a full phone the list and the mark get the spare file's room (Full phone, above); the old list is left only where that fails too.
   Limit, on a phone that stays full: a reminder that came due later than 2 minutes after the phone started,
   before Android told the app of the start or while its first alarm was still inexact,
   doesn't ring if the app is opened first and restarts. Today shows the dose. Take on a

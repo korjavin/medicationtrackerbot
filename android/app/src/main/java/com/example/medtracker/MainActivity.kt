@@ -340,7 +340,7 @@ class MainActivity : Activity() {
      * The last write of an account or mode change (bd med-ehnp): it takes the ones still in apply() along, also to a
      * full phone's disk. Else the next start opens the vault that was left, and its page sends its reminders again.
      */
-    private fun save(e: SharedPreferences.Editor) = FullDisk.save(this, LocalApp.PREFS, e)
+    private fun save(e: SharedPreferences.Editor) = FullDisk.save(this, prefs, e)
 
     /** The slot, written at once (A6: a cold start can die right after). null clears it. */
     private fun setInvite(url: String?, at: Long = System.currentTimeMillis()) {

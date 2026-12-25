@@ -14,7 +14,7 @@ invariants:
   - The other dose rings at its time, and later doses still ring
   - No reminder, text or button press of the account or data that was left comes back
   - The app opens where it was left, not in the account that was signed out
-  - "Known limit: on a phone that stays full, reminders some days away can be missing after the app was ended, until it is opened again"
+  - "Known limit: a phone that was already full when it got this version can still ring for the taken dose, or open the account that was left, after the app was ended; the reminders of what was left stay gone there too until that account is opened"
 covered_by:
   android: manual  # partial: NotificationsTest aVaultLeftOnAFullPhoneStaysGoneInTheNextProcess, aTakenDoseStaysQuietInTheNextProcessOfAFullPhone; FullDiskTest; android/qa/scenarios/reminder-store-full.mjs on a completely full emulator (API 34, 35); not covered: a real restart, a real phone
 source: [med-sph6, med-ehnp]

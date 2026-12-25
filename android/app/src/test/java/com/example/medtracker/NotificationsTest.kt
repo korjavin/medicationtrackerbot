@@ -24,7 +24,6 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 import org.robolectric.shadows.ShadowAlarmManager
 import org.robolectric.shadows.ShadowSystemClock
-import org.robolectric.util.ReflectionHelpers
 import java.io.File
 import java.time.Duration
 
@@ -697,17 +696,15 @@ class NotificationsTest {
     private fun prefs() = RuntimeEnvironment.getApplication().createDeviceProtectedStorageContext().getSharedPreferences("reminders", Context.MODE_PRIVATE)
 
     /** A full phone as the settings meet it: the old list is the .bak and every write of the file beside it fails. */
-    private fun full(block: () -> Unit) {
+    private fun full(spare: Boolean = true, block: () -> Unit) {
         assertTrue(prefs().edit().putBoolean("qa", true).commit())
-        assertTrue(file.renameTo(File(file.path + ".bak")) && file.mkdir() && File(file, "x").createNewFile())
+        val phone = FullPhone(file, spare)
         try {
             assertFalse("the disk takes nothing", prefs().edit().putBoolean("qa", false).commit())
             block()
         } finally {
-            file.deleteRecursively()
+            phone.end()
         }
-        // The process dies: the next one knows only what the disk has.
-        ReflectionHelpers.setStaticField(Class.forName("android.app.ContextImpl"), "sSharedPrefsCache", null)
     }
 
     /** bd med-sph6: sign-out, erase or an account switch on a full phone, then the process ends. */
@@ -718,8 +715,8 @@ class NotificationsTest {
         shadowOf(nm).setNotificationsEnabled(true)
         ShadowAlarmManager.setCanScheduleExactAlarms(true)
         val pkg = shadowOf(c.packageManager).getInternalMutablePackageInfo(c.packageName)
-        for (writable in listOf(true, false)) {
-            val name = if (writable) "overwritten" else "not even that: deleted"
+        for (spare in listOf(true, false)) {
+            val name = if (spare) "the spare's room" else "no spare: deleted"
             val now = System.currentTimeMillis() / 1000
             Notifications.clear(c)
             pkg.lastUpdateTime += 1000
@@ -729,16 +726,13 @@ class NotificationsTest {
             Notifications.Fire().onReceive(c, Intent())
             assertTrue(Notifications.press(c, "a.test", "take", med(now, tag = "s:1"), now))
             assertEquals(setOf("s:2"), nm.activeNotifications.map { it.tag }.toSet())
-            full {
-                File(file.path + ".bak").setWritable(writable)
-                Notifications.clear(c)
-            }
+            full(spare) { Notifications.clear(c) }
             val left = listOf(file, File(file.path + ".bak")).filter { it.exists() }.joinToString { it.readText() }
             assertFalse("$name: a text on the disk", "Candecor" in left)
             assertFalse("$name: the account on the disk", "a.test" in left)
             assertNull(name, Notifications.host(c))
             assertEquals("$name: queued presses", 0, Notifications.actions(c, "a.test").length())
-            if (writable) assertTrue("the marks that are not the vault's stay", prefs().getBoolean("askedPermission", false) && prefs().contains("restoredFor"))
+            if (spare) assertTrue("the marks that are not the vault's stay", prefs().getBoolean("askedPermission", false) && prefs().contains("restoredFor"))
             pkg.lastUpdateTime += 1000
             Notifications.restore(c)
             Notifications.Rearm().onReceive(c, Intent(Intent.ACTION_LOCKED_BOOT_COMPLETED))

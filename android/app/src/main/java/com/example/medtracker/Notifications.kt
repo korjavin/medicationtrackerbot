@@ -337,17 +337,9 @@ class Notifications(private val activity: Activity, private val diag: (String) -
 
         /**
          * Every write of [store] whose loss would ring for a dose already taken, or for a vault that was left, goes
-         * through here: it reaches a full phone's disk too ([FullDisk]). When the new list is longer than the old
-         * file has room for, the disk gets it without the last reminders. Not a press: its person can press again ([press]).
+         * through here: it reaches a full phone's disk too ([FullDisk]). Not a press: its person can press again ([press]).
          */
-        private fun save(c: Context, e: SharedPreferences.Editor): Boolean = FullDisk.save(c.createDeviceProtectedStorageContext(), PREFS, e, ::dropLast)
-
-        internal fun dropLast(all: MutableMap<String, Any?>): Boolean {
-            val rows = objects(runCatching { JSONArray(all[ROWS] as? String ?: "[]") }.getOrNull()).sortedBy { it.optLong("fireAtUnix") }
-            if (rows.isEmpty()) return false
-            all[ROWS] = JSONArray(rows.dropLast(1)).toString()
-            return true
-        }
+        private fun save(c: Context, e: SharedPreferences.Editor): Boolean = FullDisk.save(c, store(c), e)
 
         private fun manager(c: Context) = c.getSystemService(NotificationManager::class.java)
         private fun alarms(c: Context) = c.getSystemService(AlarmManager::class.java)
