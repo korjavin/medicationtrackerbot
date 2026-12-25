@@ -1726,7 +1726,7 @@ async function snapshotAt(ctx, snapshotSeq, epoch) {
   // snapshot at the same seq has the same floor, so the stored one is asked for:
   // the nonce is random per upload. Unproven, nothing is noted here, and the
   // pull after it decides by content (bootstrap).
-  const { refusedAsStored } = await readMeta();
+  const { refusedAsStored, importRefused: stillHere } = await readMeta(); // not here: an older tab loaded the account over it
   if (refusedAsStored) {
     const stored = await timedFetch('/api/sync/snapshot').then((r) => (r.status === 200 ? r.json() : null)).catch(() => null);
     counted = stored?.nonce === sentNonce;
@@ -1742,7 +1742,7 @@ async function snapshotAt(ctx, snapshotSeq, epoch) {
   // refusal since the check above: null then too, and a later pull decides.
   const noted = await writeMetaIfEpoch({ ...epoch, importGen, refusedAsStored }, { lastSnapshotSeq: snapshotSeq, lastSnapshotAt: Date.now(), snapshotError: null, snapshotErrorSeq: null, importRejected: false });
   if (!noted) return null;
-  if (refusedAsStored) importProofs += 1;
+  if (stillHere) importProofs += 1;
   return { ok: true, status: res.status, importGen, counted };
 }
 

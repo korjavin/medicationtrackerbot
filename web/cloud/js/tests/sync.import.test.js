@@ -766,7 +766,14 @@ describe('an import the server refused', () => {
     expect(await status(a, ctx)).toMatchObject({ restoreBlocked: false, wedged: false, importRejected: false });
     await open(a, ctx);
     expect(await fresh()).toEqual(['bp-1', 'bp-2', 'bp-mine']);
-  });
+    // A Try again still on screen: compacting now is no proof of the restore.
+    await meta(a, { importBumpSeq: null });
+    await manyChanges(a, ctx);
+    const uploads = server.snapshots.length;
+    expect(await a.sync.retryStoppedSync(ctx)).toMatchObject({ importLanded: false });
+    expect(server.snapshots).toHaveLength(uploads + 1);
+    expect(await fresh()).toEqual(['bp-1', 'bp-2', 'bp-mine']);
+  }, 30000);
 
   it.each(FORMS)('Try again uploads it, then what waits (%s)', async (_what, form) => {
     const { server, ctx, a, b, fresh } = await refused(form);
