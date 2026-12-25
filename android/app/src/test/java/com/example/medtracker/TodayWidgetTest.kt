@@ -783,7 +783,7 @@ class TodayWidgetTest {
     private val system get() = System.currentTimeMillis() / 1000
     private val shade get() = c.getSystemService(NotificationManager::class.java).activeNotifications.map { it.tag }
     private fun fire() = Notifications.Fire().onReceive(c, Intent())
-    private fun schedule(vararg rows: JSONObject) = Notifications.schedule(c, "a.test", JSONArray(rows.toList()), JSONArray().put("s:$noon"))
+    private fun schedule(vararg rows: JSONObject) { Notifications.schedule(c, "a.test", JSONArray(rows.toList()), JSONArray().put("s:$noon")) }
     private fun emptyShade() = c.getSystemService(NotificationManager::class.java).cancelAll()
 
     /** Take, and its reminder comes due in the minute (bd med-3p2h.9). Nothing in the shade yet. */
@@ -801,11 +801,11 @@ class TodayWidgetTest {
     @Test
     fun undoBringsTheSilencedReminderBackOnceAlsoAfterARestart() {
         // A list of the page behind the widget no longer has the past row; it may come before the Undo or right after it.
-        for ((before, after) in listOf<Pair<() -> Unit, () -> Unit>>({ } to { }, { restart() } to { restart() }, { schedule() } to { schedule() })) {
+        for (between in listOf<() -> Unit>({ }, { restart() }, { schedule() })) {
             silenced()
-            before()
+            between()
             undo()
-            after()
+            between()
             val alarm = shadowOf(c.getSystemService(AlarmManager::class.java)).scheduledAlarms
                 .single { shadowOf(it.operation).savedIntent.component?.className == Notifications.Fire::class.java.name }
             assertTrue("rings at once", alarm.triggerAtMs / 1000 <= system + 5)
