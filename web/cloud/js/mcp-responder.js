@@ -548,9 +548,9 @@ function resolveZoneless(value, nowMs, timeZone, keepDay) {
 const PAST_FIELDS = ['taken_at', 'measured_at'];
 const AHEAD_MARGIN_MS = 5 * 60 * 1000;
 
-function fieldsAhead(input, nowMs) {
+function fieldsAhead(input, limitMs) {
   const rows = [input, ...(Array.isArray(input.updates) ? input.updates : [])].filter(isPlainObject);
-  return PAST_FIELDS.filter((name) => rows.some((row) => new Date(row[name]).getTime() > nowMs + AHEAD_MARGIN_MS));
+  return PAST_FIELDS.filter((name) => rows.some((row) => new Date(row[name]).getTime() > limitMs));
 }
 
 // normalizeRelativeDates returns a repaired copy of the merged input plus one
@@ -709,10 +709,11 @@ export function createDispatcher({ router, now = Date.now }) {
         }
         // Shortly after midnight a model that takes the UTC date for the person's
         // sends last evening's dose as "today 23:00".
-        const ahead = fieldsAhead(input, now());
+        const aheadOf = now() + AHEAD_MARGIN_MS;
+        const ahead = fieldsAhead(input, aheadOf);
         if (ahead.length) {
           throw Object.assign(new MCPError(-32602, `write op "${op.id}" rejected, nothing was stored: ${ahead.join(', ')} is still ahead for the user. `
-            + 'If they mean the evening that has just passed, send "yesterday HH:MM"; if it happened just now, send "now".'), { ahead: true });
+            + 'If they mean the evening that has just passed, send "yesterday HH:MM"; if it happened just now, send "now".'), { aheadOf });
         }
         const missing = requiredMissing(op, input);
         if (missing.length) {

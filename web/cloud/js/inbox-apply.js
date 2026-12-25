@@ -620,20 +620,23 @@ const canonicalArgs = (args) => JSON.stringify(args, (key, v) => {
     ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, v[k]])) : v;
 });
 
-// The same with a dose's or reading's time as the clock time in the person's
-// zone, without its day.
-function clockArgs(pathParams, input, timeZone) {
-  const clock = (row) => {
+// Call `o`'s arguments, but each time that call `c` was refused for (it was still
+// ahead) is only a clock time in the person's zone, without its day.
+function argsButDay(o, c) {
+  const refused = [c.input, ...(Array.isArray(c.input.updates) ? c.input.updates : [])];
+  const strip = (row, i) => {
     const out = { ...row };
     for (const name of ['taken_at', 'measured_at']) {
       const ms = Date.parse(out[name]);
-      if (Number.isNaN(ms)) continue;
-      const { hour, minute } = localDateTimeParts(ms, timeZone);
-      out[name] = `${hour}:${minute}`;
+      if (Number.isNaN(ms) || !(Date.parse(refused[i]?.[name]) > c.aheadOf)) continue;
+      const { hour, minute } = localDateTimeParts(ms, c.timeZone);
+      out[name] = `${hour}:${minute}:${ms % 60000}`;
     }
     return out;
   };
-  return canonicalArgs([pathParams, { ...clock(input), ...(Array.isArray(input.updates) ? { updates: input.updates.map(clock) } : {}) }]);
+  const input = strip(o.input, 0);
+  if (Array.isArray(input.updates)) input.updates = input.updates.map((row, i) => strip(row, i + 1));
+  return canonicalArgs([o.pathParams, input]);
 }
 
 // noteTGEvent files one agent event on the running message. Reads are ignored;
@@ -687,7 +690,7 @@ function noteTGEvent(event) {
     round, op, outcome, conflict, idle, doses, args: canonicalArgs([request.path_params, input]), inApp,
     takes: op === LOG_PAST || (takeOrSkip && input.action !== 'skip'), medId: String(input.medication_id), takenAt: input.taken_at,
     refused: !!error && error.code === PLANNED_MEDICINE,
-    ahead: !!error && !!error.ahead, clockArgs: request.timeZone ? clockArgs(request.path_params, input, request.timeZone) : undefined,
+    aheadOf: error ? error.aheadOf : undefined, pathParams: request.path_params, input, timeZone: request.timeZone,
   });
 }
 
@@ -781,15 +784,23 @@ function takenInstead(calls, c) {
   return planned.size + extra >= wanted.size;
 }
 
+// savedOnAnotherDay: a call refused for a time still ahead, and every failed call
+// like it, has a save of its own in a later round.
+function savedOnAnotherDay(calls, c) {
+  const args = argsButDay(c, c);
+  const alike = calls.filter((o) => o.op === c.op && argsButDay(o, c) === args);
+  return alike.every((o) => {
+    if (inPlace(o)) return true;
+    const from = alike.filter((x) => x.round >= o.round);
+    return from.filter((x) => x.outcome === 'saved' && x.round > o.round).length >= from.filter((x) => !inPlace(x)).length;
+  });
+}
+
 function unsavedCalls(calls) {
   return calls.filter((c) => {
     if (inPlace(c)) return false;
     if (c.refused) return !takenInstead(calls, c);
-    if (c.ahead) {
-      const alike = calls.filter((o) => o.op === c.op && o.clockArgs === c.clockArgs);
-      return alike.filter((o) => o.outcome === 'saved' && o.round > c.round).length
-        < alike.filter((o) => o.ahead || (o.round === c.round && !inPlace(o))).length;
-    }
+    if (c.aheadOf) return !savedOnAnotherDay(calls, c);
     const same = calls.filter((o) => o.op === c.op && o.args === c.args);
     if (c.idle && same.some((o) => o.outcome === 'saved' && o.round < c.round)) return false;
     return same.filter((o) => o.outcome === 'saved' && o.round > c.round).length

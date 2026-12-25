@@ -2966,6 +2966,7 @@ describe('inbox-apply.js — the assistant says Done only when it saved (med-w6g
             [v, 'a dose, refused as local time, saved with Z', [turn(dose(AHEAD)), turn(dose('2026-01-01T03:00:00Z'))], 1],
             [v, 'a dose, refused with Z, saved as local time', [turn(dose('2026-01-02T03:00:00Z')), turn(dose('2025-12-31T23:00'))], 1],
             [v, 'two doses at the same time, both repeated', [turn(dose(AHEAD), dose(AHEAD)), turn(dose(RIGHT), dose(RIGHT))], 2],
+            [v, 'two doses, each refused and then saved', [turn(dose(AHEAD)), turn(dose(RIGHT)), turn(dose(AHEAD)), turn(dose(RIGHT))], 2],
             [v, 'a reading', [turn(bp({ measured_at: AHEAD })), turn(bp({ measured_at: RIGHT }))], 0],
             [v, 'two planned doses in one call', [turn(retime(RIGHT, AHEAD)), turn(retime(RIGHT, RIGHT))], 0],
         ]))('and saved with the same clock time is saved (%s): %s', async (verbosity, _name, script, doses) => {
@@ -2983,6 +2984,10 @@ describe('inbox-apply.js — the assistant says Done only when it saved (med-w6g
             [v, 'two refused, one repeated', [turn(dose(AHEAD), dose(AHEAD)), turn(dose(RIGHT))]],
             [v, 'two refused one after the other, one saved', [turn(dose(AHEAD)), turn(dose(AHEAD)), turn(dose(RIGHT))]],
             [v, 'refused next to one that lacks its intent, one saved', [turn(dose(AHEAD), { ...dose(RIGHT), intent: '' }), turn(dose(RIGHT))]],
+            [v, 'refused, then one that lacks its intent, one saved', [turn(dose(AHEAD)), turn({ ...dose(RIGHT), intent: '' }), turn(dose(RIGHT))]],
+            [v, 'one that lacks its intent, then refused, one saved', [turn({ ...dose(RIGHT), intent: '' }), turn(dose(AHEAD)), turn(dose(RIGHT))]],
+            [v, 'the other dose of the call moved to another day', [turn(retime(RIGHT, AHEAD)), turn(retime('2025-12-30T23:00', RIGHT))]],
+            [v, 'some seconds apart', [turn(dose('2026-01-01T23:00:01')), turn(dose('2025-12-31T23:00:59'))]],
             [v, 'saved in the same step', [turn(dose(AHEAD), dose(RIGHT))]],
             [v, 'a reading with another value saved', [turn(bp({ measured_at: AHEAD })), turn(bp({ measured_at: RIGHT, systolic: 150 }))]],
         ]))('stays uncertain (%s): %s', async (verbosity, _name, script, text = UNSURE_TEXT) => {
