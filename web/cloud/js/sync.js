@@ -1682,13 +1682,14 @@ async function pullTail(ctx) {
           record = null;
           if (recordType === 'inboxkey' && !(await writeMetaIfEpoch(epoch, { inboxKeyUnreadSeq: op.seq }))) return false;
         }
+        // Noted before its row is stored: a bump in the store that is not noted
+        // says that the import's rows are here too (bootstrap, bd med-m7ts).
+        if (recordType === 'importbump' && !(await writeMetaIfEpoch(epoch, { importBumpSeq: op.seq }))) return false;
         const won = record && await applyIncoming(recordType, record, epoch);
         if (won === EPOCH_MOVED) return false;
         if (won) applied.add(won);
         // A pre-wipe pull stops here (bd med-7jgk).
-        if (!(await writeMetaIfEpoch(epoch, recordType === 'importbump'
-          ? { localLastSeq: op.seq, importBumpSeq: op.seq }
-          : { localLastSeq: op.seq }))) return false;
+        if (!(await writeMetaIfEpoch(epoch, { localLastSeq: op.seq }))) return false;
       }
       // tailCaughtUpAt: only here, on the last page of a successful pull — the
       // one moment the mirror provably holds the whole account. hasCaughtUp()

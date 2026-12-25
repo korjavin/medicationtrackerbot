@@ -98,10 +98,13 @@ describe('records of every type', () => {
 });
 
 // Imports made meanwhile are of a build before the bump's `id` (med-y5xo).
+let closing = false; // the app is closed before it can move its cursor
 function withoutId() {
   const real = IDBObjectStore.prototype.put;
   return vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function (v, ...key) {
-    return real.call(this, v?.recordId === '__vault_import_bump__' ? { ...v, id: undefined } : v, ...key);
+    const req = real.call(this, v?.recordId === '__vault_import_bump__' ? { ...v, id: undefined } : v, ...key);
+    if (closing && key[0] === 'localLastSeq') this.transaction._abort('QuotaExceededError');
+    return req;
   });
 }
 
@@ -112,7 +115,8 @@ describe('a snapshot that carries an import', () => {
     ['whose bump was pulled before it', true],
     ['whose bump was pulled before it, unreadable at first', true, true],
     ['of a build before the id (med-y5xo), bump pulled before it, unreadable at first', true, true, true],
-  ])('%s: the unsent edit stays and is sent', async (_what, bumpFirst, garbled, noId) => {
+    ['of such a build, the app closed while it stored the bump', true, false, true, true],
+  ])('%s: the unsent edit stays and is sent', async (_what, bumpFirst, garbled, noId, closed) => {
     const server = syncServer(); const ctx = await fixtureAccount();
     let a = await start(server, ctx); const b = await start(server, ctx);
     await put(a, ctx, 'note', { recordId: 'note-1', v: 'unsent' }, 150);
@@ -123,7 +127,10 @@ describe('a snapshot that carries an import', () => {
       vi.stubGlobal('fetch', async (url, init) => {
         if (String(url).endsWith('/snapshot') && init?.method === 'POST') {
           vi.stubGlobal('fetch', server.fetch);
+          closing = closed; // the bump's row is stored, the cursor after it is not
           await pullOnly();
+          closing = false;
+          if (closed) a = await device(server, ctx, a.idb);
           expect(await row(a, '__vault_import_bump__')).toBeTruthy();
           b.use();
         }
