@@ -882,9 +882,21 @@ def row_widget():
     t, k = med(v, 'Folate'); check(len(t) == 1 and abs(t[0] - t2) < 15 and k == 29, 'the Take after the restart: one record at the time of the tap', (t, t2, k))
     settings(); tap(any='Sync & backup.*'); tap(any='Erase data on this.*'); tap(c='EditText', scroll=False); sh('input text ERASE'); noime(); shot('erase'); tap(any='Erase', scroll=False, after=5)
     if there(5, any='Erase anyway'): log('asked again', texts()); shot('erase-anyway'); tap(any='Erase anyway', scroll=False, after=5)
-    time.sleep(10); log('after the erase', texts()); shot('erased'); s = wd('erased', 'Open Med Tracker', 60)
-    check('Open Med Tracker' in s and not re.search('Aspirin|Biotin|Folate|Keflex|Zinc', s), 'after the erase: no doses on the widget', s)
-    f = sh(f'ls /data/data/{PKG}/shared_prefs'); check('widget' not in f, 'after the erase: no widget list on the phone', f); check(not posted(), 'after the erase: no reminder in the shade', posted())
+    time.sleep(10); log('after the erase', texts()); shot('erased'); s = wd('erased', gone='doses')
+    check(s and not re.search('Aspirin|Biotin|Folate|Keflex|Zinc', s), 'after the erase: no doses on the widget', s)
+    f = sh(f'cat /data/data/{PKG}/shared_prefs/widget.xml'); check(not re.search('Aspirin|Biotin|Folate|Keflex|Zinc', f), 'after the erase: no medicine in the widget\'s file', f); check(not posted(), 'after the erase: no reminder in the shade', posted())
+
+
+def row_erase():
+    """The erase in Settings: the widget right after it and later, and what the phone still stores for it."""
+    adb('uninstall', PKG); sh('rm -rf /sdcard/Download/*'); clock('2026-12-25 09:30:00'); install(NEW); start(); firstrun(); allow_reminders()
+    addmed('Aspirin', '100mg', '10:00', stock='30'); addmed('Biotin', '5mg', '10:20', stock='30'); addwidget(); opened(False); time.sleep(6)
+    names = 'Aspirin|Biotin'; stored = lambda: sh(f'cat /data/data/{PKG}/shared_prefs/widget.xml')
+    s = wd('erase-before', 'Aspirin'); check('Aspirin' in s and 'Aspirin' in stored(), 'before the erase: the doses are on the widget and in its file (so the next checks can fail)', s)
+    opened(False); settings(); tap(any='Sync & backup.*'); tap(any='Erase data on this.*'); tap(c='EditText', scroll=False); sh('input text ERASE'); noime(); tap(any='Erase', scroll=False, after=0)
+    home(); s = wd('erase-at-once', timeout=1); time.sleep(5); s = wd('erase-soon', timeout=1); opened(False); time.sleep(15); s = wd('erase-later'); f = stored()
+    check(s and not re.search(names, s), 'after the erase and the app\'s new start: no doses on the widget', s); check(not re.search(names, f), 'after the erase: no medicine in the widget\'s file', f)
+    hits = sh(f"grep -rlE '{names}' /data/data/{PKG}/shared_prefs /data/data/{PKG}/files /data/data/{PKG}/no_backup"); check(not hits, 'after the erase: no medicine name in the shell\'s own files', hits)
 
 
 def row_widgetlock():
