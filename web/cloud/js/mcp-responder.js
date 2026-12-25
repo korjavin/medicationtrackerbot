@@ -49,8 +49,11 @@ function withCloudParams(op) {
 const LOCAL_TIME_HINT = 'Pass a clock time the user says as said, without Z or offset: "today 12:00", "yesterday 23:30" '
   + 'or "2026-12-24T12:00". The app applies their time zone; never convert it yourself. Only a time you work out '
   + 'from current_time ("an hour ago") keeps the offset or Z that current_time has.';
-// In every mcp_help answer. Without it models give 13 hours for 20:05+02:00 to 09:05+01:00.
-const TIME_PASSED_HINT = 'To say how long ago something was, count with the offsets: they differ across a clock change.';
+// In every mcp_help answer. The app counts the time since a dose (AGO_FIELDS): a
+// model gives 13 hours for 20:05+02:00 to 09:05+01:00.
+const TIME_PASSED_HINT = 'To say how long ago a dose was, give its taken_ago, last_taken_ago or takenAgo as it is; never work it out '
+  + 'from two clock times. It was counted at the counted_at of that answer: if the user asks again later, call again '
+  + 'instead of adding the minutes.';
 
 // A medicine's start and end hold a day as well as a moment: the edit form reads
 // their date part, the dose plan the instant. medications.js stores a bare day
@@ -665,14 +668,36 @@ const localTimesInText = (text, timeZone) => text.replace(UTC_IN_TEXT, (iso) => 
 // assistant leaves it out: the offsets say enough (bd med-detv).
 const ZONE_FIELDS = new Set(['tz', 'timeZone']);
 
+// When a dose was taken, and the key beside it that says how long ago that was
+// (bd med-55kw). Counted between the two instants, so no clock change enters.
+const AGO_FIELDS = { taken_at: 'taken_ago', last_taken_at: 'last_taken_ago', takenAt: 'takenAgo' };
+
+function timeAgo(ms) {
+  const min = Math.floor(ms / 60000);
+  const h = Math.floor(min / 60);
+  if (min < 1) return 'just now';
+  const [big, small] = h < 1 ? [`${min} min`] : h < 48 ? [`${h} h`, min % 60 && `${min % 60} min`]
+    : [`${Math.floor(h / 24)} days`, h % 24 && `${h % 24} h`];
+  return `${big}${small ? ` ${small}` : ''} ago`;
+}
+
 // A copy: the router may hand out rows that the app's pages hold too.
-function forAssistant(op, value, timeZone) {
-  if (typeof value === 'string') return MOMENT.test(value) ? localMoment(value, timeZone) : value;
-  if (Array.isArray(value)) return value.map((v) => forAssistant(op, v, timeZone));
-  if (!isPlainObject(value)) return value;
-  return Object.fromEntries(Object.entries(value)
-    .filter(([key]) => !ZONE_FIELDS.has(key))
-    .map(([key, v]) => [key, isDayField(op, key) ? v : forAssistant(op, v, timeZone)]));
+function forAssistant(op, value, timeZone, nowMs) {
+  let counted = false; // whether any row got its time passed
+  const copy = (v) => {
+    if (typeof v === 'string') return MOMENT.test(v) ? localMoment(v, timeZone) : v;
+    if (Array.isArray(v)) return v.map(copy);
+    if (!isPlainObject(v)) return v;
+    return Object.fromEntries(Object.entries(v).filter(([key]) => !ZONE_FIELDS.has(key)).flatMap(([key, at]) => {
+      const field = [key, isDayField(op, key) ? at : copy(at)];
+      const ago = has(AGO_FIELDS, key) && !has(v, AGO_FIELDS[key]) && MOMENT.test(at) ? nowMs - Date.parse(at) : NaN;
+      if (!(ago >= 0)) return [field]; // still ahead, or no readable moment
+      counted = true;
+      return [field, [AGO_FIELDS[key], timeAgo(ago)]];
+    }));
+  };
+  const result = copy(value);
+  return { result, ...(counted ? { counted_at: currentTimeHint(nowMs, timeZone) } : {}) };
 }
 
 // createDispatcher builds the mcp_help/mcp_call handlers over an injected
@@ -810,18 +835,19 @@ export function createDispatcher({ router, now = Date.now, saidAt }) {
 
       const { query, body } = splitInput(op, input);
       const qs = serializeQuery(query);
-      const result = forAssistant(op, await dispatch(op, `${path}${qs ? `?${qs}` : ''}`, body), timeZone);
+      const answer = await dispatch(op, `${path}${qs ? `?${qs}` : ''}`, body);
+      const told = forAssistant(op, answer, timeZone, clock());
       // Bot mode's CallResponse (call.go:33-39) unconditionally. The shape must
       // not depend on the input: an agent that learned `health.bp.list` returns
       // its rows at `.result` must still find them there on the call that
       // happened to trip a warning. `warnings` is omitted when empty, matching
-      // Go's `json:"omitempty"`.
-      const resp = { status: 'ok', result, api_calls: 1 };
+      // Go's `json:"omitempty"`; so is `counted_at`, the time the ..._ago were counted at.
+      const resp = { status: 'ok', ...told, api_calls: 1 };
       // The Telegram reply says it itself (inbox-apply.js). The dose is stored: a
       // look-up that fails only leaves the sentence out.
       if (ahead.length && !saidAt) {
         const text = await router.domains.intake.earlyTakenText(ahead).catch(() => '');
-        if (text) resp.result = { ...result, tell_user: text };
+        if (text) resp.result = { ...told.result, tell_user: text };
       }
       if (warnings.length) resp.warnings = warnings.map((w) => localTimesInText(w, timeZone));
       return resp;

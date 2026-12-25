@@ -119,7 +119,7 @@ export const CLOUD_EXTRA = [
     path: '/api/health/cardiovascular-analysis',
     risk: 'read',
     description: 'Comprehensive cardiovascular health analysis. Returns blood pressure readings with daily averages, active medications and adherence, sleep duration and quality, heart rate and SpO2 trends, and personal diary notes — all in one call. Maximum 90 days per query. Use it when a question spans several of these domains (e.g. whether a medication change affected BP or sleep); a single-metric read is cheaper with health.bp.list. Computed client-side over your vault; a disabled/empty section is listed in the `warning` field rather than aborting.',
-    response_summary: 'Object {period, blood_pressure?, medications?, sleep?, heart_rate?, spo2?, diary_notes?, warning?}. blood_pressure has avg_systolic/avg_diastolic (integer means) + days_measured; medications has adherence_rate (taken/resolved×100) computed over SCHEDULED medications only — an as-needed medication (or one whose schedule cannot be parsed) has no doses to miss, so its intake rows are excluded from the rate entirely, though they still appear in intake_log (whose rows carry medication_name/dosage/scheduled_at/status plus taken_at when taken, and manual:true on a manually logged past dose, whose scheduled_at is a copy of its taken_at rather than a real slot); sleep has avg_duration_minutes/avg_deep_minutes; heart_rate has avg/min/max/readings_count; spo2 has avg/min/readings_count. A section is omitted (and named in `warning`) when its feature is disabled or it has no data.',
+    response_summary: 'Object {period, blood_pressure?, medications?, sleep?, heart_rate?, spo2?, diary_notes?, warning?}. blood_pressure has avg_systolic/avg_diastolic (integer means) + days_measured; medications has adherence_rate (taken/resolved×100) computed over SCHEDULED medications only — an as-needed medication (or one whose schedule cannot be parsed) has no doses to miss, so its intake rows are excluded from the rate entirely, though they still appear in intake_log (whose rows carry medication_name/dosage/scheduled_at/status plus taken_at and taken_ago when taken, and manual:true on a manually logged past dose, whose scheduled_at is a copy of its taken_at rather than a real slot); sleep has avg_duration_minutes/avg_deep_minutes; heart_rate has avg/min/max/readings_count; spo2 has avg/min/readings_count. A section is omitted (and named in `warning`) when its feature is disabled or it has no data.',
     params_schema: ANALYSIS_PARAMS,
     response_example: {
       period: '2026-04-07 to 2026-07-06',
@@ -131,7 +131,7 @@ export const CLOUD_EXTRA = [
       },
       medications: {
         active: [{ name: 'Lisinopril', dosage: '10mg', schedule: '08:00' }],
-        intake_log: [{ medication_name: 'Lisinopril', scheduled_at: '2026-07-06T08:00:00Z', status: 'TAKEN' }],
+        intake_log: [{ medication_name: 'Lisinopril', scheduled_at: '2026-07-06T08:00:00Z', taken_at: '2026-07-06T08:05:00Z', taken_ago: '25 min ago', status: 'TAKEN' }],
         adherence_rate: 92.5,
       },
       sleep: {
@@ -221,7 +221,7 @@ export const CLOUD_EXTRA = [
     path: '/api/doses',
     risk: 'read',
     description: 'Every medication dose in a time window with its state — stored doses plus the forecast of not-yet-recorded future slots. Each row\'s occId is what medications.doses.act takes. A due dose stays due until acted on; there is no missed state.',
-    response_summary: 'Array of {occId, medId, name, dosage, plannedAt, localDate, localTime, source (schedule|tz_step|manual), state (upcoming|due|snoozed|taken|skipped), takenAt?, snoozedUntil?}, ascending by plannedAt.',
+    response_summary: 'Array of {occId, medId, name, dosage, plannedAt, localDate, localTime, source (schedule|tz_step|manual), state (upcoming|due|snoozed|taken|skipped), takenAt?, takenAgo? (how long ago that was, counted at the answer\'s counted_at), snoozedUntil?}, ascending by plannedAt.',
     params_schema: {
       type: 'object',
       properties: {
@@ -230,7 +230,7 @@ export const CLOUD_EXTRA = [
       },
     },
     response_example: [{
-      occId: 'intake-3-1761202800', medId: 3, name: 'Metformin', dosage: '500 mg', plannedAt: '2026-10-23T07:00:00.000Z', localDate: '2026-10-23', localTime: '09:00', source: 'schedule', state: 'due',
+      occId: 'intake-3-1761202800', medId: 3, name: 'Metformin', dosage: '500 mg', plannedAt: '2026-10-23T07:00:00.000Z', localDate: '2026-10-23', localTime: '09:00', source: 'schedule', state: 'taken', takenAt: '2026-10-23T07:04:00.000Z', takenAgo: '14 h 5 min ago',
     }],
   },
   {
@@ -240,7 +240,7 @@ export const CLOUD_EXTRA = [
     path: '/api/doses/act',
     risk: 'write',
     description: 'Act on exact doses by occId (from medications.doses.list or medications.history ids); nothing else is touched. take: pending or not-yet-recorded → taken (−1 stock), only when the person says they took it: "take it at 9 instead of 8" changes the plan (medications.update), and if it is unclear, ask. skip: pending or not-yet-recorded → skipped. undo: taken/skipped → pending (+1 stock if it was taken). edit_time: change taken_at of a taken dose. snooze: a due (pending or not-yet-recorded) dose → snoozed until `until`, else now + `minutes` (default 10); the dose stays pending, a dose not due yet fails not_due. A dose already in the target state is counted unchanged, so repeating a bulk take is safe.',
-    response_summary: 'Object {updated, unchanged, failed, failures: [{id, reason (not_found|not_pending|not_taken|not_due)}], doses: [the written intake rows]}. Check failed > 0.',
+    response_summary: 'Object {updated, unchanged, failed, failures: [{id, reason (not_found|not_pending|not_taken|not_due)}], doses: [the written intake rows, with taken_at and taken_ago when taken]}. Check failed > 0.',
     required: ['occ_ids', 'action'],
     body_schema: {
       type: 'object',
@@ -254,7 +254,7 @@ export const CLOUD_EXTRA = [
       },
     },
     response_example: {
-      updated: 1, unchanged: 0, failed: 0, failures: [], doses: [{ id: 'intake-3-1761202800', medication_id: 3, scheduled_at: '2026-10-23T07:00:00.000Z', status: 'TAKEN', source: 'schedule', taken_at: '2026-10-23T07:04:00.000Z' }],
+      updated: 1, unchanged: 0, failed: 0, failures: [], doses: [{ id: 'intake-3-1761202800', medication_id: 3, scheduled_at: '2026-10-23T07:00:00.000Z', status: 'TAKEN', source: 'schedule', taken_at: '2026-10-23T07:04:00.000Z', taken_ago: '25 min ago' }],
     },
   },
   // Doctor-visit brief (med-5k6t). Cloud-only for the same reason as the two
