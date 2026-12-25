@@ -242,7 +242,8 @@ export function checkedSchedule(schedule) {
   let cfg;
   try { cfg = typeof schedule === 'string' ? JSON.parse(schedule) : null; } catch { return null; }
   if (!cfg) return null;
-  if (cfg.type === 'as_needed') return schedule;
+  // Times on it were meant to ring, and it never does.
+  if (cfg.type === 'as_needed') return cfg.times?.length ? null : schedule;
   const times = Array.isArray(cfg.times) ? cfg.times.map(clearTime) : [];
   const days = cfg.days ?? [];
   if (!times.length || times.includes(null) || !Array.isArray(days) || !days.every((d) => WEEKDAYS.includes(d))) return null;

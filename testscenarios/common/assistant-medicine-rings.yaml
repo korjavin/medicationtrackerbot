@@ -1,20 +1,20 @@
 id: assistant-medicine-rings
-title: A medicine an assistant adds or changes rings at the said times, or is not saved
+title: A schedule an assistant sends for a medicine is planned at its times, or nothing is saved
 platforms: [web, android, ios]
 preconditions:
-  - The voice assistant, the Telegram assistant or a connected AI app works
+  - The medicine operations of an assistant (medications.create, medications.update) reach the app
+  - A daily medicine
 steps:
-  - "Tell the assistant \"add magnesium, twice a day at 9 and at 21\""
-  - "Tell it \"add vitamin D, Mondays and Thursdays at 9\""
-  - "Have it send a schedule the app cannot plan, for example the time \"9pm\", the day \"Mon\" or no time at all"
-  - "Archive a medicine whose stored schedule cannot be planned"
+  - "Send a new medicine, and a change of the daily one, with the time \"9:00\" or \"09:00:00\", every day or weekly"
+  - "Send both with a schedule the app cannot plan, for example the time \"9pm\", the day \"Mon\" or no time at all"
+  - "Send the change again for a medicine whose stored schedule cannot be planned: that schedule unchanged, and archived"
 invariants:
-  - "A new or changed schedule is stored only when every time is 00:00 to 23:59 and every day is a number 0 to 6; \"9:00\" and \"09:00:00\" are stored as \"09:00\""
-  - "Anything else is refused as a whole: nothing is stored, and the answer says so and shows the right form for every day and for some days of the week"
-  - "A daily schedule with only some days is refused: it would ring every day"
-  - A medicine with an old schedule the app cannot plan can still be archived and changed
+  - "After the first step the schedule is stored with \"09:00\", and the dose is planned at 09:00"
+  - "One time outside 00:00 to 23:59, or one day that is not a number 0 to 6, refuses the whole write: nothing is stored, and the answer says so and shows the right form for every day and for some days of the week"
+  - "Refused as well: a daily schedule with only some days, which would ring every day, and an as-needed one with times, which would never ring"
+  - A schedule sent back as it is stored is accepted, and the medicine is archived
 covered_by:
-  web: web/static/js/tests/cloud.shim-contract.mcp-dispatcher.test.js#an assistant changes one field of a medicine  # voice and AI apps, what the operation stores; not what a model understands
+  web: web/static/js/tests/cloud.shim-contract.mcp-dispatcher.test.js#an assistant changes one field of a medicine
   android: web/static/js/tests/cloud.shim-contract.mcp-dispatcher.test.js  # shared web code, no native part
   ios: web/static/js/tests/cloud.shim-contract.mcp-dispatcher.test.js  # shared web code, no native part
 source: [med-8tj5]
