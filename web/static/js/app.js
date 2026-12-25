@@ -921,6 +921,8 @@ function handlePushAction(action, params) {
             // is due the tap lands on the MT6 out-of-date note instead.
             if (fromReminder) {
                 current = await pull;
+                // Before the boot ends no record can be read here, nor a Take written.
+                try { await window.MedTrackerCloudReady; } catch (_) { /* boot() redirects to /unlock */ }
                 const live = await resolvePushMedications(ids);
                 const doses = live ? await slotDoses(live, scheduled) : null;
                 // Closed, or replaced by another tap, meanwhile: stay out.

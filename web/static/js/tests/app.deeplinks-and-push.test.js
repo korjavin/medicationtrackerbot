@@ -588,7 +588,7 @@ describe('handleDeepLinks – push-action query params', () => {
       delete env.window.MedTrackerCloud;
       // As on the phone: local-boot.js marks the document and has its own boot.
       env.window.document.documentElement.classList.add('wg-local-vault');
-      env.window.MedTrackerCloudReady = new Promise(() => {});
+      env.window.MedTrackerCloudReady = Promise.resolve();
       doses = { 1: taken(TODAY), 2: { state: 'due' } };
       tap('1,2');
       expect(shown('med-confirm-modal')).toBe(false);
@@ -682,6 +682,21 @@ describe('handleDeepLinks – push-action query params', () => {
       await vi.advanceTimersByTimeAsync(0);
       expect(note()).toEqual([]);
       expect(offered()).toEqual(['Candecor']);
+    });
+
+    it('a start longer than the wait: no Take until the records can be read, then with the line', async () => {
+      doses = { 1: { state: 'due' } };
+      delete env.window.MedTrackerCloud;
+      let booted;
+      env.window.MedTrackerCloudReady = new Promise((r) => { booted = r; });
+      tap('1');
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(note()).toEqual(['Checking if this is already logged…']);
+      expect(offered()).toEqual([]);
+      booted();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(offered()).toEqual(['Candecor']);
+      expect(note()).toEqual(["Couldn't check your other devices. This dose may already be logged there."]);
     });
 
     it('another link during the check ends it: no take sheet over that page', async () => {
