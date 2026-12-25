@@ -10,8 +10,11 @@ export function finishStands(a, b) {
   return !a.deleted && !b.deleted && !!a.completed_at && !b.completed_at;
 }
 
+// Not at 0: a day the app filled in and nobody touched is stored there and has to
+// stay there (CLAUDE.md rule 12), or a file's row could not replace it in a Merge
+// import. Two different ones are left apart, as plain LWW does.
 export function tiedSessions(a, b) {
-  return !a.deleted && !b.deleted && a.clientTs === b.clientTs;
+  return !a.deleted && !b.deleted && a.clientTs > 0 && a.clientTs === b.clientTs;
 }
 
 // The sync reducer for 'workoutsession' (sync.js MERGE_POLICY): a finished

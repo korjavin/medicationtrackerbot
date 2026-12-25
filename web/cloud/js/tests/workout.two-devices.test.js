@@ -359,6 +359,51 @@ describe('what a person does on purpose still counts', () => {
   });
 });
 
+// CLAUDE.md rule 12: a day nobody touched stays at 0, or a file's row would no
+// longer replace it in a Merge import (vault.js mergeRecords).
+describe('two devices filled in the same day differently', () => {
+  // Today is done; B moved the plan's time offline, then both looked at tomorrow.
+  async function placeholders() {
+    const s = await setup();
+    const { a, b, group, finish } = s;
+    await finish(100);
+    await a.settle(b);
+    await b.at(200, (w) => w.updateGroup(group.id, { ...group, scheduled_time: '22:00' }));
+    const day = async (d) => { d.use(); return (await d.records.listRaw('workoutsession')).find((r) => r.status === 'pending'); };
+    for (const d of [a, b]) await d.at(300, (w) => w.getNext());
+    const rows = [await day(a), await day(b)];
+    expect(rows.map((r) => [r.clientTs, r.scheduled_time])).toEqual([[0, '23:59'], [0, '22:00']]);
+    expect(rows[0].recordId).toBe(rows[1].recordId);
+    return { ...s, day, rows };
+  }
+
+  it('both stay at 0, nothing more is uploaded, and a skipped workout in a file replaces either', async () => {
+    const { server, a, b, day, rows } = await placeholders();
+    // Each device sends its own row once and reads the other's.
+    for (const d of [a, b, a]) await d.sync1();
+    const posts = () => server.requests.filter((r) => r === 'POST ops').length;
+    const before = posts();
+    await a.settle(b);
+    expect(posts()).toBe(before);
+    expect([await day(a), await day(b)]).toEqual(rows);
+
+    const { mergeRecords } = await import('../../../domain/vault.js');
+    const file = { ...rows[0], status: 'skipped', clientTs: T + 400 };
+    for (const d of [a, b]) expect(mergeRecords([await day(d)], [file])).toEqual([file]);
+  });
+
+  it('a loaded snapshot does not lift one either', async () => {
+    const { a, b, day, rows } = await placeholders();
+    for (const d of [a, b, a]) await d.sync1();
+    // The larger body on either side of the pair.
+    for (const [d, snapshot] of [[a, rows[1]], [b, rows[0]]]) {
+      d.use();
+      await d.sync.replaceAllRecords([snapshot], { reduceAcked: true });
+      expect(await day(d)).toEqual(snapshot);
+    }
+  });
+});
+
 describe('own saves under the same rule', () => {
   it('a day change refuses a finished workout that is pending again, and the plan stays', async () => {
     const { a, id, variants, finish } = await setup();

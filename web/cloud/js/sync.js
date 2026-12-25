@@ -668,9 +668,10 @@ export async function replaceAllRecords(input, { reduceAcked = false, epoch, arm
         // A workout's snapshot row that wins without the later stamp is lifted
         // too: an old page keeps the other one (bd med-ds3k).
         // One that is above the snapshot already keeps its stamp, or every load
-        // of the same snapshot would lift it again. A delete stays plain LWW.
+        // of the same snapshot would lift it again. A delete stays plain LWW, and
+        // so do two untouched days at 0 (tiedSessions).
         const workout = r.recordType === 'workoutsession';
-        const lift = workout && won === snap && !snap.deleted && r.clientTs >= snap.clientTs && !sameBody(snap, r);
+        const lift = workout && won === snap && !snap.deleted && r.clientTs > 0 && r.clientTs >= snap.clientTs && !sameBody(snap, r);
         if (lift || (won !== snap && !sameBody(snap, won))) {
           overlay.push({ ...won, clientTs: workout && won.clientTs > snap.clientTs ? won.clientTs : repairStamp(snap, r, r.recordType) });
           repairs.push(r);
