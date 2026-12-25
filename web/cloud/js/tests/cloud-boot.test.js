@@ -786,7 +786,7 @@ describe('cloud-boot warm-unlock redirect gate (med-eas.16)', () => {
             startReconnectAutoDrain: (_ctx, opts) => { drainOpts = opts; return () => {}; },
             getSyncStatus: async () => status,
             retryStoppedSync: async () => status,
-            requestFreshDrain: async () => true,
+            requestDrain: async () => {},
           },
           'reminders.js': { scheduleReminderRecompute: recompute, recomputeAndPush: async () => {} },
           'mcp-responder.js': { refreshResponder: () => {} },
@@ -1372,27 +1372,22 @@ describe('cloud-boot inbox wake (med-5fo)', () => {
   });
 
   // bd med-ggsf: a stopped sync leaves doses confirmed in Telegram waiting.
-  it('Try again collects the waiting Telegram messages after a full pull, but not while sync stays stopped or the pull fails', async () => {
+  it('Try again pulls and collects the waiting Telegram messages, but not while sync stays stopped', async () => {
     let win;
     let wedged = true;
-    let pulled;
     const drainInbox = vi.fn(async () => ({ applied: 0 }));
+    const requestDrain = vi.fn(async () => {});
     await bootInbox({ drainInbox }, (w) => { win = w; }, {
       retryStoppedSync: async () => ({ wedged, refused: wedged, writeError: wedged ? { status: 413 } : null }),
-      requestFreshDrain: () => new Promise((resolve) => { pulled = resolve; }),
+      requestDrain,
     });
     drainInbox.mockClear();
-    expect(await win.CloudVault.retrySync()).toBe('full');
-    await flush();
-    expect(pulled).toBeUndefined();
-    wedged = false;
-    for (const [reachedTail, drains] of [[false, 0], [true, 1]]) {
-      expect(await win.CloudVault.retrySync()).toBeNull();
+    requestDrain.mockClear();
+    for (const [answer, calls] of [['full', 0], [null, 1]]) {
+      expect(await win.CloudVault.retrySync()).toBe(answer);
       await flush();
-      expect(drainInbox).not.toHaveBeenCalled(); // the schedule may still be an old one
-      pulled(reachedTail);
-      await flush();
-      expect(drainInbox).toHaveBeenCalledTimes(drains);
+      expect([requestDrain.mock.calls.length, drainInbox.mock.calls.length]).toEqual([calls, calls]);
+      wedged = false;
     }
   });
 

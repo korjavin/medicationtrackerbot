@@ -744,15 +744,15 @@ window.MedTrackerCloudReady = (async function boot() {
         // Try again: what stopped it this time ('offline', also on a server error, 'device-full', 'full' or
         // 'refused'), else null; whether syncing works again is syncStopped().
         async retrySync() {
-            const { retryStoppedSync, requestFreshDrain } = await import('/js/sync.js');
+            const { retryStoppedSync, requestDrain } = await import('/js/sync.js');
             const st = await retryStoppedSync(ctx);
             const cause = stoppedBy(st);
             // The doses just sent: the reminders another device uploaded without them.
             if (!st.wedged) {
                 import('/js/reminders.js').then((m) => m.scheduleReminderRecompute(ctx)).catch((e) => console.error('[cloud-boot] reminder recompute failed', e));
                 // Doses confirmed in Telegram meanwhile: the poll waits up to a minute after a stop.
-                // On the current schedule only; without a pull they wait for that poll.
-                requestFreshDrain(ctx).then((fresh) => fresh && drainInboxNow()).catch((e) => console.error('[cloud-boot] inbox wake drain failed', e));
+                requestDrain(ctx);
+                drainInboxNow();
             }
             if (!cause) return null;
             if (st.offline) return 'offline';

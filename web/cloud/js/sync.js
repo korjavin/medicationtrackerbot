@@ -1476,6 +1476,11 @@ async function rewindOldImport() {
   });
 }
 
+// The number of the last pull request, and of the last that brought the end of
+// the tail (requestFreshDrain).
+let asked = 0;
+let reachedTail = 0;
+
 // Resolves true when the pull reached the end of the server's tail, false when
 // anything stopped it earlier.
 async function pullTail(ctx) {
@@ -1496,6 +1501,7 @@ async function pullTail(ctx) {
     // floor is meaningless. Bail; the next open retries bootstrap first.
     if (meta.localLastSeq === null) return false;
     let res;
+    const request = ++asked;
     const startedAt = Date.now();
     try {
       res = await timedFetch(`/api/sync/ops?since=${meta.localLastSeq}&limit=${OPS_PAGE_LIMIT}`);
@@ -1604,7 +1610,7 @@ async function pullTail(ctx) {
       return false;
     }
     if (!body.next) {
-      if (caughtUp) tailPulls += 1;
+      if (caughtUp) { tailPulls += 1; reachedTail = request; }
       if (storeFailed) { storeFailed = null; resetBootstrapBackoff(); }
     }
     notifyRecordsChanged(applied, ORIGIN_EXTERNAL);
@@ -2234,6 +2240,15 @@ async function flushPendingUnlocked(ctx, { pastWedge = false } = {}) {
 
 // --- public API ------------------------------------------------------------
 
+// This store holds a restore the server does not have yet, or refused: it is to
+// replace the account's copy, so the account is not loaded over it. A pull that
+// failed is not that. The mailbox drain asks at each round (inbox.js, bd
+// med-gkfu): waiting for a full pull here could hold its messages for good.
+const isAuthority = (meta) => meta.forceSnapshotPending;
+export async function storeIsAuthority() {
+  return isAuthority(await readMeta());
+}
+
 // Pull-on-open: bootstrap (snapshot + tail) on first run, incremental tail
 // pull otherwise, then retry any writes a previous session couldn't push.
 //
@@ -2258,7 +2273,7 @@ export async function pullOnOpen(ctx, { retryForcedSnapshot = true } = {}) {
     else await pullTail(ctx);
   }
   const before = await readMeta();
-  if (before.forceSnapshotPending) return;
+  if (isAuthority(before)) return;
   // A store marked incomplete (see bootstrap) loads the saved state again, once
   // per page load: replaced, not merged, because a row that is only here may be
   // one a peer's import removed. The pull below brings back what is above it.
@@ -2435,10 +2450,10 @@ export function requestDrain(ctx, { wake = false, resume = false } = {}) {
 // that drain reached the end of the server's tail (the mirror is current);
 // false offline, on a failed pull, or with a forced snapshot still pending.
 export async function requestFreshDrain(ctx) {
+  const before = asked; // a pull asked earlier, a flush's too, does not count
   if (drainInFlight) await drainInFlight.catch(() => {});
-  const before = tailPulls;
   await requestDrain(ctx);
-  return tailPulls !== before;
+  return reachedTail > before;
 }
 
 // Installed by startReconnectAutoDrain: runs after every requestDrain settles.
