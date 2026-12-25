@@ -103,8 +103,8 @@ describe.each(['voice', 'MCP'])('an assistant logs a dose of a planned medicine 
         return (await buildDueSlots({ medications, intakes: rows })).length;
     };
     const dose = { medication_id: 1, taken_at: iso(at(12)) };
-    async function expectRefused() {
-        const { error, result } = await call('medications.log_past', dose);
+    async function expectRefused(more = {}) {
+        const { error, result } = await call('medications.log_past', { ...dose, ...more });
         expect(result).toBeUndefined();
         expect(error).toMatchObject({ code: -32602, data: { domain_code: 'planned_medicine' } });
         expect(error.message).toMatch(/^Nothing was saved by this call/);
@@ -127,6 +127,24 @@ describe.each(['voice', 'MCP'])('an assistant logs a dose of a planned medicine 
         expect(await remindersDue()).toBe(0);
         await expectRefused(); // said twice: still one dose
         expect(await intakes()).toHaveLength(1);
+    });
+
+    it.each([[{ extra: false }], [{ extra: 'false' }], [{ medication_id: '1' }]])('refused as well with %j', async (more) => {
+        await expectRefused(more);
+        expect(await intakes()).toEqual([]);
+    });
+
+    it('only log_past is asked about: another call that names the medicine goes through', async () => {
+        const res = await call('medications.confirm_schedule', { scheduled_at: iso(at(11)), medication_ids: [1], medication_id: 1 });
+        expect(res.error).toBeUndefined();
+        expect((await intakes()).map(([id, status]) => [id, status])).toEqual([[PLANNED, 'TAKEN']]);
+    });
+
+    it('a deleted medicine is not found, not "has planned doses"', async () => {
+        await env.records.put('medication', { ...med(1, 'Lisinopril', { type: 'daily', times: ['11:00'] }), clientTs: 2, deleted: true });
+        const { error } = await call('medications.log_past', dose);
+        expect(error.message).toBe('medication not found');
+        expect(await intakes()).toEqual([]);
     });
 
     it('an extra dose on the person\'s word, and an as-needed medicine, are stored once', async () => {
