@@ -15,7 +15,7 @@ invariants:
   - The message can show while an erase is still running (after a minute without an answer); Try again then starts no second erase and the message comes back
   - "Once the old records are erased, no new reminder for them comes and the ones already shown are gone, except that on iOS shown ones can stay if the app is killed right after the wipe and before its cleanup, and one shown by an old app version that did not mark whose records it was for can stay too"
   - The late cleanup keeps records set aside since the join by leaving the account (the leave stash)
-  - More than 10 minutes after the last try no new erase starts, and Try again brings the same "could not be erased" message back instead of closing it; an erase already running can still finish
+  - More than 10 minutes after both the join and the last erase that ended in failure, no new erase starts, and Try again brings the same "could not be erased" message back instead of closing it; an erase already running can still finish
   - Records that were not erased are still there without the account
 covered_by:
   android: manual  # partial: AppRestartTest aFailedJoinEraseCanBeTriedAgainForTenMoreMinutes, anExpiredJoinEraseWipesNothingAndSaysSoEachTime, aJoinEraseKeepsALeaveStashWrittenSinceTheJoin; android/qa/scenarios/invite-link.mjs (time ran out: the shell's answer, the records kept); web/cloud/js/tests/cloud-boot.test.js (the message); by hand: an erase that really fails, then succeeds on Try again
