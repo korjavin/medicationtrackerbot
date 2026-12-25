@@ -196,7 +196,7 @@ export function createStockDomain({ records, now }) {
   }
 
   // saidAt: when the person told it, for a Telegram message handled later (bd
-  // med-ja4d); else it is now. Never before a row that is there.
+  // med-ja4d). It stands as it is: a newer count in the app stays the newest.
   async function write(medId, kind, fields, saidAt) {
     const med = await findMed(medId);
     if (!med) throw bad('medication not found', 'not_found');
@@ -207,7 +207,7 @@ export function createStockDomain({ records, now }) {
     const last = (await records.list(STOCK_RECORD_TYPE))
       .filter((r) => !r.deleted && sameId(r.medication_id, med.recordId))
       .reduce((m, r) => Math.max(m, Date.parse(r.at) || 0), 0);
-    let atMs = Math.max(Date.parse(saidAt) || now(), last + 1);
+    let atMs = Date.parse(saidAt) || Math.max(now(), last + 1);
     const put = (body) => records.put(STOCK_RECORD_TYPE, {
       recordId: stockRecordId(med.recordId, atMs),
       clientTs: now(),

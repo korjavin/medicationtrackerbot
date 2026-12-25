@@ -1343,7 +1343,9 @@ export function createIntakeDomain({ records, now, timeZone, via = 'app', onBoun
       }
       const prevStatus = intake.status;
       const takenAt = up.status === 'TAKEN'
-        ? (up.taken_at || new Date(nowMs).toISOString())
+        // said_at: a Telegram message's time (mcp-responder.js fillSaidTime); a
+        // dose that is taken already keeps its own.
+        ? (up.taken_at || (up.said_at && prevStatus === 'TAKEN' && intake.taken_at) || up.said_at || new Date(nowMs).toISOString())
         : null;
       // A revert to PENDING is an undo: stored as UNTAKEN (bd med-wi09.11).
       const status = up.status === 'PENDING' && !OPEN_STATUSES.has(prevStatus) ? 'UNTAKEN' : up.status;

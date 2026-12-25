@@ -13,7 +13,8 @@ steps:
 invariants:
   - "A dose, blood pressure, weight, meal or tracker entry gets the time the message was sent; \"an hour ago\", \"today\" and \"yesterday\" count from it"
   - "\"Today 22:00\" is the day the message was sent; the next evening's dose stays open"
-  - The stock counts the doses told after the count, not those told before it
+  - The stock counts the doses told after the count, not those told before it; a newer count in the app stays the newest
+  - "A snooze never ends in the past: \"30 minutes\" counts from when the app handles the message, \"until 20:00\" is not saved once it has passed"
   - "Known limits: a note or a workout gets the time the app stored it; a dose corrected in the app after the message was sent can be changed by it (med-42ux)"
 covered_by:
   web: web/cloud/js/tests/inbox-apply.test.js

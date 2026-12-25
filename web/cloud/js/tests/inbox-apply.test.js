@@ -4060,6 +4060,7 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
         // when it was sent; only the order of the rows (clientTs) is the app's time.
         describe('a message handled late', () => {
             const day = (d, time) => Date.parse(`2026-01-0${d}T${time}Z`) / 1000;
+            const second = (at) => at.slice(0, 19); // the milliseconds only order the calls
             const withPath = (turn, path_params) => {
                 const f = turn.tool_calls[0].function;
                 f.arguments = JSON.stringify({ ...JSON.parse(f.arguments), path_params });
@@ -4070,6 +4071,16 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
                 await store.put('settings', { recordId: 'settings', timezone, clientTs: 1, deleted: false });
                 vi.setSystemTime(handled * 1000);
                 return run(script, { records: store, events, text: free('took my pill', sent - MSG_UNIX) });
+            }
+            // Two messages that waited together.
+            async function runTwo(records, [first, firstSent], [then, thenSent]) {
+                const box = mailbox({ ...free('one', firstSent - MSG_UNIX), reply_message_id: 501 }, { ...free('two', thenSent - MSG_UNIX), reply_message_id: 502 });
+                vi.setSystemTime(day(1, '23:30:00') * 1000);
+                const p = await page(box, slowModel(1, ...first, done(), ...then, done()), { records });
+                const draining = p.drain();
+                await wait(15);
+                await draining;
+                expect(p.editReply.mock.calls.map(([id, said]) => [id, said])).toEqual([[501, DONE_TEXT], [502, DONE_TEXT]]);
             }
             // Every write that may leave its time out, or say it relative to the message.
             const eggs = { description: '2 eggs' };
@@ -4103,7 +4114,7 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
                         .create({ name: 'water', kind: 'count', step: 1, target: { op: 'atLeast', value: 5, period: 'day' } });
                     const p = await late(script, { sent, handled, timezone, records });
                     const rows = (await records.list(type)).filter((r) => type !== 'intake' || r.status === 'TAKEN');
-                    expect([name, rows.map((r) => r.taken_at || r.measured_at || r.eaten_at || r.at)]).toEqual([name, [iso(sent + shift)]]);
+                    expect([name, rows.map((r) => second(r.taken_at || r.measured_at || r.eaten_at || r.at))]).toEqual([name, [second(iso(sent + shift))]]);
                     expect(rows[0].clientTs).toBeGreaterThanOrEqual(handled * 1000); // the real order of the writes
                     if (type === 'intake') expect(Date.parse(rows[0].acted_at)).toBe(rows[0].clientTs);
                     expect([name, p.replies()]).toEqual([name, [DONE_TEXT]]);
@@ -4145,6 +4156,8 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
                 ['a count, then a dose', ['count', 'dose'], 19],
                 ['a dose, then a count', ['dose', 'count'], 20],
                 ['a refill, then a dose', ['refill', 'dose'], 34],
+                ['a refill, a count, then a dose', ['refill', 'count', 'dose'], 19],
+                ['a dose, a count, then a dose', ['dose', 'count', 'extra'], 19],
                 ['a dose, then a refill', ['dose', 'refill'], 34],
             ])('the stock keeps the order they were told in: %s', async (_name, order, want) => {
                 const sent = day(1, '19:30:00');
@@ -4157,6 +4170,7 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
                         count: withPath(call('medications.stock_audit', { count: 20 }), { id }),
                         refill: withPath(call('medications.restock', { quantity: 5 }), { id }),
                         dose: act(`intake-${id}-${day(1, '19:00:00')}`),
+                        extra: call('medications.log_past', { medication_id: id, taken_at: 'now', extra: true }),
                     };
                     const stock = async () => (await records.list('medication')).find((m) => m.recordId === id).inventory_count;
                     return { records, stock, script: order.map((k) => calls[k]) };
@@ -4165,11 +4179,54 @@ describe('inbox-apply.js — one free-text message is processed once (med-w6gx.6
                 await late(one.script, { sent, handled: day(1, '23:30:00'), records: one.records });
                 expect(await one.stock()).toBe(want);
 
-                const two = await vaultAndCalls();
-                await late([two.script[0]], { sent: sent - 600, handled: day(1, '23:30:00'), records: two.records });
-                // An ignored event first, so that the second message has a number of its own.
-                await late([two.script[1]], { sent, handled: day(1, '23:31:00'), records: two.records, events: [{ kind: 'newer' }] });
-                expect(await two.stock()).toBe(want);
+                for (const gap of [600, 0]) { // Telegram counts in seconds: two messages can have the same
+                    const two = await vaultAndCalls();
+                    const last = two.script.pop();
+                    await runTwo(two.records, [two.script, sent - gap], [[last], sent]);
+                    expect([gap, await two.stock()]).toEqual([gap, want]);
+                }
+
+                // The app restarts, or another device goes on, between two messages of the same second.
+                const restarted = await vaultAndCalls();
+                const last = restarted.script.pop();
+                await late(restarted.script, { sent, handled: day(1, '23:30:00'), records: restarted.records });
+                await late([last], { sent, handled: day(1, '23:31:00'), records: restarted.records, events: [{ kind: 'newer' }] });
+                expect(await restarted.stock()).toBe(want);
+            });
+
+            it.each(['21:00:00', '19:30:00.700'])('a newer count in the app stays the newest: %s', async (counted) => {
+                const records = await planned();
+                await records.put('medication', { ...(await records.list('medication')).find((m) => m.recordId === 'med-a'), recordId: 7 });
+                await createMedicationsDomain({ records, now: () => day(1, counted) * 1000, timeZone: 'UTC' }).stockAudit(7, 12);
+                await late([withPath(call('medications.stock_audit', { count: 20 }), { id: 7 })], { sent: day(1, '19:30:00'), handled: day(1, '23:30:00'), records });
+                expect((await records.list('medication')).find((m) => m.recordId === 7).inventory_count).toBe(12);
+            });
+
+            // What a Merge of two vaults goes by (vault.js answeredAtMs): the taken_at of
+            // a Telegram take when it is earlier, so an undo made since wins there.
+            it('a late take has the time it was sent and the time it was stored', async () => {
+                const p = await late([call('medications.doses.act', { action: 'take', occ_ids: [`intake-med-a-${day(1, '19:00:00')}`] })], { sent: day(1, '19:30:00'), handled: day(1, '23:30:00') });
+                expect((await p.taken()).map((r) => [r.via, r.taken_at.slice(0, 16), r.acted_at.slice(0, 16)])).toEqual([['telegram', '2026-01-01T19:30', '2026-01-01T23:30']]);
+            });
+
+            it('a dose that is taken already keeps its time when an update names none', async () => {
+                const dose = `intake-med-a-${day(1, '19:00:00')}`;
+                const records = await planned({ times: '{"type":"daily","times":["19:00"]}' });
+                await createIntakeDomain({ records, now: () => day(1, '19:01:00') * 1000, timeZone: 'UTC', via: 'app' }).act({ occIds: [dose], action: 'take' });
+                const p = await late([call('medications.intake.update', { updates: [{ id: dose, status: 'TAKEN' }] })], { sent: day(1, '19:30:00'), handled: day(1, '23:30:00'), records });
+                expect((await p.taken()).map((r) => r.taken_at)).toEqual(['2026-01-01T19:01:00.000Z']);
+            });
+
+            // A reminder that would already have rung is never set: half an hour is
+            // counted from now, and a clock time that has passed is refused.
+            it.each([
+                ['minutes count from now', { minutes: 30 }, '2026-01-02T00:00:00.000Z', DONE_TEXT],
+                ['until a time still ahead', { until: '2026-01-01T23:45:00Z' }, '2026-01-01T23:45:00.000Z', DONE_TEXT],
+                ['until a time that has passed', { until: '2026-01-01T20:00:00Z' }, undefined, NOT_SAVED_TEXT],
+            ])('a snooze is never in the past: %s', async (_name, how, want, text) => {
+                const p = await late([call('medications.doses.act', { action: 'snooze', occ_ids: [`intake-med-a-${day(1, '19:00:00')}`], ...how })], { sent: day(1, '19:30:00'), handled: day(1, '23:30:00') });
+                expect((await doseA(p)).map((r) => r.snoozed_until.slice(0, 16))).toEqual(want ? [want.slice(0, 16)] : []);
+                expect(p.replies()).toEqual([text]);
             });
         });
 

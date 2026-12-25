@@ -567,6 +567,18 @@ describe('mcp-responder dispatch', () => {
         expect((await records.list('intake')).filter((r) => r.status === 'TAKEN')).toMatchObject([{ recordId: dose, taken_at: '2026-12-24T16:00:00.000Z' }]);
       });
 
+      it('a said_at that a caller sends is ignored: only the Telegram assistant has one', async () => {
+        allowConsoleNoise(); // no relay here to cancel the reminder at
+        const { records, dispatcher, call } = await setup({ account: 'Europe/Berlin', device: 'UTC', at: '2026-12-24T20:00:00Z' });
+        const { id } = (await call('medications.create', { name: 'A', dosage: '1', schedule: '{"type":"daily","times":["22:00"]}', inventory_count: 30 })).result;
+        const said_at = '2026-12-24T19:00:00Z';
+        const dose = `intake-${id}-${Date.parse('2026-12-24T21:00:00Z') / 1000}`;
+        await call('medications.intake.update', { updates: [{ id: dose, status: 'TAKEN', said_at }] });
+        await dispatcher.handle('mcp_call', { operation_id: 'medications.stock_audit', mode: 'write', intent: 'count', path_params: { id }, params: { count: 20, said_at } });
+        expect((await records.list('intake')).map((r) => r.taken_at)).toEqual(['2026-12-24T20:00:00.000Z']);
+        expect((await records.list('stock')).map((r) => r.at).every((at) => at >= '2026-12-24T20:00:00.000Z')).toBe(true);
+      });
+
       it.each([
         ['Berlin 00:30', BERLIN, '2026-12-25', '2026-12-26'],
         ['Tokyo 08:30', { account: 'Asia/Tokyo', device: 'UTC', at: '2026-12-24T23:30:00Z' }, '2026-12-25', '2026-12-26'],

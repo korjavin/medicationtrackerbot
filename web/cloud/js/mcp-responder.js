@@ -560,16 +560,19 @@ function timesAhead(op, input, nowMs, timeZone) {
 
 // fillSaidTime puts the time the person spoke where a write leaves its time out
 // and the domain would take now(), hours later for a message handled late (bd
-// med-ja4d). A count or refill has no time to pass: `said_at` keeps it in order
-// with the doses told before and after it. `input` is the dispatcher's own copy.
+// med-ja4d). `said_at` is no catalog field: a count or refill has no time of its
+// own (stock.js), and only the domain sees that an intake.update row is a
+// correction, which keeps the time it has. Only this function may set it, so one
+// that a caller sent is dropped. `input` is the dispatcher's own copy.
 // ponytail: notes and workout sessions keep the time they were stored.
 function fillSaidTime(opId, input, saidMs, timeZone) {
-  const at = new Date(saidMs).toISOString();
-  if (opId === 'medications.confirm_schedule' || (opId === 'medications.doses.act' && input.action === 'take')) input.taken_at ||= at;
-  if (opId === 'medications.intake.update' && Array.isArray(input.updates)) {
-    input.updates = input.updates.map((u) => (u && u.status === 'TAKEN' && !u.taken_at ? { ...u, taken_at: at } : u));
-  }
+  const at = saidMs === undefined ? undefined : new Date(saidMs).toISOString();
   if (opId === 'medications.restock' || opId === 'medications.stock_audit') input.said_at = at;
+  if (opId === 'medications.intake.update' && Array.isArray(input.updates)) {
+    input.updates = input.updates.map((u) => (isPlainObject(u) ? { ...u, said_at: at } : u));
+  }
+  if (!at) return;
+  if (opId === 'medications.confirm_schedule' || (opId === 'medications.doses.act' && input.action === 'take')) input.taken_at ||= at;
   if (opId === 'food.log.from_description') input.eaten_at ||= at;
   if (opId === 'trackers.log') {
     input.at ||= at;
@@ -754,7 +757,7 @@ export function createDispatcher({ router, now = Date.now, saidAt }) {
           if (saidAt) await router.ensureTimeZone(); // openDue reads the person's day
           await router.domains.intake.refuseUnclearDose(op.id, input, saidAt && saidAt());
         }
-        if (saidAt) fillSaidTime(op.id, input, saidAt(), timeZone);
+        fillSaidTime(op.id, input, saidAt && saidAt(), timeZone);
       }
 
       const { query, body } = splitInput(op, input);

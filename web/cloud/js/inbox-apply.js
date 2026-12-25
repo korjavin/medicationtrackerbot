@@ -1463,9 +1463,15 @@ export async function applyTGText(event, eventId, { agent, records, verbosity = 
     // 3. Retry once, exactly as a first run.
     attempts = 1;
   }
+  // Telegram counts in seconds, and the stock is the last count minus the doses
+  // after it: this message goes after the messages stored from the same second.
+  // Those lie in its first 100 ms (saidAt below), so a later count in the app stays
+  // the newest and the day does not change.
+  run.saidMs = [...await records.list('intake'), ...await records.list('stock')]
+    .map((r) => Date.parse(r.taken_at || r.at))
+    .reduce((last, ms) => (ms >= last && ms < sentMs + 100 ? ms + 1 : last), sentMs);
   Object.assign(run, { attempts, startedAt: now() });
   await records.put(TG_AGENT_MARKER_TYPE, { recordId: markerId, clientTs: run.startedAt, deleted: false, startedAt: run.startedAt, ...(attempts ? { attempts } : {}) });
-
   let answer;
   currentTGRun = run;
   try {
@@ -1689,8 +1695,10 @@ export function createInboxApplier(ctx, { records: recordsOverride, now = Date.n
     const router = createInboxRouter(ctx, { records, now, timeZone });
     // The time is the message's, not a late drain's; also on a device whose clock
     // is behind, where the smaller of the two would refuse "today 19:10" as ahead.
-    // Each write call is a millisecond later, so that a count and a dose keep their order.
-    const dispatcher = createDispatcher({ router, now, saidAt: () => (currentTGRun ? currentTGRun.sentMs + currentTGRun.calls.length : now()) });
+    // Each write call is two milliseconds after the one before, so that a count and a
+    // dose told after it keep their order; a first refill stores two rows (stock.js).
+    const saidAt = () => (currentTGRun ? currentTGRun.saidMs + 2 * currentTGRun.calls.length : now());
+    const dispatcher = createDispatcher({ router, now, saidAt });
     const aiClient = createAIClient({ settingsDomain: settings });
     return createTGAgent({ chat: (a) => aiClient.chat(a), dispatcher, prefs, history, onEvent: noteTGEvent, checkIn: () => keepClaim(currentTGRun) });
   })();
