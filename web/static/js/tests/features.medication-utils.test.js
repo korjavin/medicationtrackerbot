@@ -252,6 +252,7 @@ describe('features/medication-utils.js — MedicationUtils (Plan 2026-05-13, Tas
             ['archived (even Out)', { id: 1, archived: true, schedule: DAILY, inventory_count: 0 }, 'archived'],
             ['ended yesterday, no dose', { schedule: DAILY, end_date: '2026-11-11T00:00:00.000Z' }, 'notInUse'],
             ['ends today', { schedule: DAILY, end_date: '2026-11-12T00:00:00.000Z' }, 'scheduled'],
+            ['ends today, as saved since med-69lj', { schedule: DAILY, end_date: '2026-11-12T23:59-05:00' }, 'scheduled'],
             ['as-needed taken 10 days ago', { schedule: PRN, last_taken_at: ago(10) }, 'asNeeded'],
             ['as-needed taken 31 days ago', { schedule: PRN, last_taken_at: ago(31) }, 'notInUse'],
             ['as-needed never taken, no start or creation date', { schedule: PRN }, 'notInUse'],

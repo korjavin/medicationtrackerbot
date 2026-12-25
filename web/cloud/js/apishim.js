@@ -1997,6 +1997,11 @@ export function createApiRouter(ctx, {
     }),
   });
   shimCall.ensureTimeZone = ensureTimeZone;
+  // The account's zone, for the assistants' dispatcher (bd med-ls9g). Read
+  // fresh, not from the `timeZone` binding: a resolve that a pull superseded
+  // leaves that on the device zone, and here a dose time hangs on it. A stored
+  // zone this browser does not know falls back as everywhere (zoneInForce).
+  shimCall.accountTimeZone = async () => (await settings.getGeneral()).timezone;
   // floorTimeZone (bd med-wi09.19): with neither a pin nor a floor stored,
   // floor the zone this device's dose evidence is in (intake.evidenceZone: the
   // zone every device already projects past days in; its own zone when nothing

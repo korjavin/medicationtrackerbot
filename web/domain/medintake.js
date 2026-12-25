@@ -48,6 +48,7 @@ export async function dosesAtInstant(intake, ms) {
 // The only marker a log-past intake carries — logPast writes source:'schedule'
 // like a scheduled dose, so the id prefix is what distinguishes them.
 const MANUAL_ID_PREFIX = 'intake-manual-';
+export const PLANNED_MEDICINE = 'planned_medicine'; // refuseUnclearDose's code
 const UPCOMING_FORECAST_DAYS = 7;
 // The ledger cut (bd med-wi09.12): a singleton whose first op sets the
 // account's cut server-side (med-wi09.8, which then fences pre-v2 writers with
@@ -1057,6 +1058,21 @@ export function createIntakeDomain({ records, now, timeZone, via = 'app', onBoun
     return { ...intake, ...stamp, clientTs: nowMs, snoozed_until: untilIso, snoozed_at: new Date(atSnoozeMs).toISOString() };
   }
 
+  // An assistant's log_past (Telegram, voice, MCP; bd med-xdze), before it is
+  // stored: it always adds a row, so for a medicine with planned doses it could
+  // store one twice that is taken already or will be (bd med-r30u). Refused
+  // unless the call says `extra`. The assistant reads the message, so it says
+  // first that nothing was saved, then names both ways on. The app's own Log
+  // sheet does not come through here.
+  async function refuseUnclearDose(op, input) {
+    if (op !== 'medications.log_past' || String(input.extra) === 'true') return;
+    if (!isScheduledMed((await loadMeds()).find((m) => sameMed(m.recordId, input.medication_id)))) return;
+    throw Object.assign(new Error('Nothing was saved by this call: this medicine has planned doses. Do not tell the user that it was. '
+      + 'For a planned dose, find it with medications.doses.list, with from/to around that time, and call medications.doses.act with action "take", its occId in occ_ids and the same taken_at, also when it is listed as taken. '
+      + 'Only if the user clearly says it was an extra dose, or no planned dose fits, call medications.log_past again with "extra": true. '
+      + 'Do not repeat this call unchanged.'), { code: PLANNED_MEDICINE });
+  }
+
   // Ported from LogMedicationAt/CreateManualIntake: a manual past intake has
   // no scheduled slot, so scheduled_at == taken_at and it gets a random id.
   async function logPast(medicationId, takenAtMs) {
@@ -1565,6 +1581,7 @@ export function createIntakeDomain({ records, now, timeZone, via = 'app', onBoun
     skip,
     snooze,
     logPast,
+    refuseUnclearDose,
     unlog,
     updateIntakes,
     confirmSchedule,

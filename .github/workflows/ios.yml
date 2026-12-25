@@ -16,8 +16,9 @@ name: iOS
 # today Lock + Navigation), update (A/B banner), degraded (boot recovery),
 # eu (EU register), move (local-to-cloud account half), health and health-denied (separate Health permission states),
 # held (open-session refresh), reminders and reminders-denied, pull-delete
-# (account pull and deletion), swipe (session exercises) and local-state (the
-# lost database, bd med-4kmt.6), joined by the `qa` gate. Lists: env QA_PARTS.
+# (account pull and deletion), swipe (session exercises), local-state (the
+# lost database, bd med-4kmt.6) and release-checks (voice dose, last day of a
+# course, bd med-so2m), joined by the `qa` gate. Lists: env QA_PARTS.
 on:
   push:
     branches: [master]
@@ -64,7 +65,7 @@ on:
         type: boolean
         default: false
       qa_parts:
-        description: Flow QA of only these comma-separated parts (account,core,data,update,degraded,eu,move,health,health-denied,held,reminders,reminders-denied,ios-settings,pull-delete,swipe,local-state,food-swipe,food-entries,food-entries-timer,rest; implies qa, never the qa gate); empty with qa = all + the gate
+        description: Flow QA of only these comma-separated parts (account,core,data,update,degraded,eu,move,health,health-denied,held,reminders,reminders-denied,ios-settings,pull-delete,swipe,local-state,release-checks,food-swipe,food-entries,food-entries-timer,rest; implies qa, never the qa gate); empty with qa = all + the gate
         type: string
         default: ''
 
@@ -91,6 +92,7 @@ env:
      "swipe": ["FlowQAWorkoutSwipeTests"],
      "local-state": ["FlowQALocalStateTests"],
      "upgrade": ["FlowQAUpgradeTests"],
+     "release-checks": ["FlowQAReleaseChecksTests"],
      "food-swipe": ["FlowQAFoodSwipeTests"],
      "food-entries": ["FlowQAFoodEntriesTests/testFoodEntriesAfterSwipe"],
      "food-entries-timer": ["FlowQAFoodEntriesTests/testFoodEntriesAfterSwipeWithoutScrollend"]}
@@ -709,7 +711,7 @@ jobs:
         env:
           RUN: ${{ github.run_number }}
           OLD_SHA: 77d3a80637b357028715f9baa3032e5356fed8c9 # TestFlight build 2557; also the checkout above
-          NEW_SHA: 403a662a663b8d041a233f79f570f347a33d90e9 # the candidate; the only place to change it
+          NEW_SHA: af1b099b47befdb7bc399545ee76059128392192 # the candidate; the only place to change it
         run: |
           cat > "$RUNNER_TEMP/upgrade-probe.js" <<'JS'
 
