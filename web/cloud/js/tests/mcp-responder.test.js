@@ -489,13 +489,13 @@ describe('mcp-responder dispatch', () => {
         const med = { clientTs: 1, deleted: false, dosage: '1', schedule: '{"type":"as_needed"}', created_at: '2026-07-10T06:05:00.000Z' };
         await records.put('medication', { ...med, recordId: '1', name: 'Dated', start_date: '2026-07-01T00:00:00.000Z' });
         await records.put('medication', { ...med, recordId: '2', name: 'Undated' });
-        // As courses begun while the account was in Berlin keep it, and one sent with a space.
-        const firstDays = ['2026-07-01T00:00+02:00', '2026-07-01T05:00+02:00', '2026-07-01 00:00:00Z'];
+        // As courses begun while the account was in Berlin keep it, one sent with a space, and one with a time in UTC.
+        const firstDays = ['2026-07-01T00:00+02:00', '2026-07-01T05:00+02:00', '2026-07-01 00:00:00Z', '2026-07-01T02:00:00.000Z'];
         for (const [i, day] of firstDays.entries()) await records.put('medication', { ...med, recordId: String(i + 3), name: `Moved ${i}`, start_date: day });
         const text = JSON.stringify((await call('health.brief', {}, 'read_only')).result);
         expect(text).toMatch(/"name":"Dated"[^}]*"started_at":"2026-07-01T00:00:00.000Z"/);
         for (const day of firstDays) expect(text).toContain(`"started_at":"${day}"`);
-        expect(text).toMatch(/"name":"Undated"[^}]*"started_at":"2026-07-10T02:05:00-04:00"/);
+        expect(text).toMatch(/"name":"Undated"[^}]*"started_at":"2026-07-10T02:05:00.000-04:00"/);
       });
 
       it('an unreadable day with an offset is not turned into a raw error', () => {
@@ -590,7 +590,7 @@ describe('mcp-responder dispatch', () => {
             for (const k of keys) walk(op, Array.isArray(before) ? key : k, before[k], after[k]);
             return;
           }
-          const isDay = DAYS.includes(key) || (op.id === 'health.brief' && key === 'started_at' && /T00:00:00(\.0+)?Z$/.test(before));
+          const isDay = DAYS.includes(key) || (op.id === 'health.brief' && key === 'started_at');
           if (isDay || !/\d{4}-\d\d-\d\d[T ]\d\d:\d\d/.test(before)) {
             if (after !== before) wrong.push(`${op.id} ${key}: ${before} became ${after}`);
           } else if (/T00:00(:00(\.0+)?)?Z$/.test(before)) {
