@@ -27,6 +27,10 @@ val versionCodeEnv = providers.environmentVariable("ANDROID_VERSION_CODE").orNul
 val uploadKeystore = providers.environmentVariable("ANDROID_UPLOAD_KEYSTORE").orNull
 // CI decodes the stable debug key here; unset (PRs, local) keeps the default debug key.
 val debugKeystore = providers.environmentVariable("ANDROID_DEBUG_KEYSTORE").orNull?.takeIf { it.isNotBlank() }
+// The test version (bd med-3p2h.11, android-test-app.yml only): the release build as an app of its own
+// next to the real one, with src/testapp's manifest changes and the debug key.
+val testApp = providers.environmentVariable("ANDROID_TEST_APP").orNull == "1"
+check(!testApp || uploadKeystore == null) { "ANDROID_TEST_APP never builds with the upload key" }
 
 android {
     // The code package; applicationId (the Play identity) comes from the env.
@@ -40,6 +44,10 @@ android {
         targetSdk = 36
         versionCode = versionCodeEnv
         versionName = "0.1.$versionCodeEnv"
+        if (testApp) {
+            applicationIdSuffix = ".test"
+            versionNameSuffix = "-test"
+        }
         buildConfigField("String", "BASE_DOMAIN", "\"$baseDomain\"")
         buildConfigField("String", "PLAY_CLOUD_PROJECT_NUMBER", "\"$playCloudProjectNumber\"")
         firebase.forEach { (k, v) -> buildConfigField("String", k, "\"$v\"") }
@@ -80,8 +88,10 @@ android {
         release {
             isMinifyEnabled = false
             if (uploadKeystore != null) signingConfig = signingConfigs.getByName("upload")
+            if (testApp) signingConfig = signingConfigs.getByName("debug")
         }
     }
+    if (testApp) sourceSets.getByName("release").manifest.srcFile("src/testapp/AndroidManifest.xml")
 
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
