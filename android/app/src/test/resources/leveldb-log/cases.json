@@ -83,6 +83,8 @@
   {"file":"almost-between-split-save.bin","bytes":30307,"kind":"bad","keep":30307,"why":"between","note":"a save in two pieces between the half entry and the clean-ups"},
   {"file":"almost-between-one-piece.bin","bytes":30307,"kind":"bad","keep":30307,"why":"between","note":"pieces there that make no whole entry"},
   {"file":"behind-split-save.bin","bytes":28781,"kind":"unfinished","keep":24500,"note":"the end only unfinished, the save behind it in two pieces: not seen, a named limit"},
+  {"file":"behind-undone-split-save.bin","bytes":28704,"kind":"behind","keep":28704,"note":"the same save in two pieces, then the mark that another one is undone"},
+  {"file":"behind-undone-last-piece.bin","bytes":25928,"kind":"behind","keep":25928,"note":"only the last piece of a save, its start lost in the half entry, then the mark"},
   {"file":"almost-header-type.bin","bytes":4205,"kind":"bad","keep":4205,"why":"header","note":"the half entry has a type that LevelDB never writes"},
   {"file":"almost-header-length.bin","bytes":36796,"kind":"bad","keep":36796,"why":"header","note":"the half entry claims one byte more than its block has"},
   {"file":"real-log-bad-1.bin","bytes":65536,"kind":"bad","keep":65536,"why":"grid","note":"its last blocks (the first piece may be marked as a whole record)"},

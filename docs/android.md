@@ -2028,6 +2028,8 @@ batch with nothing left over).
   and the save's number (one varint, nothing more), value exactly `10 01`. Losing it costs nothing: the save was refused, and
   the engine undoes it again. A commit writes the same key with an empty value: that confirms a save and is no
   clean-up. Nor is the mark in one entry with the undo's own writes (after saves over 1 MB): the folder is still set aside.
+  Behind an unfinished end it counts only if no other piece with a right check number stands there (a first, middle or last
+  one, also alone): that can be part of a confirmed save, so the folder is set aside.
 - **Repaired:** the log is bad, the MANIFEST is not, the half entry has its whole header (a type
   and a length that LevelDB writes) and is cut short, no other piece with a right check number stands in front of the
   first whole entry, that entry starts at a multiple of 4,096, and from there clean-ups
@@ -2044,8 +2046,8 @@ batch with nothing left over).
 - **Only clean-ups behind an unfinished end** (the half entry claims more bytes than the file still has): nothing is repaired. It
   is an ordinary unfinished end: cut without keeping it where the WebView's version needs that, otherwise left to the engine.
 - **Behind:** the end is only unfinished, so the engine would open the database, but a whole entry
-  that is no clean-up stands behind the half one: perhaps a confirmed save, which would be missing
-  without a word. The folder is set aside like a bad one.
+  that is no clean-up stands behind the half one, or the mark together with a part of a split entry: perhaps a confirmed
+  save, which would be missing without a word. The folder is set aside like a bad one.
 - **Everything else** is as before: a bad log is set aside, an unfinished end cut where the WebView's version needs it. The look, the repair
   and setting aside run on every version.
 - **Diagnostics:** `repaired bytes=<n> cleanups=<n> size=<n>` (`repaired unkept …` without the kept end), `behind size=<n> aside …`, and `bad size=<n>
@@ -2056,7 +2058,7 @@ batch with nothing left over).
 
 Limits: when the look fails twice behind an unfinished end and a confirmed save did stand there, that save is missing without
 a word. An entry in two pieces, as at a border between two blocks, is no whole entry for the look. Behind a bad end the
-folder is set aside then; behind an unfinished one the entry goes with the end, as today, even if it is a confirmed save. The clean-up of a large restore is
+folder is set aside then; behind an unfinished one with only deletes the entry goes with the end, as in 1.0, even if it is a confirmed save (bd med-4kmt.31). The clean-up of a large restore is
 usually split. On a phone that stays full, the start after a repair can end set aside too, when the
 engine's undo lands behind a refused clean-up; nothing is lost then. Each repair leaves a file until an
 erase, unless it could not be kept: all of the log from the half entry on, about 0.5 KB in the cases seen, more

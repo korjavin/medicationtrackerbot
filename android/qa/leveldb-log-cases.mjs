@@ -172,6 +172,10 @@ put('behind-clean-ups', cat(refused(3729, 2000, 4096), cleans(5), cleans(3)), 'u
   almost('between', 'almost-between-split-save', cat(half, ...split, chain(15)), 'a save in two pieces between the half entry and the clean-ups');
   almost('between', 'almost-between-one-piece', cat(half, split[0], piece(28672 - 24576 - split[0].length - 7, MIDDLE), chain(15)), 'pieces there that make no whole entry');
   put('behind-split-save', cat(half, ...split, cleans(5)), 'unfinished', 24500, 'the end only unfinished, the save behind it in two pieces: not seen, a named limit');
+  // With the mark there (bd med-4kmt.28) such a piece counts: 1.0 kept these too, taking the mark itself for a save.
+  const undone = entry(batch([markKey(1887), UNDONE]));
+  leave('behind-undone-split-save', cat(half, ...split, undone), 'behind', 'the same save in two pieces, then the mark that another one is undone');
+  leave('behind-undone-last-piece', cat(half, split[1], undone), 'behind', 'only the last piece of a save, its start lost in the half entry, then the mark');
   const type = Buffer.from(half371); type[3729 + 6] = 9;
   almost('header', 'almost-header-type', cat(type, cleans(5)), 'the half entry has a type that LevelDB never writes');
   const long = cat(refused(3729, 371, 4096), ...Array.from({ length: 300 }, () => cleans(5))); long.writeUInt16LE(BLOCK - 3729 - 6, 3729 + 4);

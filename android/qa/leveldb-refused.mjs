@@ -133,7 +133,7 @@ if (process.argv[1]?.endsWith('leveldb-refused.mjs')) {
   say('refused writes');
 
   {
-    const done = { repaired: 0, behind: 0, unfinished: 0, clean: 0, bad: 0 }; const almost = {}; let secondParts = 0;
+    const done = { repaired: 0, behind: 0, unfinished: 0, clean: 0, bad: 0 }; const almost = {}; let secondParts = 0; let splitOnly = 0;
     // Also the mark that a save is undone (L2r, med-4kmt.28), and what only looks like it: a commit's mark, or with an undo write.
     const mark = () => markKey(128 + below(16_000));
     const clean = () => (below(6) ? batch(...Array.from({ length: below(30) ? below(7) : below(200) }, (_, i) => [noteKey(below(128), i)])) : batch([mark(), UNDONE]));
@@ -152,8 +152,8 @@ if (process.argv[1]?.endsWith('leveldb-refused.mjs')) {
       const onlyClean = below(2); const kinds = [];
       for (let j = below(5); j; j--) {
         const cleanUp = Boolean(onlyClean || below(2));
-        const x = write(cleanUp ? clean() : save());
-        parts.push(x); kinds.push({ cleanUp, whole: pad(x) !== null, close: pad(x) === 0 });
+        const what = cleanUp ? clean() : save(); const x = write(what);
+        parts.push(x); kinds.push({ cleanUp, undone: cleanUp && what[12] === 1, whole: pad(x) !== null, close: pad(x) === 0 });
       }
       const log = Buffer.concat(parts);
       check(log);
@@ -175,13 +175,14 @@ if (process.argv[1]?.endsWith('leveldb-refused.mjs')) {
       } else if (bad && allClean && stop % 4096 === 0 && pad(refused) !== null && stop - size >= 7 + pad(refused)) assert.fail(`not repaired: ${say}`);
       else if (bad && allClean && pad(refused) === null && stop % BLOCK === 0 && stop < size + refused.length) assert.fail(`the second part missing, not repaired: ${say}`);
       if (d.kind === 'repaired' && at === stop) secondParts++;
-      if (d.kind === 'behind') assert.ok(!bad && whole.some((k) => !k.cleanUp), say);
-      // No whole save behind the half entry is ever cut off.
-      if (whole.some((k) => !k.cleanUp) && at <= stop) assert.ok(d.kind === 'behind' || d.kind === 'bad', say);
+      // No whole save behind the half entry is ever cut off, nor a split entry next to the mark that a save is undone.
+      const save1 = whole.some((k) => !k.cleanUp); const split = whole.some((k) => k.undone) && whole.length < kinds.length;
+      if (d.kind === 'behind') { assert.ok(!bad && (save1 || split), say); if (!save1) splitOnly++; }
+      if ((save1 || split) && at <= stop) assert.ok(d.kind === 'behind' || d.kind === 'bad', say);
     }
     say('refused saves and clean-ups');
-    console.log('what the shell does with them', done, 'of the repaired, second part missing:', secondParts, 'almost', almost);
-    assert.ok(done.repaired && done.behind && done.unfinished && done.bad);
+    console.log('what the shell does with them', done, 'of the repaired, second part missing:', secondParts, 'behind for a split entry next to the mark:', splitOnly, 'almost', almost);
+    assert.ok(done.repaired && done.behind && done.unfinished && done.bad && splitOnly);
   }
 
   const TYPES = [1, 1, 1, 2, 2, 3, 4, 4, 0, 5, 6, 7, 200];

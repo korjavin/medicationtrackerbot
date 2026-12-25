@@ -150,10 +150,10 @@ export default async function badLog(ctx) {
       expect((await shell(`stat -c %s ${ASIDE}/wg-aside-1.end`)) === String(p.size - p.keep), 'the kept end has another size');
     });
   }
-  await ctx.step('a save behind an unfinished end: set aside', async () => {
-    const p = await place('log', 'behind-save');
+  for (const name of ['behind-save', 'behind-undone-split-save', 'behind-undone-last-piece']) await ctx.step(`${name}, a save behind an unfinished end: set aside`, async () => {
+    const p = await place('log', name);
     expect(p.kind === 'behind', `the rule says ${p.kind}`);
-    page = await phone.openTo('lost', 'behind-save');
+    page = await phone.openTo('lost', name);
     expect(/ cut behind size=\d+ aside bytes=\d+ ms=/.test(await line('log')), await line('log'));
     expect((await aside()).join() === 'wg-aside-1.leveldb', `set aside: ${await aside()}`);
   });

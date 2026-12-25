@@ -324,7 +324,7 @@ internal object LogCut {
         if (log && s.end == End.UNFINISHED) {
             // A look that fails says nothing bad about the file: on as if nothing stood behind.
             val behind = try {
-                lookBehind(file, s).entries.any { !it.cleanUp }
+                lookBehind(file, s).perhapsASave()
             } catch (e: Throwable) {
                 failed = " look error ${e.javaClass.simpleName}"
                 false
@@ -351,8 +351,11 @@ internal object LogCut {
             try { ch.force(true); "" } catch (e: Throwable) { " unsynced ${e.javaClass.simpleName}" }
         }
 
-    /** A whole entry behind a half one (or in place of its second part), [start] and [end] counted from the half one's start. */
-    class Entry(val start: Int, val end: Int, val cleanUp: Boolean)
+    /**
+     * A whole entry behind a half one (or in place of its second part), [start] and [end] counted from the half one's start.
+     * [undone]: a clean-up by L2r, the only one that puts.
+     */
+    class Entry(val start: Int, val end: Int, val cleanUp: Boolean, val undone: Boolean)
 
     /** What stands behind the piece at which the reading of [file] ended. */
     private class Look(val file: File, val scan: Scan) {
@@ -361,6 +364,24 @@ internal object LogCut {
             ByteArray(Math.toIntExact(size - scan.at)).also { f.seek(scan.at); f.readFully(it) }
         }
         val entries = entriesBehind(tail)
+
+        /**
+         * Behind an unfinished end: a whole entry that is no clean-up. The mark that an undo is over is one here only if no
+         * part of a split entry stands there too. With deletes alone such a part is not seen (a named limit, bd med-4kmt.31).
+         */
+        fun perhapsASave() = entries.any { !it.cleanUp } || (entries.any { it.undone } && pieceBehind())
+
+        /** Whether a whole piece that is none of [entries] stands there: a part of a split entry, perhaps a confirmed save. */
+        private fun pieceBehind(): Boolean {
+            var q = 1
+            var i = 0
+            while (q + HEADER <= tail.size) {
+                if (q == entries.getOrNull(i)?.start) q = entries[i++].end
+                else if (pieceEnd(tail, q, tail.size) != null) return true
+                else q++
+            }
+            return false
+        }
 
         /** decide in leveldb-log.mjs: why this is not the one shape that is repaired, in a word for the line; null: it is. */
         fun almost(manifestBad: Boolean): String? {
@@ -410,7 +431,8 @@ internal object LogCut {
             // The content first: it costs a few bytes, the check number the whole length.
             val only = if (b[q + 6] == 1.toByte() && end <= b.size) cleanUp(buf, q + HEADER, end) else null
             if (only == null || pieceEnd(b, q, b.size) == null) { q++; continue }
-            found += Entry(q, end, only)
+            val op = q + HEADER + 12 // behind the batch's own header: 1 is a put
+            found += Entry(q, end, only, undone = only && op < end && b[op] == 1.toByte())
             q = end
         }
         return found
