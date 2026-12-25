@@ -11,14 +11,16 @@ import { call, expect, makePhone } from '../local-state-lib.mjs';
 export const retry = false;
 const MARK = 'QA-FULL';
 const SAVES = 25;
-const LIMIT_MS = 45 * 60_000;
+const LIMIT_MS = 36 * 60_000;
 const M1 = 1_000_000;
 const M5 = 5_000_000;
+// The first runs (51860442588, 51860444883) had other levels; these are the floor, repeated.
+const times = (n, list) => Array.from({ length: n }, () => list).flat();
 const PLAN = {
-  1: { chars: M1, cases: [['log', 40960], ['log', 1024], ['none', 1024], ['log', 2048], ['none', 2048], ['log', 512], ['none', 512], ['log', 1536], ['log', 3072], ['log', 4096]] },
-  2: { chars: M5, cases: [['log', 40960], ['log', 4096], ['none', 4096], ['log', 7168], ['log', 2048], ['none', 2048], ['log', 6144], ['log', 8192], ['log', 10240], ['log', 14336]] },
-  3: { chars: M1, cases: Array.from({ length: 8 }, () => [['log', 1024], ['none', 1024], ['log', 512], ['none', 512]]).flat() },
-  4: { chars: M5, cases: Array.from({ length: 8 }, () => [['log', 4096], ['none', 4096], ['log', 2048], ['none', 2048]]).flat() },
+  1: { chars: M1, cases: [['log', 40960], ...times(4, [['log', 1280], ['log', 1536], ['log', 2048], ['log', 3072]])] },
+  2: { chars: M5, cases: [['log', 40960], ...times(4, [['log', 10240], ['log', 12288], ['log', 9216]])] },
+  3: { chars: M5, cases: times(4, [['log', 8192], ['none', 8192], ['log', 6144], ['none', 6144]]) },
+  4: { chars: M1, cases: times(4, [['log', 4096], ['none', 2048], ['log', 2048], ['none', 1536]]) },
 };
 
 export default async function fullLogFill(ctx) {
@@ -163,6 +165,7 @@ export default async function fullLogFill(ctx) {
     s.freeBefore = (await avail()) - full;
     const file = async () => shell(`cd ${dir} 2>/dev/null && stat -c '%n %s' * 2>/dev/null; true`);
     s.logBefore = await file();
+    await shell('touch /dev/qa-mark');
     const watching = watchDisk();
     watching.catch(() => {});
     const deviceFrom = await shell('date -u +%Y-%m-%dT%H:%M:%S');
@@ -216,6 +219,7 @@ export default async function fullLogFill(ctx) {
       s.io = await shell(`grep -E 'wchar|^write_bytes' /proc/$(pidof ${pkg} | cut -d' ' -f1)/io 2>/dev/null; true`);
       s.freeEnd = (await avail()) - full;
       s.logAfter = await file();
+      s.big = (await shell(`find /data -xdev -type f -newer /dev/qa-mark -size +100k -exec stat -c '%n %s %b' {} + 2>/dev/null | grep -v qa-rest; true`)).split('\n').filter(Boolean); // who else took room (blocks of 512)
       s.dbKb = Number(await shell(`du -k ${phone.leveldb} | cut -f1`));
       if (n === 1 || n === c.starts || s.title) await ctx.shot(`${c.id}-start${n}`).catch(() => {});
     } finally {
@@ -238,7 +242,7 @@ export default async function fullLogFill(ctx) {
       complete: s.ops.filter((o) => o.op === 'log.complete').map((o) => o.error ?? 'ok').join() || null,
       written: s.written, info: s.info, saves: s.saves.filter((x) => x.ok).length, failed: s.saves.filter((x) => !x.ok).map((x) => `${x.error} | ${x.cause} | full ${x.full}`),
       inFill: `${s.inFill.filter(Boolean).length} of ${s.inFill.length}`, restarts: s.restarts, asked: s.ops.filter((o) => o.op === 'app.restart').length, title: s.title ?? null,
-      logAfter: s.logAfter, dbKb: s.dbKb, io: s.io, diag: s.diag.filter((l) => /shell log|app log|cut|restart|lost|rebuil/i.test(l)).slice(0, 14),
+      logAfter: s.logAfter, big: s.big, dbKb: s.dbKb, io: s.io, diag: s.diag.filter((l) => /shell log|app log|cut|restart|lost|rebuil/i.test(l)).slice(0, 14),
       confirmed: s.saves.filter((x) => x.ok).map((x) => x.save),
     };
   }
