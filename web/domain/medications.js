@@ -456,7 +456,8 @@ export function createMedicationsDomain({
     const src = await stock.sources();
     const [was, is] = [existing, updated].map((m) => toResponse(m, src.intakes, src));
     if (startTracking) is.inventory_count = wantCount; // its count is not in the ledger yet
-    const changed = UPDATE_FIELDS.map((field) => ({ field, old: was[field] ?? null, new: is[field] ?? null }))
+    const said = (v) => (v === '' ? null : v ?? null); // an empty text and a missing one are the same
+    const changed = UPDATE_FIELDS.map((field) => ({ field, old: said(was[field]), new: said(is[field]) }))
       .filter((c) => c.old !== c.new);
     await records.put(MEDICATION_RECORD_TYPE, updated);
     if (startTracking) await stock.audit(existing.recordId, wantCount);

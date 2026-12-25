@@ -173,13 +173,11 @@ describe('local-only mode boot + records port (med-o7zq.2)', () => {
         expect(upd.updated).toBe(1);
         const history = await window.apiCall(`/api/history?days=1&med_id=${med.id}`);
         expect(history.find((h) => h.id === intake.id)).toMatchObject({ status: 'TAKEN', taken_at: editedAt });
-        // Delete: only a future PENDING dose can be deleted (past ones are history).
+        // The one delete: the Undo of a manual log.
         const future = await window.apiCall('/api/medications/log-past', 'POST', {
             medication_id: med.id, taken_at: new Date(Date.now() + HOUR).toISOString(),
         });
-        await window.apiCall('/api/medications/cancel-intake', 'POST', { intake_ids: [future.id] });
-        const del = await window.apiCall('/api/medications/delete-intake', 'POST', { intake_ids: [future.id] });
-        expect(del.deleted_count).toBe(1);
+        await window.apiCall(`/api/medications/log-past/${future.id}`, 'DELETE');
         // Durable: the rows are in the on-device store, the delete as a tombstone.
         const raw = await localRecordsPort().listRaw('intake');
         expect(raw.find((r) => r.recordId === future.id)).toMatchObject({ deleted: true });

@@ -1386,7 +1386,7 @@ describe('an extra dose set to "Not taken" is never due (med-25pa)', () => {
     expect(sent.text(`s:${SLOT_0800}`)).toContain('Strict');
     expect(sent.openTags).toContain(`s:${SLOT_0800}`);
     expect(sent.dueSlots[SLOT_MS]).toEqual([1, 2]);
-    // app.js slotStates and inbox-apply.js read a reminder's dose as the med's first row.
+    // app.js slotDoses and inbox-apply.js read a reminder's dose as the med's first row.
     const first = (await v.api(`/api/doses?at=${at(SLOT_MS)}`)).find((r) => r.medId === 1);
     expect(first).toMatchObject({ occId: planned(1), state: 'due' });
 

@@ -1231,7 +1231,7 @@ export function createApiRouter(ctx, {
           return near ? { ...res, open_planned_dose: { occ_id: near.occId, planned_at: near.plannedAt } } : res;
         },
         '/api/medications/cancel-intake': () => intake.cancelIntakes((body && body.intake_ids) || []),
-        '/api/medications/delete-intake': () => intake.deleteFutureIntakes((body && body.intake_ids) || []),
+        '/api/medications/delete-intake': () => intake.deleteFutureIntakes((body && body.intake_ids) || [], { dose: doseAct }),
         '/api/medications/skip': () => intake.skip(body && body.intake_id),
         '/api/medications/confirm-schedule': () => intake.confirmSchedule({
           scheduledAt: body && body.scheduled_at,

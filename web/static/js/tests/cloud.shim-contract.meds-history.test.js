@@ -8,7 +8,7 @@
 // (statuses, inventory side effects, idempotency), not the DOM/optimistic-
 // cache wiring already covered by the unshimmed features.meds.test.js.
 import {
-    afterEach, beforeEach, describe, expect, it, vi
+    afterEach, beforeEach, describe, expect, it, onTestFinished, vi
 } from 'vitest';
 import { loadCloudShimFrontendEnv } from './helpers/cloud-shim-harness.js';
 import { setPageClock } from './helpers/frontend-harness.js';
@@ -567,18 +567,18 @@ describe('cloud shim contract — intake state machine (web/domain/medintake.js)
         }
     });
 
-    it('a reminder tap for a slot already fully logged opens no sheet and changes nothing', async () => {
+    it('a reminder tap for a slot already fully logged says so, offers no Take and changes nothing', async () => {
         reminderTapEnv('TAKEN', 'TAKEN');
         const { window, document } = env;
         globalThis.fetch = vi.fn().mockResolvedValue({ ok: true });
         try {
-            const toast = vi.spyOn(window, 'safeToast').mockImplementation(() => null);
             const modal = vi.spyOn(window, 'showMedicationConfirmModal');
+            const note = document.getElementById('med-confirm-note');
 
             window.handleDeepLinks();
-            await waitFor(() => toast.mock.calls.length > 0);
+            await waitFor(() => note.textContent);
 
-            expect(toast).toHaveBeenCalledWith('Already logged — nothing left to take for this reminder.', 'info');
+            expect(note.textContent).toMatch(/^All doses for this reminder are already logged:Metformin · taken .+Aspirin · taken /);
             expect(modal).not.toHaveBeenCalled();
             expect(document.querySelectorAll('#med-confirm-list .med-confirm-check').length).toBe(0);
             expect(await stateOf(window)).toEqual({ a: 'TAKEN', b: 'TAKEN', stockA: 5, stockB: 5 });
@@ -610,11 +610,11 @@ describe('cloud shim contract — intake state machine (web/domain/medintake.js)
             await window.apiCall(`/api/doses?at=${encodeURIComponent(slotIso)}`);
             expect(await doseA()).toEqual(answered);
 
-            const toast = vi.spyOn(window, 'safeToast').mockImplementation(() => null);
             const modal = vi.spyOn(window, 'showMedicationConfirmModal');
+            const note = window.document.getElementById('med-confirm-note');
             window.handleDeepLinks(); // the push's tap target
-            await waitFor(() => toast.mock.calls.length > 0);
-            expect(toast).toHaveBeenCalledWith('Already logged — nothing left to take for this reminder.', 'info');
+            await waitFor(() => note.textContent);
+            expect(note.textContent).toContain('All doses for this reminder are already logged:');
             expect(modal).not.toHaveBeenCalled();
             expect(await doseA()).toEqual(answered);
 
@@ -1638,7 +1638,58 @@ describe('cloud shim contract — intake state machine (web/domain/medintake.js)
         expect(history[0].status).toBe('PENDING');
     });
 
-    it('delete-intake hard-deletes only a future PENDING intake, preserving past history', async () => {
+    // bd med-kjl9: Miles's condition for "remove a coming dose" being a skip: the
+    // person can set it back in the app before its time, and it rings again.
+    it.each([
+        ['doses.act skip', '/api/doses/act', (id) => ({ occ_ids: [id], action: 'skip' })],
+        ['medications.intake.delete', '/api/medications/delete-intake', (id) => ({ intake_ids: [id] })],
+    ])('a dose of tomorrow skipped by %s: the Timeline sheet\'s Not taken makes it a planned dose again, with its reminder', async (_op, path, body) => {
+        const at = Math.floor((Date.now() + DAY_MS) / DAY_MS) * DAY_MS + 12 * HOUR_MS; // tomorrow, 12:00 UTC
+        const occId = `intake-1-${at / 1000}`;
+        env = loadCloudShimFrontendEnv({
+            timeZone: 'UTC',
+            seedRecords: {
+                medication: [seedMedication({ schedule: JSON.stringify({ type: 'daily', times: ['12:00'] }), created_at: new Date(at - 5 * DAY_MS).toISOString() })]
+            }
+        });
+        const { window, document } = env;
+        const state = async () => (await window.apiCall(`/api/doses?from=${new Date(at).toISOString()}&to=${new Date(at).toISOString()}`)).map((d) => [d.occId, d.state]);
+        const rings = async () => (await computeReminderEntries({}, { records: env.records, timeZone: 'UTC' }))
+            .some((e) => e.kind === 'medication' && e.fireAtUnix === at / 1000);
+        const stock = async () => (await window.apiCall('/api/medications'))[0].inventory_count;
+        expect(await rings()).toBe(true);
+        globalThis.fetch = vi.fn().mockResolvedValue({ ok: true });
+        onTestFinished(() => { delete globalThis.fetch; });
+        const relay = () => globalThis.fetch.mock.calls.filter(([u]) => String(u).includes('refire')).map(([u, init]) => [u, JSON.parse(init.body).callback]);
+
+        const res = await window.apiCall(path, 'POST', body(occId));
+        if (path.endsWith('delete-intake')) {
+            expect(res).toEqual({
+                status: 'skipped', skipped_count: 1, requested_count: 1,
+                doses: [{ medication: 'Metformin', scheduled_at: new Date(at).toISOString(), status: 'SKIPPED' }]
+            });
+        }
+        await vi.waitFor(() => expect(relay()).toEqual([['/api/telegram/cancel-refire', `s:${at / 1000}`]]));
+        expect(await state()).toEqual([[occId, 'skipped']]);
+        expect(await rings()).toBe(false);
+        expect(await stock()).toBe(5);
+
+        await window.loadMeds();
+        await window.loadTimeline();
+        document.querySelector(`.wg-tl-day[data-local-date="${new Date(at).toISOString().slice(0, 10)}"]`).click();
+        const row = () => document.querySelector(`.wg-timeline__row[data-occ-ids~="${occId}"]`);
+        expect(row().querySelector('.wg-chip').textContent.trim()).toBe('Skipped');
+        row().click();
+        document.querySelector('#med-confirm-state [data-dose-state="pending"]').click();
+        await window.updateIntakeHistory();
+        await vi.waitFor(() => expect(row().dataset.state).toBe('upcoming'));
+        expect(await state()).toEqual([[occId, 'upcoming']]);
+        expect(await rings()).toBe(true);
+        expect(await stock()).toBe(5);
+        expect(relay()).toHaveLength(1); // nothing ends the reminder that is planned again
+    });
+
+    it('delete-intake writes nothing for a stored row no schedule lists or a taken dose, and names the taken one', async () => {
         const future = new Date(Date.now() + DAY_MS).toISOString();
         const past = new Date(Date.now() - DAY_MS).toISOString();
         env = loadCloudShimFrontendEnv({
@@ -1654,8 +1705,13 @@ describe('cloud shim contract — intake state machine (web/domain/medintake.js)
         });
         const { window } = env;
 
+        const before = await env.records.listRaw('intake');
         const res = await window.apiCall('/api/medications/delete-intake', 'POST', { intake_ids: ['future-1', 'past-1'] });
-        expect(res).toEqual({ status: 'deleted', deleted_count: 1, requested_count: 2 });
+        expect(res).toEqual({
+            status: 'unchanged', skipped_count: 0, requested_count: 2,
+            doses: [{ medication: 'Metformin', scheduled_at: past, status: 'TAKEN', taken_at: past }]
+        });
+        expect(await env.records.listRaw('intake')).toEqual(before);
 
         const history = await window.apiCall('/api/history?days=3');
         expect(history.map((h) => h.id)).toEqual(['past-1']);

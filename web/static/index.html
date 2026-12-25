@@ -2671,6 +2671,8 @@
             </div>
         </header>
         <div class="wg-sheet__body wg-med-confirm-modal__body">
+            <!-- A tapped reminder's check, its answer, or a line above the doses (med-mjlb). -->
+            <div id="med-confirm-note" class="wg-med-confirm-modal__note" role="status"></div>
             <div id="med-confirm-list" class="wg-choices"></div>
             <!-- Edit mode only (MT3): the state the checked doses get. -->
             <div id="med-confirm-state" class="wg-field hidden">
@@ -2694,7 +2696,10 @@
             <!-- Kit RD3 (med-mt0l): NotifyPermission.reminderHint's one-time line. -->
             <div id="med-confirm-hint" class="wg-med-confirm-modal__hint"></div>
         </div>
-        <div class="wg-sheet__foot">
+        <div id="med-confirm-close-foot" class="wg-sheet__foot hidden">
+            <button type="button" id="med-confirm-close-btn" class="wg-btn">Close</button>
+        </div>
+        <div id="med-confirm-foot" class="wg-sheet__foot">
             <button type="button" id="med-confirm-skip-btn" class="wg-btn wg-btn--ghost">Skip</button>
             <button type="button" id="med-confirm-snooze-btn" class="wg-btn wg-btn--ghost">Snooze 10m</button>
             <button type="button" id="med-confirm-action-btn" class="wg-btn wg-btn--primary">Take</button>
