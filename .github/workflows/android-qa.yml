@@ -51,7 +51,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix: # meds-second-tap and reminder-due-start are split over three emulators; every other scenario is one job
-        part: ${{ fromJSON(inputs.scenario == 'cannot-open' && (inputs.api_level == '35' && '[1, 2, 3, 4, 5, 6, 7]' || '[1, 2, 3, 4]') || (inputs.scenario == 'meds-second-tap' || inputs.scenario == 'reminder-due-start') && '[1, 2, 3]' || '[1]') }}
+        part: ${{ fromJSON(inputs.scenario == 'cannot-open' && '[1, 2, 3, 4]' ||(inputs.scenario == 'meds-second-tap' || inputs.scenario == 'reminder-due-start') && '[1, 2, 3]' || '[1]') }}
     env:
       QA_PART: ${{ matrix.part }}
       CLOUD_BASE_DOMAIN: qa.test # public placeholder, NOT the deployment's base

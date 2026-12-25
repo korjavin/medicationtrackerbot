@@ -23,7 +23,7 @@ export default async function cannotOpen(ctx) {
   const guard = async (what, fn) => { try { return await fn(); } catch (e) { row({ what, testError: String(e?.message || e).split('\n')[0] }); return null; } };
   const files = async () => (await shell(`cd ${dir} 2>/dev/null && stat -c %n:%s * ; true`)).split(/\s+/).filter((x) => x && !/^LOG/.test(x)).join(' ') || 'no files';
   const others = () => shell(`ls /data/data/${pkg}/app_webview/Default/IndexedDB /data/data/${pkg}/no_backup 2>&1; true`);
-  const engine = async () => [...new Set((await shell('logcat -d | grep -iE "leveldb|indexed_db|indexeddb" | grep -v QuotaManager | tail -n 40; true')).split('\n')
+  const engine = async () => [...new Set((adb('logcat', '-d', '-s', 'chromium').toString()).split('\n').filter((l) => /leveldb|indexed_?db/i.test(l)).slice(-40)
     .map((l) => l.replace(/^.*?(chromium|cr_\w+)\s*: /, '').replace(/^\[\d+:\d+:[\d/.:]+/, '[').trim().slice(0, 260)).filter(Boolean))];
 
   /** The first process and any the page asks for itself, up to a screen that stays. `begin` null: the app is already starting. */
@@ -83,15 +83,15 @@ export default async function cannotOpen(ctx) {
 
   // The app with its records, as a normal life leaves it. Kept twice: as it is, and with 9 MB more so that there are tables.
   let page = await phone.seed();
-  r.webview = await page.evaluate(() => navigator.userAgent.match(/Chrome\/\S+/)?.[0]);
+  r.webview = await shell('dumpsys webviewupdate | grep "Current WebView package"');
   await phone.stop(); await sleep(1000);
   const KEEP = 'app_webview/Default/IndexedDB shared_prefs no_backup/log';
   await as(`mkdir -p files && tar cf files/qa-small.tar ${KEEP}`);
   page = await plain();
   await page.evaluate(async () => {
     const db = await new Promise((ok, no) => { const q = indexedDB.open('qa-filler'); q.onupgradeneeded = () => q.result.createObjectStore('x'); q.onsuccess = () => ok(q.result); q.onerror = () => no(q.error); });
-    for (let i = 0; i < 18; i++) {
-      const x = new Uint8Array(512 * 1024); for (let k = 0; k < x.length; k += 65536) crypto.getRandomValues(x.subarray(k, k + 65536));
+    for (let i = 0; i < 400; i++) { // from 64 KB on a value goes to a file of its own
+      const x = crypto.getRandomValues(new Uint8Array(32 * 1024));
       await new Promise((ok, no) => { const t = db.transaction('x', 'readwrite'); t.objectStore('x').put(x, i); t.oncomplete = ok; t.onerror = () => no(t.error); });
     }
     db.close();
@@ -133,7 +133,8 @@ export default async function cannotOpen(ctx) {
 
   await ctx.step('healthy: both sets open with every record', async () => {
     for (const which of ['small', 'tables']) {
-      await place(which);
+      const { tables } = await place(which);
+      expect(which === 'small' || tables.length > 1, `tables: ${await files()}`);
       const { page: p, title } = await land();
       expect(title === 'app', title);
       const now = await phone.stored(p);
@@ -159,6 +160,7 @@ export default async function cannotOpen(ctx) {
     let last;
     for (let i = 1; i <= 4; i++) await guard(`start ${i}`, async () => { last = await start(`start ${i}`, undefined, i === 1 || i === 4 ? `start-${i}` : null); row(last.o); });
     for (let i = 1; i <= 2; i++) await guard(`Try again ${i}`, async () => {
+      last.page = await ctx.attachPage(); // on WebView 113 the picture ends the older connection
       await last.page.locator('.wg-held button', { hasText: 'Try again' }).click();
       await sleep(4000);
       last = await start(`Try again ${i}`, null, i === 1 ? 'try-again' : null);
@@ -166,6 +168,7 @@ export default async function cannotOpen(ctx) {
     });
     // A tapped reminder or link names a page of the app: is Today, or anything else, reachable?
     await guard('second screen part', async () => {
+      last.page = await ctx.attachPage();
       await last.page.evaluate(() => document.querySelector('.wg-held')?.scrollTo(0, 1e6));
       await last.page.evaluate(() => window.scrollTo(0, 1e6));
       await ctx.stableShot(`${part}-bottom`);
