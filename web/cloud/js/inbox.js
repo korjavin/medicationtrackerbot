@@ -7,9 +7,9 @@
 //
 // Key placement matters: the private key is an ordinary vault record, so it
 // syncs to every device and any unlocked client can drain. It is generated once,
-// on the first unlock that finds none, and the public half is (re)published on
-// every unlock — PUT /api/inbox/key is last-write-wins, and republishing the key
-// we just read from the vault is idempotent.
+// when a complete copy of the account holds none, and the public half is
+// (re)published on every unlock — PUT /api/inbox/key is last-write-wins, and
+// republishing the key we just read from the vault is idempotent.
 import {
   generateInboxKeypair,
   inboxCryptoSupported,
@@ -18,7 +18,7 @@ import {
   toBase64,
   fromBase64,
 } from './crypto.js';
-import { recordsPort, flushConfirmed, hasCaughtUp, isSyncWedged, watchReset } from './sync.js';
+import { recordsPort, flushConfirmed, getSyncStatus, hasCaughtUp, isSyncWedged, pulledThisSession, requestDrain, watchReset } from './sync.js';
 
 const INBOXKEY_RECORD_TYPE = 'inboxkey';
 const INBOXKEY_RECORD_ID = 'inboxkey';
@@ -53,46 +53,77 @@ export async function readInboxKey(ctx, { records: recordsOverride } = {}) {
   return rec && rec.privateKey ? fromBase64(rec.privateKey) : null;
 }
 
-// ensureInboxKey generates the account's inbox keypair if the vault has none,
+// Whether "no key here" means that the account has none (bd med-rm4d): the last
+// pull of this page load reached the end, and nothing in it was unreadable. After
+// a server refusal the upload below waits too, so it adds no strike to the
+// write-error budget. Null, or how far the clock is ahead.
+async function accountIsHere(ctx) {
+  if (!pulledThisSession() || !(await hasCaughtUp())) return null;
+  const { integrityErrors, writeError, clockSkewMs } = await getSyncStatus(ctx);
+  return integrityErrors || writeError ? null : { skewMs: clockSkewMs };
+}
+
+// ensureInboxKey generates the account's inbox keypair if the account has none,
 // then publishes the public half so the server can start sealing.
 //
-// Ordering is load-bearing: the private key is written to the vault BEFORE the
-// public key is published. Publishing first would let the server seal events to
-// a key we might never persist (a crash between the two), stranding them
-// permanently. Doing it in this order can only ever republish a key we can open.
+// A second key is a loss: the server seals to the newest published one, and what
+// waits under another cannot be opened any more. So (bd med-rm4d):
+//   - nothing is minted or published until the whole account is here. Until then
+//     the key is "not known yet": null, and the caller asks again after a sync;
+//   - two devices can still mint at once; the later key then wins on both. The
+//     stamp is the real time, not the floor of derived rows (docs/cloud-mode.md
+//     guard 3): the bodies differ, so on a tie each device would keep its own.
+//     And a key that never got uploaded loses to the one in use since;
+//   - the key is uploaded and read again BEFORE its public half is published:
+//     the upload may have brought another device's key, and a key that only this
+//     device holds could be lost with it, and every event sealed to it.
 //
-// Returns the PKCS#8 private key, or null when this browser cannot do X25519 —
-// in which case the mailbox stays unusable rather than half-provisioned.
-export async function ensureInboxKey(ctx, { records: recordsOverride, fetchImpl = fetch } = {}) {
+// Once a key is published, this page does nothing more until the key changes.
+// Returns the PKCS#8 private key; null when it is not known or not uploaded yet,
+// or when this browser cannot do X25519. Throws when publishing fails.
+let ensuring = Promise.resolve(); // one at a time: an older key must not be published last
+export function ensureInboxKey(ctx, opts) {
+  const run = ensuring.then(() => ensureKey(ctx, opts));
+  ensuring = run.catch(() => {});
+  return run;
+}
+
+const published = new Map(); // accountId → private key (base64) of the last publish
+let saidUnsupported = false;
+async function ensureKey(ctx, {
+  records: recordsOverride, fetchImpl = fetch,
+  account = recordsOverride ? async () => ({ skewMs: 0 }) : accountIsHere,
+  flush = recordsOverride ? async () => true : flushConfirmed,
+} = {}) {
   if (!(await inboxCryptoSupported())) {
-    console.warn('[inbox] this browser has no WebCrypto X25519 — inbound Telegram events cannot be received');
+    if (!saidUnsupported) console.warn('[inbox] this browser has no WebCrypto X25519 — inbound Telegram events cannot be received');
+    saidUnsupported = true;
     return null;
   }
   const records = recordsOverride || recordsPort(ctx);
 
-  let privateKey = await readInboxKey(ctx, { records });
-  let publicKey;
-  if (privateKey) {
-    publicKey = await inboxPublicFromPrivate(privateKey);
-  } else {
-    const kp = await generateInboxKeypair();
-    privateKey = kp.privateKey;
-    publicKey = kp.publicKey;
-    // Vault first — see the ordering note above.
-    await records.put(INBOXKEY_RECORD_TYPE, {
-      recordId: INBOXKEY_RECORD_ID,
-      clientTs: Date.now(),
-      deleted: false,
-      privateKey: toBase64(privateKey),
+  const known = await readInboxKey(ctx, { records });
+  if (known && published.get(ctx.accountId) === toBase64(known)) return known;
+  // Made before the check, so nothing slow lies between the check and the write.
+  const fresh = known ? null : (await generateInboxKeypair()).privateKey;
+  const here = await account(ctx);
+  if (!here) return null;
+  if (fresh) { // if absent: another tab may have been quicker
+    await records.putIfAbsent(INBOXKEY_RECORD_TYPE, {
+      recordId: INBOXKEY_RECORD_ID, clientTs: Date.now() - here.skewMs, deleted: false, privateKey: toBase64(fresh),
     });
   }
+  if (!(await flush(ctx))) return null;
+  const privateKey = await readInboxKey(ctx, { records });
+  if (!privateKey) return null; // the store was reset meanwhile
 
   const res = await fetchImpl('/api/inbox/key', deadline({
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ public_key: toBase64(publicKey) }),
+    body: JSON.stringify({ public_key: toBase64(await inboxPublicFromPrivate(privateKey)) }),
   }));
   if (!res.ok) throw new Error(`could not publish the inbox key (${res.status})`);
+  published.set(ctx.accountId, toBase64(privateKey));
   return privateKey;
 }
 
@@ -312,7 +343,12 @@ export async function drainInbox(ctx, { apply, records, fetchImpl = fetch, flush
     };
     // A store still being rebuilt may lack the mark of a message that was
     // handled already, and an assistant message would run a second time.
-    if (!(await caughtUp())) return { applied: 0, failed: 0 };
+    // Its first pull broke off, and nothing else may start another one: pull here
+    // (bd med-rm4d). Still behind is a stall, so the poller backs off.
+    if (!(await caughtUp())) {
+      await requestDrain(ctx, { wake: true });
+      if (!(await caughtUp())) return { applied: 0, failed: 0, stalled: true };
+    }
 
     const privateKey = await readInboxKey(ctx, { records });
     if (!privateKey) return { applied: 0, failed: 0 };

@@ -2,7 +2,7 @@
 // keypair lives in the vault (so every device can drain), only its public half
 // reaches the server, and the mailbox transport opens what the Go server sealed.
 import 'fake-indexeddb/auto';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -12,6 +12,7 @@ import { openDb } from '../localdb.js';
 import { flushConfirmed, pullOnOpen, recordsPort, resetLocalSync, watchReset } from '../sync.js';
 import { TRIALCONSENT_VERSIONS } from '../../../domain/settings.js';
 import { inboxPublicFromPrivate, fromBase64, toBase64 } from '../crypto.js';
+import { device, fixtureAccount, syncServer } from './helpers/two-devices.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..');
 const VECTOR = JSON.parse(fs.readFileSync(
@@ -26,6 +27,12 @@ function fakeRecords(seed = {}, log = []) {
         log,
         list: async (type) => (store[type] || []).slice(),
         put: async (type, record) => {
+            log.push(`put:${type}`);
+            store[type] = [record];
+            return record;
+        },
+        putIfAbsent: async (type, record) => {
+            if (store[type]?.length) return store[type][0];
             log.push(`put:${type}`);
             store[type] = [record];
             return record;
@@ -81,13 +88,234 @@ describe('inbox.js — key provisioning', () => {
 
         expect(Array.from(second)).toEqual(Array.from(first));
         expect(records.log).not.toContain('put:inboxkey'); // no rotation
-        expect(fetchImpl).toHaveBeenCalledTimes(2); // republished, idempotently
+        expect(fetchImpl).toHaveBeenCalledTimes(1); // once per page load
+
+        // Another device's key arrived: that one is published now.
+        const other = fakeRecords();
+        const third = await ensureInboxKey(ctx, { records: other, fetchImpl });
+        expect(fetchImpl).toHaveBeenCalledTimes(2);
+        expect(fromBase64(JSON.parse(fetchImpl.mock.calls[1][1].body).public_key)).toEqual(await inboxPublicFromPrivate(third));
+    });
+
+    it('takes the key another tab saved in the same moment', async () => {
+        const records = fakeRecords();
+        const theirs = await ensureInboxKey(ctx, { records, fetchImpl: async () => ({ ok: true }) });
+        const real = records.list;
+        records.list = async () => { records.list = real; return []; }; // read just before the other tab wrote
+        expect(await ensureInboxKey(ctx, { records, fetchImpl: async () => ({ ok: true }) })).toEqual(theirs);
     });
 
     it('surfaces a failed publish rather than pretending the mailbox works', async () => {
         const records = fakeRecords();
         const fetchImpl = vi.fn(async () => ({ ok: false, status: 500 }));
         await expect(ensureInboxKey(ctx, { records, fetchImpl })).rejects.toThrow(/could not publish/);
+    });
+});
+
+// bd med-rm4d: a second key is a loss, because what waits under the first cannot
+// be opened any more. Real sync.js and crypto, one IndexedDB per device.
+describe('inbox.js — one mailbox key per account', () => {
+    let server;
+    let ctx;
+    let mailbox;
+    beforeEach(async () => {
+        vi.spyOn(console, 'warn').mockImplementation(() => {});
+        ctx = { ...(await fixtureAccount()), accountId: VECTOR.account_id };
+        server = syncServer();
+        mailbox = { publicKey: null, puts: 0, uploads: true, waiting: [{ id: 41, created_at_unix: 1, ct: VECTOR.sealed_b64 }] };
+        const sync = server.fetch;
+        server.fetch = async (url, init = {}) => {
+            const path = new URL(String(url), 'https://x.test').pathname;
+            if (path === '/api/inbox/key') {
+                mailbox.puts += 1;
+                mailbox.publicKey = JSON.parse(init.body).public_key;
+                return new Response(null, { status: 204 });
+            }
+            if (path === '/api/inbox') return new Response(JSON.stringify({ events: mailbox.waiting }));
+            if (path.startsWith('/api/inbox/')) {
+                mailbox.waiting = mailbox.waiting.filter((e) => e.id !== Number(path.split('/').pop()));
+                return new Response(null, { status: 204 });
+            }
+            if (path === '/api/sync/ops' && init.method === 'POST' && !mailbox.uploads) {
+                server.requests.push('POST ops');
+                return new Response('', { status: mailbox.refusal || 503 });
+            }
+            return sync(url, init);
+        };
+    });
+    afterEach(() => { vi.unstubAllGlobals(); vi.resetModules(); vi.restoreAllMocks(); });
+
+    const open = async (idb) => {
+        const d = await device(server, ctx, idb);
+        const inbox = await import('../inbox.js');
+        return Object.assign(d, {
+            pull: () => { d.use(); return d.sync.pullOnOpen(ctx); },
+            ensure: () => { d.use(); return inbox.ensureInboxKey(ctx); },
+            drain: (apply) => { d.use(); return inbox.drainInbox(ctx, { apply }); },
+            key: async () => { d.use(); const k = await inbox.readInboxKey(ctx); return k && toBase64(k); },
+        });
+    };
+    const publicOf = async (key) => toBase64(await inboxPublicFromPrivate(fromBase64(key)));
+    // The account's saved state has no key; the key came with a later change.
+    const accountWithKey = async ({ inSnapshot = false } = {}) => {
+        const { rawX25519PrivateToPkcs8 } = await import('../crypto.js');
+        const { uploadStore } = await import('./helpers/two-devices.js');
+        const a = await open();
+        await a.pull();
+        if (!inSnapshot) await uploadStore(a.sync, ctx);
+        const key = toBase64(await rawX25519PrivateToPkcs8(fromBase64(VECTOR.recipient_private_b64)));
+        await a.sync.writeRecord(ctx, 'inboxkey', { recordId: 'inboxkey', clientTs: 1, deleted: false, privateKey: key });
+        expect(await a.sync.flushConfirmed(ctx)).toBe(true);
+        if (inSnapshot) await uploadStore(a.sync, ctx);
+        return key;
+    };
+
+    it('a device whose changes did not load makes no key; the drain pulls again and applies the waiting tap once', async () => {
+        const key = await accountWithKey();
+        server.opsDown = true;
+        const b = await open();
+        const apply = vi.fn(async () => {});
+        await b.pull();
+        expect(await b.ensure()).toBeNull();
+        expect(await b.drain(apply)).toEqual({ applied: 0, failed: 0, stalled: true }); // the poller backs off
+        expect([await b.key(), mailbox.puts, apply.mock.calls.length, mailbox.waiting.length]).toEqual([null, 0, 0, 1]);
+
+        server.opsDown = false;
+        expect(await b.drain(apply)).toEqual({ applied: 1, failed: 0 }); // no other pull in between
+        expect(await b.drain(apply)).toEqual({ applied: 0, failed: 0 });
+        expect(apply).toHaveBeenCalledTimes(1);
+        await b.ensure();
+        expect([await b.key(), mailbox.publicKey]).toEqual([key, await publicOf(key)]);
+    });
+
+    it('after "Reset local sync" on an open page the key is unknown again, not missing', async () => {
+        const key = await accountWithKey();
+        const b = await open();
+        await b.pull(); // this page load has pulled everything once
+        server.opsDown = true;
+        await b.sync.resetLocalSync(ctx);
+        expect(await b.ensure()).toBeNull();
+        expect(mailbox.puts).toBe(0);
+        server.opsDown = false;
+        await b.pull();
+        await b.ensure();
+        expect(await b.key()).toBe(key);
+    });
+
+    it('a device that could not read the saved state makes no key', async () => {
+        const key = await accountWithKey({ inSnapshot: true });
+        server.snapshotGarbled = true;
+        const b = await open();
+        await b.pull();
+        expect(await b.ensure()).toBeNull();
+        server.snapshotGarbled = false;
+        const reloaded = await open(b.idb);
+        await reloaded.pull();
+        await reloaded.ensure();
+        expect([await reloaded.key(), mailbox.puts, mailbox.publicKey]).toEqual([key, 1, await publicOf(key)]);
+    });
+
+    it('a stored copy from an earlier visit publishes nothing before this visit has pulled', async () => {
+        await accountWithKey();
+        const b = await open();
+        await b.pull();
+        server.opsDown = true;
+        const reloaded = await open(b.idb);
+        await reloaded.pull();
+        expect(await reloaded.ensure()).toBeNull();
+        expect(mailbox.puts).toBe(0);
+    });
+
+    it('a new account gets its key right after the first complete pull, an empty one', async () => {
+        server.opsDown = true;
+        const a = await open();
+        await a.pull();
+        expect(await a.ensure()).toBeNull();
+        server.opsDown = false;
+        await a.pull();
+        expect(await a.ensure()).toBeInstanceOf(Uint8Array);
+        expect(mailbox.publicKey).toBe(await publicOf(await a.key()));
+        expect(server.tags()).toHaveLength(1); // and the private half is on the server
+    });
+
+    it('a key that could not be uploaded is not published; the same key is, once it is up', async () => {
+        const a = await open();
+        await a.pull();
+        mailbox.uploads = false;
+        expect(await a.ensure()).toBeNull();
+        const key = await a.key();
+        expect([typeof key, mailbox.puts]).toEqual(['string', 0]);
+        mailbox.uploads = true;
+        await a.pull();
+        await a.ensure();
+        expect([await a.key(), mailbox.publicKey]).toEqual([key, await publicOf(key)]);
+    });
+
+    it('two devices starting together end up with one key, the one the server seals to', async () => {
+        const a = await open();
+        await a.pull();
+        const b = await open();
+        await b.pull();
+        await a.ensure();
+        await b.ensure(); // has not seen the key of a
+        await a.pull();
+        await a.ensure();
+        expect(await a.key()).toBe(await b.key());
+        expect(mailbox.publicKey).toBe(await publicOf(await a.key()));
+    });
+
+    it('publishes the key the account settled on when its own upload brings a later one', async () => {
+        const now = vi.spyOn(Date, 'now');
+        const at = Date.parse('2026-12-01T08:00:00Z');
+        const [a, b] = [await open(), await open()];
+        await a.pull();
+        await b.pull();
+        now.mockReturnValue(at + 1000);
+        await a.ensure();
+        const settled = await a.key();
+        now.mockReturnValue(at);
+        await b.ensure();
+        expect([await b.key(), mailbox.publicKey]).toEqual([settled, await publicOf(settled)]);
+    });
+
+    it('sends nothing more while the server refuses this device\'s changes', async () => {
+        const a = await open();
+        await a.pull();
+        mailbox.uploads = false;
+        mailbox.refusal = 413; // the account is full
+        await a.sync.writeRecord(ctx, 'note', { recordId: 'note-1', clientTs: 1, deleted: false, content: 'x' });
+        await a.pull();
+        const posts = server.requests.length;
+        expect(await a.ensure()).toBeNull();
+        expect(server.requests).toHaveLength(posts); // each refused try counts towards pausing sync
+    });
+
+    it.each([['right', 0], ['an hour fast', 3600_000]])('a key that waited on one device loses to the one in use since (its clock is %s)', async (_what, fast) => {
+        const now = vi.spyOn(Date, 'now');
+        let time = Date.parse('2026-12-01T08:00:00Z');
+        const answer = server.fetch;
+        server.fetch = async (...args) => {
+            const res = await answer(...args);
+            res.headers.set('Date', new Date(time).toUTCString());
+            return res;
+        };
+        now.mockImplementation(() => time + fast);
+        const a = await open();
+        await a.pull();
+        mailbox.uploads = false;
+        await a.ensure();
+        mailbox.uploads = true;
+        time += 60_000;
+        now.mockImplementation(() => time);
+        const b = await open();
+        await b.pull();
+        await b.ensure();
+        const inUse = await b.key();
+        time += 60_000;
+        now.mockImplementation(() => time + fast);
+        await a.pull();
+        await a.ensure();
+        expect([await a.key(), mailbox.publicKey]).toEqual([inUse, await publicOf(inUse)]);
     });
 });
 
@@ -674,10 +902,12 @@ describe('inbox.js — drainInbox', () => {
             tx.objectStore('sync_meta').delete('tailCaughtUpAt');
             await new Promise((resolve) => { tx.oncomplete = resolve; });
             db.close();
+            const answers = fetch.getMockImplementation();
+            fetch.mockImplementation(async (...args) => (String(args[0]).startsWith('/api/sync/') ? new Response('', { status: 503 }) : answers(...args)));
             fetch.mockClear();
-            expect(await drain()).toEqual({ applied: 0, failed: 0 });
-            expect(fetch).not.toHaveBeenCalled();
-            await resetLocalSync(vaultCtx);
+            expect(await drain()).toEqual({ applied: 0, failed: 0, stalled: true });
+            expect(fetch.mock.calls.filter(([url]) => !String(url).startsWith('/api/sync/'))).toEqual([]);
+            fetch.mockImplementation(answers);
             expect(await drain()).toEqual({ applied: 1, failed: 0 });
         });
 
@@ -801,6 +1031,21 @@ describe('inbox.js — drainInbox', () => {
                 expect(await notes()).toEqual(['one']);
                 expect(server.replies).toEqual([UNSURE]);
                 expect(server.script).toHaveLength(3); // the model was not asked again
+            });
+
+            it('a reset between the run\'s mark and its first save saves nothing; the next pass saves both once', async () => {
+                const port = recordsPort(vaultCtx, undefined, { deferFlush: true });
+                let resets = 0;
+                const put = async (type, record) => {
+                    const row = await port.put(type, record);
+                    if (type === 'tgagentrun' && record.wrote && (resets += 1) === 1) await resetLocalSync(vaultCtx);
+                    return row;
+                };
+                expect(await read(both(), { records: { ...port, put }, watch: watchReset })).toEqual(HELD);
+                expect(await notes()).toEqual([]);
+                expect(await read(both())).toEqual({ applied: 1, failed: 0 });
+                expect(await notes()).toEqual(['one', 'two']);
+                expect(server.replies).toEqual([DONE]);
             });
 
             it('a save that lands in the new store while the reset runs is not saved a second time', async () => {

@@ -1137,7 +1137,10 @@ window.MedTrackerCloudReady = (async function boot() {
                 .then((m) => m.scheduleReminderRecompute(ctx))
                 .catch((e) => console.error('[cloud-boot] reminder recompute failed', e));
         };
-        startReconnectAutoDrain(ctx, { onAuthExpired: surfaceAuthExpired, onUpdateRequired: surfaceUpdateRequired, onSkewChange, onSettled: (info) => { logResumePull(info); retryHeldPresses(info); recomputeOnArrival(info); unifyLegacy(); linkExerciseLibrary(); floorTimeZone(); tellOvertaken(); evictShimTags().catch((e) => console.error('[cloud-boot] tag eviction failed', e)); return askFirstRun(); } });
+        // Set once the mailbox below is up: a key that could not be published yet
+        // (bd med-rm4d) is tried again after every drain.
+        let publishMailboxKey = () => {};
+        startReconnectAutoDrain(ctx, { onAuthExpired: surfaceAuthExpired, onUpdateRequired: surfaceUpdateRequired, onSkewChange, onSettled: (info) => { logResumePull(info); retryHeldPresses(info); recomputeOnArrival(info); unifyLegacy(); linkExerciseLibrary(); floorTimeZone(); tellOvertaken(); publishMailboxKey(); evictShimTags().catch((e) => console.error('[cloud-boot] tag eviction failed', e)); return askFirstRun(); } });
         // Pull to refresh (bd med-y7b4.6): one more drain through the same
         // single-slot guard. Registered after the boot pull so the two never
         // overlap. What lands repaints through notifyRecordsChanged.
@@ -1260,8 +1263,8 @@ window.MedTrackerCloudReady = (async function boot() {
             .catch((e) => console.error('[cloud-boot] mcp responder failed', e));
 
         // Publish this account's inbox public key so the relay can seal inbound
-        // Telegram events to it (bd med-76c.2). Generates the keypair on the
-        // first unlock that finds none. Best-effort: a failure here means
+        // Telegram events to it (bd med-76c.2). Generates the keypair once the
+        // whole account is here and holds none. Best-effort: a failure here means
         // inbound events are refused server-side, not that the app degrades.
         //
         // Then drain whatever the relay sealed while we were away: a Confirm
@@ -1354,8 +1357,9 @@ window.MedTrackerCloudReady = (async function boot() {
                 // above. A failed key publish means the relay refuses inbound
                 // events, not that the app degrades; a failed initial drain is
                 // just the next poll tick's work.
-                await ensureInboxKey(ctx)
+                publishMailboxKey = () => ensureInboxKey(ctx)
                     .catch((e) => console.error('[cloud-boot] inbox key publish failed', e));
+                await publishMailboxKey();
                 const result = await drainInbox(ctx, { apply })
                     .catch((e) => { console.error('[cloud-boot] initial inbox drain failed', e); return { applied: 0 }; });
                 if (result.applied > 0) await afterApply();
