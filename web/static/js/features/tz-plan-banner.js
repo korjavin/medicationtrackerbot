@@ -290,9 +290,9 @@
     }
 
     // `slot` lets Today mount the card in two places (bd med-26gl): 'top'
-    // takes only the actionable card (Apply / Cancel must be on screen, not
-    // below the fold), 'bottom' only the in-progress one. No slot mounts
-    // either. mountedKey is state-derived, so calling once per slot is safe.
+    // takes only the actionable card (always first under the call row),
+    // 'bottom' only the in-progress one. No slot mounts either. mountedKey is
+    // state-derived, so calling once per slot is safe.
     function mountCard(root, slot) {
         if (!root) return null;
         mountedKey = renderKey(cached.plan, cached.steps);
