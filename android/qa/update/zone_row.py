@@ -153,3 +153,30 @@ def row_zone():
     log('ALL RINGS', [(lt(a, 'UTC').strftime('%d %H:%M:%SZ'), tag) for a, tag in enq()])
 
 
+
+
+def opened_after_ring(step, zone, at):
+    """A reminder rings, the person opens the app from its icon: is the dose there, does the reminder stay?"""
+    ringcheck(step + '-ring', at); front(); web(); time.sleep(6)
+    log('SHADE', step, 'after opening the app', posted()); e = read(step, zone); collapse(); return e
+
+
+def row_zone2():
+    """Only the open end of row_zone: doses that ring in the new zone before anything was marked there."""
+    adb('uninstall', PKG); setzone(BER); clock('2026-12-28 20:00:00'); install(OLD); check(version()[0] == '2839', 'setup: the released 1.0', version()); CATAT[0] = len(catlines()) - 1
+    front(); firstrun(); allow_reminders()
+    for i, (m, hm) in enumerate(PLAN.items()): addmed(m, f'{i + 1}mg', hm)
+    leave(); clock('2026-12-29 07:01:00'); back('S1-berlin', BER); mark('S2-berlin-marked', BER, 'Aspirin')
+    # the app stays alive over the flight and is not ended: Zinc rings 13:00 New York
+    fly(NYC, '2026-12-29 16:10:00'); back('E1-newyork-front', NYC)
+    opened_after_ring('E2-alive-zinc-1300', NYC, '2026-12-29 18:00:00')
+    leave(); back('E3-alive-front-again', NYC)
+    # ended and started: is Zinc there now? Then Cipro rings 17:00 New York, nothing marked yet
+    closeapp(); check(not pid(), 'setup: the app is ended', pid()); front(); web(); time.sleep(6); read('E4-restarted', NYC)
+    opened_after_ring('E5-restarted-cipro-1700', NYC, '2026-12-29 22:00:00')
+    # Doxy 22:30 New York taken with the button on the reminder
+    ringcheck('E6-doxy-2230-ring', '2026-12-30 03:30:00'); shadebtn('Doxy', 'Take'); time.sleep(8); collapse()
+    log('SHADE after Take on the reminder', posted()); front(); web(); time.sleep(6); read('E6-doxy-taken-on-reminder', NYC)
+    # next morning
+    opened_after_ring('E7-aspirin-0800', NYC, '2026-12-30 13:00:00')
+    log('ALL RINGS', [(lt(a, 'UTC').strftime('%d %H:%M:%SZ'), tag) for a, tag in enq()])
