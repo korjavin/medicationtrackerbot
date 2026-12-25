@@ -1786,9 +1786,11 @@ mode, gated on the bridge platform being `ios` or `android`
   Lock Screen reminders still show (their text is Settings → Lock-screen text);
   both are said where it is turned on. `LocalAuthentication`
   `.deviceOwnerAuthentication` (biometrics, passcode fallback). States
-  locked / unlocking / unlocked: it locks at launch and on going to the
+  locked / unlocking / unlocked: it locks at launch, on going to the
   background (not on inactive — Control Center and the Face ID sheet itself
-  pass through inactive), and prompts once on the next activation; a cancel
+  pass through inactive), and on a return that finds *Lock* newly switched on
+  in iPhone Settings. It prompts once on the next activation, in that last
+  case on the same one; a cancel
   leaves the lock screen with an *Unlock* button and no re-prompt. The lock
   screen (N3, bd med-ckm5.15) is the 96 pt mark at the launch screen's spot,
   "Med Tracker is locked" and Unlock; a failed check (not a cancel) adds a
@@ -1801,6 +1803,10 @@ mode, gated on the bridge platform being `ios` or `android`
   print sheet is dismissed (its temp file deleted) and a download or print that
   finishes meanwhile is dropped, and every bridge op answers `locked`. Whenever the lock is on and the app is not active, a plain cover
   is drawn over the window, so the app-switcher snapshot shows no data.
+  One exception: *Lock* switched on in iPhone Settings while the app is in the
+  background. iOS took its picture before that, and the suspended app can't
+  replace it, so the old picture, records included, may show briefly in the
+  app switcher and while the app opens.
   Turning it off in Settings applies only after the next successful unlock
   in local mode; turning it on applies at once. With the passcode removed
   from the phone, the lock lets the user in (nothing to check against; it
