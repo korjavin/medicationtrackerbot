@@ -179,7 +179,7 @@ describe('inbox.js — one mailbox key per account', () => {
         phone.use();
         await phone.sync.writeRecord(ctx, 'inboxkey', { recordId: 'inboxkey', clientTs: 1, deleted: false, privateKey: key }, undefined, { flush: false });
         const applier = createInboxApplier(ctx, {
-            records: phone.sync.recordsPort(ctx), now: () => (STOCK_SLOT + 3600) * 1000, rearmRefire: () => {}, cancelRefire: () => {},
+            records: phone.sync.recordsPort(ctx), now: () => Date.now(), rearmRefire: () => {}, cancelRefire: () => {},
         });
         // The pull has asked for the changes and waits for the answer.
         const real = server.fetch;
