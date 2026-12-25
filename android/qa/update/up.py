@@ -408,6 +408,7 @@ def lock_on():
 
 def opened(locked, must=False):
     """Start the app as a person; with the lock, answer it."""
+    if not locked: sh('input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard'); time.sleep(1)  # a long wait turns the screen off
     start()
     if locked:
         asked = there(8, c='EditText')
