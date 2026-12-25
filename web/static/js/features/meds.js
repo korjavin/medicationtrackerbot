@@ -179,13 +179,20 @@ function _formatMedDateRange(startIso, endIso) {
 const MEDS_WEEKDAYS = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 const MEDS_WEEKDAYS_LONG = ['Sundays', 'Mondays', 'Tuesdays', 'Wednesdays', 'Thursdays', 'Fridays', 'Saturdays'];
 
+// Only readable times and days are shown. With a schedule_warning (medications.js,
+// bd med-8tj5) a daily one with some days, or an unknown type, rings every day.
 function _myMedsWhen(med, schedule) {
     const type = schedule && schedule.type;
     if (type === 'as_needed') return 'When needed';
-    if (type !== 'daily' && type !== 'weekly') return String(med.schedule || '');
-    const times = (Array.isArray(schedule.times) ? schedule.times : []).join(', ');
-    if (type === 'daily') return times;
-    const days = Array.isArray(schedule.days) ? schedule.days : [];
+    const warning = med.schedule_warning;
+    const readable = (list, ok) => (Array.isArray(list) ? list : []).filter(ok);
+    const times = readable(schedule && schedule.times, (t) => typeof t === 'string' && /^([01]\d|2[0-3]):[0-5]\d$/.test(t)).join(', ');
+    if (warning === 'no_reminders' || (warning && !times)) return 'Set when you take it';
+    const days = readable(schedule && schedule.days, (d) => typeof d === 'number' && MEDS_WEEKDAYS[d]);
+    if (type !== 'weekly') {
+        const plain = type === 'daily' && (!schedule.days || (days.length === schedule.days.length && new Set(days).size % 7 === 0));
+        return !warning || plain ? times : `Every day ${times}`;
+    }
     const names = days.length === 1 ? MEDS_WEEKDAYS_LONG[days[0]] : days.map((d) => MEDS_WEEKDAYS[d]).join(', ');
     return [names, times].filter(Boolean).join(' ');
 }
@@ -195,8 +202,22 @@ const _medsTracked = (med) => med.inventory_count !== null && med.inventory_coun
 // "17 left · lasts 8 days" / "stock not tracked"; '' at Out (its chip says it).
 function _myMedsStock(med, schedule) {
     if (!_medsTracked(med)) return 'stock not tracked';
-    if ((schedule && schedule.type) === 'as_needed') return med.inventory_count > 0 ? `${med.inventory_count} left` : '';
+    // How long it lasts is not known with a schedule_warning.
+    if ((schedule && schedule.type) === 'as_needed' || med.schedule_warning) return med.inventory_count > 0 ? `${med.inventory_count} left` : '';
     return _stockMeta(med);
+}
+
+// By calendar day: a course is over from the day after its end date.
+function _medEnded(med, now) {
+    const end = String(med.end_date || '').split('T')[0];
+    return !!end && end < `${now.getFullYear()}-${_pad2(now.getMonth() + 1)}-${_pad2(now.getDate())}`;
+}
+
+// The app plans no dose from the schedule, or not the said ones (bd med-8tj5).
+function _scheduleChip(med, now) {
+    if (!med.schedule_warning || _medEnded(med, now)) return null;
+    const text = med.schedule_warning === 'no_reminders' ? 'No reminders' : 'Check schedule';
+    return window.WGChip.create({ text, state: 'warn', small: true, icon: 'alert' });
 }
 
 // "N left", or Out's own label ("Out", "Out · 3 over") with no chip.
@@ -214,15 +235,13 @@ function _myMedsAgo(iso, now) {
 // Not in use: "Ended 2 Oct" for a course that ended, else "Last N days ago",
 // else "Never taken"; "· N left" when tracked.
 function _myMedsIdleMeta(med, now) {
-    const end = String(med.end_date || '').split('T')[0];
-    const ended = end && end < `${now.getFullYear()}-${_pad2(now.getMonth() + 1)}-${_pad2(now.getDate())}`;
-    const head = ended ? `Ended ${_formatMedDay(med.end_date)}`
+    const head = _medEnded(med, now) ? `Ended ${_formatMedDay(med.end_date)}`
         : med.last_taken_at ? `Last ${_myMedsAgo(med.last_taken_at, now)}` : 'Never taken';
     return _medsTracked(med) ? `${head} · ${_myMedsLeft(med)}` : head;
 }
 
 // A My meds row (kit .wg-row): title "Name · dose", meta = opts.meta (default:
-// when the med is taken), opts.chip, then the tags — course dates, Rx, EU,
+// when the med is taken), opts.chips, then the tags — course dates, Rx, EU,
 // Supplement, Archived, sync. opts.trail: the row's own buttons. Tap edits;
 // swipe / the ⋯ More button carry Edit / Delete (+ "Log a dose" on live rows
 // without their own Log button). opts.more false drops the More button.
@@ -244,7 +263,7 @@ function _buildMedsRow(med, parsedSchedule, opts = {}) {
     const meta = _medsEl('span', 'wg-row__meta wg-meds-row__meta');
     const text = opts.meta !== undefined ? opts.meta : _myMedsWhen(med, parsedSchedule);
     if (text) meta.appendChild(_medsEl('span', 'wg-meds-row__schedule', text));
-    if (opts.chip) meta.appendChild(opts.chip);
+    meta.append(...(opts.chips || []).filter(Boolean));
     const dates = opts.dates !== false && _formatMedDateRange(med.start_date, med.end_date);
     if (dates) meta.appendChild(_medsEl('span', 'wg-meds-row__dates', dates));
     if (med.normalized_name) {
@@ -335,10 +354,10 @@ function renderMeds() {
 
     add('Needs a refill', 'refill', g.refill, (m, s) => ({
         meta: whenStock(m, s),
-        chip: _stockChip(m),
+        chips: [_scheduleChip(m, now), _stockChip(m)],
         trail: [_medsButton('wg-meds-stock__update', 'Update', () => openStockSheet(m))],
     }));
-    add('Scheduled', 'scheduled', g.scheduled, (m, s) => ({ meta: whenStock(m, s) }));
+    add('Scheduled', 'scheduled', g.scheduled, (m, s) => ({ meta: whenStock(m, s), chips: [_scheduleChip(m, now)] }));
     add('When needed', 'as-needed', g.asNeeded, (m) => ({
         meta: [m.last_taken_at && `Last ${_myMedsAgo(m.last_taken_at, now)}`, _medsTracked(m) && _myMedsLeft(m)].filter(Boolean).join(' · '),
         trail: [_buildMedsLogButton(m)],
@@ -1413,6 +1432,7 @@ function _stockMeta(med) {
 
 // Sheet summary after "App has N": " · 2 a day · lasts 8 days".
 function _stockUsage(med) {
+    if (med.schedule_warning) return '';
     const daily = calculateDailyUsage(med);
     if (!daily) return ' · as needed';
     const days = Math.max(0, Math.floor(med.inventory_count / daily));
@@ -1859,6 +1879,7 @@ async function saveMedication() {
             name: payload.name,
             dosage: payload.dosage,
             schedule: payload.schedule,
+            schedule_warning: undefined, // the editor sends a valid one
             archived: !!payload.archived,
             supplement: !!payload.supplement,
             start_date: payload.start_date,
