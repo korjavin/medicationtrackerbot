@@ -8,4 +8,6 @@
     <color name="wd_fg_2">#C2F4FBF7</color>
     <color name="wd_danger">@color/wg_danger_fg</color>
     <color name="wd_line">@color/wg_line</color>
+    <color name="wd_ok">@color/wg_ok_fg</color>
+    <color name="wd_btn">@color/wg_raised_a</color>
 </resources>

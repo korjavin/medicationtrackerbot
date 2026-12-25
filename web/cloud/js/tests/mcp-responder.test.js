@@ -2336,7 +2336,7 @@ describe('cloud MCP response_example conformance', () => {
     expect(JSON.parse(created.schedule)).toEqual({ type: 'daily', times: ['13:00', '20:00'] });
     const medID = med.id;
     await w('medications.restock', { quantity: 30, note: 'Pharmacy refill' }, { id: String(medID) });
-    await w('medications.log_past', { medication_id: medID, taken_at: '2026-07-05T20:00:00.000Z' });
+    await w('medications.log_past', { medication_id: medID, taken_at: '2026-07-05T20:00:00.000Z', extra: true });
 
     const group = await w('workouts.groups.create', { name: 'Home Workout', description: 'Bodyweight rotation' });
     // sessions.next scans active groups for a weekday + time match, so the
@@ -2447,7 +2447,7 @@ describe('cloud MCP response_example conformance', () => {
       case 'workouts.exercise_library.merge': return { params: { id: ids.swingsDupID, into_id: ids.swingsID } };
       case 'medications.restocks.list': return { path_params: { id: String(ids.medID) } };
       // Now, an hour before the seeded 13:00 dose, still open: carries open_planned_dose (med-qwkt).
-      case 'medications.log_past': return { params: { medication_id: ids.medID, taken_at: '2026-07-06T12:00:00.000Z' } };
+      case 'medications.log_past': return { params: { medication_id: ids.medID, taken_at: '2026-07-06T12:00:00.000Z', extra: true } };
       case 'trackers.history': return { params: { days: 2 }, path_params: { id: ids.trackerID } };
       case 'food.products.search': return { params: { q: 'oat' } };
       case 'medications.intake.update': return { params: { updates: [] } };

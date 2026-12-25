@@ -726,6 +726,7 @@ export function createDispatcher({ router, now = Date.now }) {
         if (missing.length) {
           throw new MCPError(-32602, `write op "${op.id}" rejected: required field missing: ${missing.join(', ')}`);
         }
+        if (op.topic === 'medications') await router.domains.intake.refuseUnclearDose(op.id, input);
       }
 
       const { query, body } = splitInput(op, input);

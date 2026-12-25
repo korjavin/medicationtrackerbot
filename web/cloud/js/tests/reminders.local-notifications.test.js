@@ -9,6 +9,7 @@ import { pushSchedule } from '../push.js';
 import { requestFreshDrain, localRecordsPort, ORIGIN_UI } from '../sync.js';
 import { recomputeAndPush, recomputeOnArrival, recomputeOnReturn, localNotificationItems, scheduleReminderRecompute, cancelReminderRecompute, gateLocalSchedule, onLocalScheduleResult, remindersDomain } from '../reminders.js';
 import { createApiRouter } from '../apishim.js';
+import { refuseReason } from '../notification-actions.js';
 import { createIntakeDomain, foldAdherence } from '../../../domain/medintake.js';
 import { createInMemoryRecordsPort } from '../../../static/js/tests/helpers/cloud-shim-harness.js';
 
@@ -1475,6 +1476,12 @@ describe('an extra dose set to "Not taken" is never due (med-25pa)', () => {
 // bd med-inf4.5 — Take / Snooze on dose rows, and the queued presses replayed
 // at the top of every recompute.
 describe('notification actions: rows and the replay before the schedule (med-inf4.5)', () => {
+  it('accepts and refuses the same queued Takes as the Android shell (TodayWidgetTest reads this file too, med-3p2h.3)', () => {
+    const takes = JSON.parse(readFileSync(new URL('./fixtures/queued-takes.json', import.meta.url), 'utf8'));
+    for (const { why, press } of takes.accepted) expect(refuseReason(press), why).toBe('');
+    for (const { why, press } of takes.refused) expect(refuseReason(press), why).not.toBe('');
+  });
+
   const ctx = { accountId: 'acct-actions' };
   beforeEach(() => {
     vi.useFakeTimers();
@@ -1583,7 +1590,11 @@ describe('notification actions: rows and the replay before the schedule (med-inf
       ['taken in the app', inApp({ occ_ids: ids, action: 'take' }), [T(10), T(10)]],
       ['taken in the app at another time than planned', inApp({ occ_ids: ids, action: 'take', taken_at: iso(T(-25)) }), [T(-25), T(-25)]],
       ['only one of the two taken in the app: the press takes the other', inApp({ occ_ids: [ids[0]], action: 'take', taken_at: iso(T(-25)) }), [T(-25), T(30)]],
-    ])('%s', async (_, first, takenAt) => {
+      // Android's Today widget still showed the dose open: an older list, or the clock set back since, so the
+      // press reads earlier than the take (bd med-3p2h.3).
+      ['taken in the app, then on the widget with the clock set back 5 minutes', inApp({ occ_ids: ids, action: 'take' }), [T(10), T(10)], T(5)],
+      ['one of the two taken in the app, then both on the widget with the clock set back', inApp({ occ_ids: [ids[0]], action: 'take' }), [T(10), T(5)], T(5)],
+    ])('%s', async (_, first, takenAt, second = T(30)) => {
       const vault = repeatVault();
       vault.settings = [{ ...vault.settings[0], timezone: 'UTC' }];
       vault.medication = vault.medication.map((m) => ({ ...m, inventory_count: 30 }));
@@ -1602,11 +1613,11 @@ describe('notification actions: rows and the replay before the schedule (med-inf
       const queue = [];
       shell.actions.mockImplementation(async () => [...queue]);
       shell.ackActions.mockImplementation(async (acked) => { for (const id of acked) queue.splice(queue.findIndex((a) => a.id === id), 1); });
-      const press = (id) => queue.push({ id, action: 'take', slotUnix, medIds, atUnix: Math.floor(Date.now() / 1000) });
+      const press = (id, atUnix = Math.floor(Date.now() / 1000)) => queue.push({ id, action: 'take', slotUnix, medIds, atUnix });
 
       await first({ press, collect, route });
       vi.setSystemTime(T(30) * 1000);
-      press('p2');
+      press('p2', second);
       await collect();
 
       expect(queue).toEqual([]);

@@ -1,6 +1,8 @@
 package com.example.medtracker
 
+import com.example.medtracker.WidgetList.Button
 import com.example.medtracker.WidgetList.Kind
+import com.example.medtracker.WidgetList.TakeState
 import org.json.JSONArray
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -32,8 +34,12 @@ class WidgetListTest {
     private fun list(made: Long, vararg days: JSONObject) = JSONObject().put("v", 1).put("generatedAtUnix", made).put("timeZone", zone.id)
         .put("rules", JSONObject().put("showBeforeSec", 7200).put("missedAfterSec", 300).put("logAfterSec", 14400).put("keepAfterSec", 7200))
         .put("days", JSONArray(days.toList()))
-    private fun frame(list: JSONObject?, now: Long, z: ZoneId = zone, listHost: String? = "a.test", host: String? = "a.test") =
-        WidgetList.frame(list?.let { WidgetList.parse(it)!! }, listHost, host, now, z)
+    private fun frame(list: JSONObject?, now: Long, z: ZoneId = zone, listHost: String? = "a.test", host: String? = "a.test",
+                      takes: List<WidgetList.Take> = emptyList(), full: Boolean = false) =
+        WidgetList.frame(list?.let { WidgetList.parse(it)!! }, listHost, host, now, z, takes, full)
+    private fun take(day: String, slot: String, at: Long, state: TakeState, vararg names: String) =
+        WidgetList.Take(t(day, slot), names.map { "m-$it" }, names.toList(), at * 1000, state)
+    private fun WidgetList.Frame.buttons() = rows.map { it.button }
     private fun WidgetList.Frame.lines() = rows.map { "${it.names} | ${it.label} ${it.time}" }
 
     private val threeTaken = arrayOf(item(mon, "07:00", dose("A", "taken")), item(mon, "08:00", dose("B", "taken")), item(mon, "12:00", dose("C", "taken")))
@@ -59,7 +65,8 @@ class WidgetListTest {
         assertEquals(listOf(true, false), f.rows.map { it.missed })
         assertEquals("1 of 3 doses", f.title)
         assertEquals("Candecor turns Missed", t(mon, "20:05"), f.next)
-        assertEquals("only midnight is left", t(tue, "00:00"), frame(l, t(mon, "20:05")).next)
+        assertEquals("Metformin's Take turns into Log", t(mon, "22:00"), frame(l, t(mon, "20:05")).next)
+        assertEquals("only midnight is left", t(tue, "00:00"), frame(l, t(mon, "22:00")).next)
         assertEquals("Missed starts at slot + 5 min", "Due", frame(l, t(mon, "18:05") - 1).rows[0].label)
         assertEquals("Missed", frame(l, t(mon, "18:05")).rows[0].label)
         assertEquals("a missed dose stays all day", "Metformin", frame(l, t(mon, "23:59")).rows[0].names)
@@ -213,8 +220,99 @@ class WidgetListTest {
     @Test
     fun wd10NoListOrAnotherVaultsList() {
         val now = t(mon, "20:04")
-        for (f in listOf(frame(null, now), frame(dueList, now, listHost = "b.test"), frame(dueList, now, host = null), frame(dueList, now, listHost = null, host = null))) {
+        for (f in listOf(frame(dueList, now, host = null), frame(null, now, listHost = null, host = null))) {
             assertEquals(WidgetList.Frame(Kind.SIGNED_OUT, "Open Med Tracker", "No doses on this phone"), f)
+        }
+        // Set up, but a full phone could not keep the list: not "No doses", and no name, also with a Take waiting.
+        val waiting = listOf(take(mon, "20:00", now, TakeState.WAITING, "Candecor"))
+        for (f in listOf(frame(null, now), frame(null, now, takes = waiting), frame(dueList, now, listHost = "b.test"), frame(dueList, now, listHost = null))) {
+            assertEquals(WidgetList.Frame(Kind.NO_LIST, "Open the app to see today's doses"), f)
+        }
+    }
+
+    @Test
+    fun takeFromTheSlotOnAndLogAfterFourHoursOrWithoutRoom() {
+        val l = list(t(mon, "17:00"), day(mon, item(mon, "18:00", dose("Metformin"), dose("Done", "taken"), dose("Omega")), item(mon, "20:00", dose("Candecor"))), day(tue))
+        assertEquals("not before its time", listOf(Button.TAKE, Button.NONE), frame(l, t(mon, "20:00") - 1).buttons())
+        val f = frame(l, t(mon, "20:00"))
+        assertEquals(listOf(Button.TAKE, Button.TAKE), f.buttons())
+        assertEquals("the open doses only", listOf("m-Metformin", "m-Omega"), f.rows[0].medIds)
+        assertEquals(t(mon, "18:00"), f.rows[0].slotUnix)
+        assertEquals("/?action=medication_confirm&ids=1&scheduled=2", f.rows[0].url)
+        assertEquals(listOf(Button.TAKE, Button.TAKE), frame(l, t(mon, "22:00") - 1).buttons())
+        assertEquals(listOf(Button.LOG, Button.TAKE), frame(l, t(mon, "22:00")).buttons())
+        assertEquals(listOf(Button.LOG, Button.LOG), frame(l, t(mon, "20:00"), full = true).buttons())
+        assertEquals("nothing to log yet", Button.NONE, frame(l, t(mon, "19:00"), full = true).buttons()[1])
+    }
+
+    @Test
+    fun wd2ATakeCountsAtOnceAndItsRowLeavesAfterTheMinute() {
+        val at = t(mon, "20:04") + 30
+        val f = frame(dueList, at, takes = listOf(take(mon, "20:00", at, TakeState.UNDO, "Candecor")))
+        assertEquals("4 of 5 doses", f.title)
+        assertEquals(listOf("Candecor | Taken 20:04", "Magnesium | Next 22:00"), f.lines())
+        assertEquals(listOf(Button.UNDO, Button.NONE), f.buttons())
+        assertEquals("the end of the minute", at + 60, f.next)
+        val stored = listOf(take(mon, "20:00", at, TakeState.STORED, "Candecor"))
+        val g = frame(dueList, at + 60, takes = stored)
+        assertEquals("4 of 5 doses", g.title)
+        assertEquals(listOf("Magnesium | Next 22:00"), g.lines())
+        val last = list(t(mon, "20:04"), day(mon, *threeTaken, item(mon, "20:00", dose("Candecor"))))
+        assertEquals("All done today", frame(last, at + 60, takes = stored).title)
+        assertEquals("Mon 21 Dec · 4 taken", frame(last, at + 60, takes = stored).sub)
+        val later = list(t(mon, "20:04"), day(mon, item(mon, "20:00", dose("Candecor")), item(mon, "23:30", dose("Late"))))
+        assertEquals("Nothing until 23:30", frame(later, at + 60, takes = stored).title)
+        assertEquals("1 of 2 doses taken", frame(later, at + 60, takes = stored).sub)
+        // A list that has the dose taken decides: counted once.
+        val known = list(at + 5, day(mon, *threeTaken, item(mon, "20:00", dose("Candecor", "taken"))))
+        assertEquals("Mon 21 Dec · 4 taken", frame(known, at + 60, takes = stored).sub)
+    }
+
+    @Test
+    fun aTakeOfSomeDosesOfATimeLeavesTheOthersOpen() {
+        val at = t(mon, "20:04")
+        val l = list(at, day(mon, item(mon, "20:00", dose("A"), dose("B"), dose("C"))))
+        val f = frame(l, at, takes = listOf(take(mon, "20:00", at, TakeState.UNDO, "A", "B"), take(mon, "20:00", at, TakeState.STORED, "B")))
+        assertEquals("a queued Take cannot be undone", setOf("C | Due 20:00", "A | Taken 20:04"), f.lines().toSet())
+        assertEquals("2 of 3 doses", f.title)
+        assertEquals(listOf("m-C"), f.rows.single { it.button == Button.TAKE }.medIds)
+    }
+
+    /** Iris 119270: a Take a full phone could not queue stays, whatever the time, and the day is never "done". */
+    @Test
+    fun aWaitingTakeStaysPastMidnightAndIsNeverAllDone() {
+        val waiting = listOf(take(mon, "20:00", t(mon, "20:06"), TakeState.WAITING, "Candecor"))
+        val l = list(t(mon, "17:00"), day(mon, item(mon, "18:30", dose("Missed")), item(mon, "20:00", dose("Candecor")), item(mon, "22:00", dose("Magnesium"))),
+            day(tue, item(tue, "08:00", dose("B", "taken"))), day("2026-12-23"))
+        val f = frame(l, t(mon, "22:01"), takes = waiting)
+        assertEquals("after missed, before due", listOf("Missed | Missed 18:30", "Candecor | Taken 20:06", "Magnesium | Due 22:00"), f.lines())
+        assertEquals(listOf(false, true, false), f.rows.map { it.waiting })
+        assertEquals("no Undo", Button.NONE, f.rows[1].button)
+        assertEquals("before next", listOf("Candecor | Taken 20:06", "Magnesium | Next 22:00"),
+            frame(list(t(mon, "19:00"), day(mon, item(mon, "20:00", dose("Candecor")), item(mon, "22:00", dose("Magnesium")))), t(mon, "20:08"), takes = waiting).lines())
+        // Alone, on its own day, past midnight and its four hours, and on a day with nothing planned.
+        val only = list(t(mon, "20:00"), day(mon, item(mon, "20:00", dose("Candecor"))), day(tue, item(tue, "08:00", dose("B", "taken"))), day("2026-12-23"))
+        for ((now, time) in listOf(t(mon, "20:08") to "20:06", t(tue, "09:00") to "Mon 20:06", t("2026-12-23", "09:00") to "Mon 20:06")) {
+            val g = frame(only, now, takes = waiting)
+            assertEquals(Kind.ROWS, g.kind)
+            assertEquals(listOf("Candecor | Taken $time"), g.lines())
+        }
+        assertEquals("once stored it is done", Kind.DONE, frame(only, t(mon, "20:08"), takes = listOf(waiting[0].copy(state = TakeState.STORED))).kind)
+    }
+
+    @Test
+    fun aFixedZoneListsLaterDayAndLogLimitFollowItsZone() {
+        val l = list(t(mon, "23:31"), day(mon, item(mon, "23:30", dose("Late")), item(mon, "23:00", dose("Candecor"))), day(tue)).put("fixedZone", true)
+        val takes = listOf(take(mon, "23:00", t(mon, "23:32"), TakeState.WAITING, "Candecor"))
+        for (phone in listOf(zone.id, "Pacific/Kiritimati", "Pacific/Honolulu")) {
+            val z = ZoneId.of(phone)
+            assertEquals(listOf("Late | Due 23:30", "Candecor | Taken 23:32"), frame(l, t(mon, "23:33"), z, takes = takes).lines().sorted().reversed())
+            val f = frame(l, t(tue, "03:29"), z, takes = takes)
+            assertEquals(phone, listOf("Late | Missed Mon 23:30", "Candecor | Taken Mon 23:32"), f.lines())
+            assertEquals(phone, listOf(Button.TAKE, Button.NONE), f.buttons())
+            assertEquals("its four hours are over", listOf("Candecor | Taken Mon 23:32"), frame(l, t(tue, "03:30"), z, takes = takes).lines())
+            assertEquals("Log at the same moment", Button.LOG,
+                frame(list(t(mon, "09:00"), day(mon, item(mon, "08:00", dose("A")))).put("fixedZone", true), t(mon, "12:00"), z).buttons().single())
         }
     }
 

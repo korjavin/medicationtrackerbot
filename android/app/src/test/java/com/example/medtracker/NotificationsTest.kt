@@ -359,6 +359,12 @@ class NotificationsTest {
         assertEquals(1, q.count { it.getString("tag") == "s:20" && it.getString("action") == "take" })
         assertEquals(101L, q.last().getLong("atUnix"))
         assertEquals("a snooze of the tag stays", 1, q.count { it.getString("tag") == "s:20" && it.getString("action") == "snooze" })
+        // A Take of other meds of the slot (the widget, bd med-3p2h.3) must not push this one out.
+        fun meds(vararg presses: List<String>) = presses.fold(listOf<JSONObject>()) { all, m -> Notifications.enqueue(all, press("take", 1, meds = m)) }
+            .map { a -> a.getJSONArray("medIds").let { m -> (0 until m.length()).map(m::getString) } }
+        assertEquals(listOf(listOf("a"), listOf("b")), meds(listOf("a"), listOf("b")))
+        assertEquals(listOf(listOf("a", "b"), listOf("a")), meds(listOf("a", "b"), listOf("a")))
+        assertEquals(listOf(listOf("a", "b")), meds(listOf("a"), listOf("a", "b")))
     }
 
     @Test
