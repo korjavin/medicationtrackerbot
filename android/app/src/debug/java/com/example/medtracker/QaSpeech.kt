@@ -47,7 +47,7 @@ class QaA11y : AccessibilityService() {
                     // focus / click = TalkBack's own two actions on the toggle called `name`; away = focus on some plain text
                     val name = intent.getStringExtra("name").orEmpty()
                     fun find(node: AccessibilityNodeInfo): AccessibilityNodeInfo? {
-                        val text = node.text?.toString().orEmpty()
+                        val text = "${node.text ?: ""}${node.contentDescription ?: ""}" // WebView 161 puts an aria-label in the second
                         if (if (act == "away") !node.isCheckable && node.isVisibleToUser && text.isNotBlank() else node.isCheckable && name in text) return node
                         for (i in 0 until node.childCount) node.getChild(i)?.let(::find)?.let { return it }
                         return null

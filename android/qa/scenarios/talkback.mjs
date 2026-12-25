@@ -20,8 +20,9 @@ const PANEL = [
   ['qa-wgswitch', 'Delta', '<label class="wg-toggle"><input type="checkbox" role="switch" class="wg-toggle__input" id="qa-wgswitch" aria-label="Delta"></label>'],
   ['qa-btnswitch', 'Echo', '<button type="button" role="switch" aria-checked="false" class="wg-toggle" id="qa-btnswitch" aria-label="Echo"></button>'],
   ['qa-pressed', 'Foxtrot', '<button type="button" class="wg-choice wg-choice--check" aria-pressed="false" id="qa-pressed"><span>Foxtrot</span></button>'],
+  ['qa-btncheck', 'Golf', '<button type="button" role="checkbox" class="wg-choice wg-choice--check" aria-checked="false" id="qa-btncheck"><span>Golf</span></button>'],
 ];
-const NAMES = /Alpha|Bravo|Charlie|Delta|Echo|Foxtrot/;
+const NAMES = /Alpha|Bravo|Charlie|Delta|Echo|Foxtrot|Golf/;
 
 export default async function talkback(ctx) {
   const { shell, pkg, sleep, log } = ctx;
