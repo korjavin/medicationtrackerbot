@@ -1,0 +1,190 @@
+// THROWAWAY (bd med-lqu0): the page half of ios/UITests/ZoneProbeTests.swift.
+// Appended to the QA bundle's driver.js by ios/bundle-web.sh, active on a start
+// without ?qa=. Never touches Date or the time zone; records, judges nothing.
+(function () {
+    if (new URLSearchParams(window.location.search).get('qa')) return;
+    const DAY = 86400000;
+    const t0 = Date.now();
+    const loads = Number(window.localStorage.getItem('zone-probe.loads') || 0) + 1;
+    window.localStorage.setItem('zone-probe.loads', String(loads));
+    const out = {
+        probe: 'zone', phase: 'boot', document: Math.random().toString(36).slice(2, 10), loads, reads: 0, events: [], dialogs: [], warnings: [],
+    };
+    const sleep = (ms) => new Promise((r) => { setTimeout(r, ms); });
+    const raw = (op, args = {}) => window.webkit.messageHandlers.wgNative.postMessage({ op, args });
+    const visible = (el) => el.getClientRects().length > 0;
+    const text = (el) => el.innerText.replace(/\s+/g, ' ').trim();
+    const zone = () => ({ zone: Intl.DateTimeFormat().resolvedOptions().timeZone, offset: new Date().getTimezoneOffset(), wall: new Date().toString().slice(0, 33) });
+    const err = (e) => `error: ${(e && e.message) || e}`;
+    const dose = (r) => /^s:\d+$/.test(r.tag);
+
+    // [slot unix, fire unix, body] of every waiting dose reminder.
+    async function pending() {
+        const rows = await raw('notifications.qaPending');
+        return rows.filter(dose)
+            .map((r) => [Number(r.tag.slice(2)), r.fireAtUnix, r.body.replace(/\s+/g, ' ').slice(0, 60)])
+            .sort((a, b) => a[0] - b[0] || a[1] - b[1]);
+    }
+    // [slot unix, delivered unix, body] of every dose reminder in the notification centre.
+    async function delivered() {
+        const rows = await raw('notifications.qaDelivered');
+        return rows.filter(dose).map((r) => [Number(r.tag.slice(2)), Math.round(r.at), r.body.replace(/\s+/g, ' ').slice(0, 60)]);
+    }
+    const brief = (rows) => [...new Set(rows.map((r) => r[0]))].slice(0, 12);
+    // Asked before the entry's label is written, so the read is as early as the event.
+    function event(what, extra) {
+        const e = { what, at: Date.now(), ...zone(), ...extra };
+        out.events = [...out.events, e].slice(-30);
+        delivered().then((rows) => { e.delivered = rows.map((r) => r[0]); }, (x) => { e.delivered = err(x); });
+        raw('notifications.actions').then((rows) => { e.actions = rows; }, (x) => { e.actions = err(x); });
+        pending().then((rows) => { e.slots = brief(rows); e.count = rows.length; e.readAt = Date.now(); }, (x) => { e.slots = err(x); });
+    }
+    // Registered before the app's own listener (this file loads first).
+    // Reading the list goes through the app's own router, and the cure
+    // (med-kr75) checks the zone on every call there: the probe's reads would
+    // hide a late return. So no list read while hidden, nor for 15 s after a
+    // return on the second start (steps 2 and the returns test).
+    const QUIET = 15000;
+    let returned = 0;
+    const quiet = () => document.visibilityState === 'hidden' || (loads === 2 && Date.now() - returned < QUIET);
+    document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'visible') returned = Date.now();
+        event(document.visibilityState);
+    });
+    document.addEventListener('wg:local-reminders-scheduled', (e) => event('scheduled', { ok: e.detail && e.detail.ok }));
+
+    // A press the app refuses is named only in a warning.
+    const warn = console.warn;
+    console.warn = (...args) => {
+        out.warnings = [...out.warnings, [Date.now(), args.map(String).join(' ').slice(0, 160)]].slice(-10);
+        warn.apply(console, args);
+    };
+
+    let last = performance.now(), lastWall = Date.now(), lastZone = zone().zone;
+    setInterval(() => {
+        if (zone().zone !== lastZone) { lastZone = zone().zone; event('zone'); }
+        const gap = Date.now() - lastWall;
+        if (gap > 3000) out.events.push({ what: 'gap', at: Date.now(), ms: gap, perf: Math.round(performance.now() - last) });
+        last = performance.now(); lastWall = Date.now();
+    }, 250);
+
+    function rect(selector) {
+        const el = [...document.querySelectorAll(selector)].find(visible);
+        if (!el) return undefined;
+        const r = el.getBoundingClientRect();
+        return { x: r.left, y: r.top, w: r.width, h: r.height, label: text(el), card: text(el.closest('.wg-tl-focus') || el).slice(0, 200) };
+    }
+
+    function publish() {
+        if (!document.body) return;
+        let node = document.getElementById('wg-zone-probe');
+        if (!node) {
+            node = document.createElement('div');
+            node.id = 'wg-zone-probe';
+            node.className = 'wg-qa-hidden';
+            node.setAttribute('role', 'status');
+        }
+        const modal = [...document.querySelectorAll('[aria-modal="true"]')].filter(visible).at(-1);
+        const host = modal || document.body;
+        if (node.parentNode !== host) host.append(node);
+        Object.assign(out, zone());
+        out.now = Date.now();
+        out.dialog = modal ? text(modal).slice(0, 300) : null;
+        if (out.dialog && out.dialog !== (out.dialogs.at(-1) || [])[1]) out.dialogs.push([Date.now(), out.dialog]);
+        const list = document.getElementById('med-timeline-list');
+        out.timeline = list && visible(list) ? text(list).slice(0, 1200) : null;
+        const next = [...document.querySelectorAll('[data-section="next-up"]')].find(visible);
+        out.nextUp = next ? text(next).slice(0, 600) : null;
+        out.targets = { take: rect('.wg-tl-focus .wg-btn--primary') };
+        node.setAttribute('aria-label', JSON.stringify(out));
+    }
+    setInterval(publish, 200);
+
+    async function read() {
+        const askedAt = Date.now();
+        const silent = quiet();
+        const [rows, shade, actions] = await Promise.all([pending(), delivered(), raw('notifications.actions')]);
+        out.pending = rows.filter((r) => r[0] * 1000 < Date.now() + 32 * 3600000);
+        out.pendingAll = rows.length;
+        out.delivered = shade;
+        out.actions = actions;
+        out.askedAt = askedAt;
+        // What the app did alone since the return, just before the first list read.
+        if (!silent && returned && (out.quietEnd || {}).visibleAt !== returned) out.quietEnd = { visibleAt: returned, at: Date.now(), ...zone(), slots: brief(rows) };
+        if (silent) { out.doses = null; return; }
+        const [{ localRecordsPort }, doses, meds] = await Promise.all([
+            import('/js/sync.js'),
+            window.apiCallDirect(`/api/doses?from=${new Date(Date.now() - 32 * 3600000).toISOString()}&to=${new Date(Date.now() + 32 * 3600000).toISOString()}`, 'GET'),
+            window.apiCallDirect('/api/medications', 'GET'),
+        ]);
+        const names = new Map(meds.map((m) => [String(m.id), m.name]));
+        const port = localRecordsPort();
+        out.doses = doses.map((d) => [names.get(String(d.medId)) || d.name, d.localDate, d.localTime, d.tz, d.state, d.plannedAt, d.occId]);
+        out.meds = meds.map((m) => [m.name, m.schedule, m.created_at]);
+        out.storedZone = (await port.list('settings')).map((r) => r.timezone ?? null);
+        out.zoneFloor = (await port.list('tzfloor')).map((r) => r.timezone ?? null);
+        out.zoneChanges = (await port.list('tztransition')).map((r) => [r.recordId, r.old_tz, r.new_tz, r.switch_at]);
+        out.ledgerCut = (await port.list('ledgercut')).map((r) => r.at);
+        out.listAskedAt = askedAt;
+        out.readAt = Date.now();
+        out.reads += 1;
+    }
+
+    // Medicines two hours ago, one hour ago and in two hours, and QA Ring, whose
+    // clock time comes in six minutes in the zone the phone will fly to. The app
+    // has known all four, and kept its dose records, for four and a half days;
+    // every dose before today is taken. No zone is written.
+    async function seed() {
+        const api = window.apiCallDirect;
+        await api('/api/firstrun/complete', 'POST', { picked: [] });
+        window.localStorage.setItem('wg.notifyPermission.asked', '1');
+        await api('/api/settings/reminder-delivery', 'PUT', { verbosity: 'detailed' });
+        out.phase = 'asking permission';
+        out.permission = await raw('notifications.requestPermission');
+        out.phase = 'seeding';
+        const base = Math.floor(Date.now() / 300000) * 300000;
+        const at = (minutes) => new Date(base + minutes * 60000).toTimeString().slice(0, 5);
+        const away = zone().zone === 'Europe/Berlin' ? 'America/New_York' : 'Europe/Berlin';
+        const ring = Math.ceil((Date.now() + 6 * 60000) / 60000) * 60000;
+        const ringTime = new Date(ring).toLocaleTimeString('en-GB', { timeZone: away, hour: '2-digit', minute: '2-digit' });
+        window.localStorage.setItem('zone-probe.ring', JSON.stringify({ unix: ring / 1000, time: ringTime, zone: away }));
+        for (const [name, time] of [['QA Early', at(-120)], ['QA Second', at(-60)], ['QA Later', at(120)], ['QA Ring', ringTime]]) {
+            await api('/api/medications', 'POST', { name, dosage: '5mg', archived: false, supplement: false, schedule: JSON.stringify({ type: 'daily', times: [time] }) });
+        }
+        const port = (await import('/js/sync.js')).localRecordsPort();
+        const createdMs = Date.now() - 4.5 * DAY;
+        const created = new Date(createdMs).toISOString();
+        for (const m of await port.list('medication')) await port.put('medication', { ...m, clientTs: Date.now(), created_at: created });
+        for (const s of await port.list('medsched')) {
+            await port.del('medsched', s.recordId);
+            await port.put('medsched', { ...s, recordId: `medsched-${s.medication_id}-${Math.floor(createdMs / 1000)}-base`, clientTs: Date.now(), from: created });
+        }
+        // The list plans past doses only from this row's day on (medintake.js).
+        const [cut] = await port.list('ledgercut');
+        await port.put('ledgercut', { ...(cut || { recordId: 'ledgercut', recordType: 'ledgercut', deleted: false }), clientTs: Date.now(), at: created });
+        const midnight = new Date().setHours(0, 0, 0, 0);
+        const past = `/api/doses?from=${created}&to=${new Date(midnight - 1).toISOString()}`;
+        for (const d of await api(past, 'GET')) {
+            if (d.state === 'due') await api('/api/doses/act', 'POST', { occ_ids: [d.occId], action: 'take', taken_at: d.plannedAt });
+        }
+        window.localStorage.setItem('zone-probe.past', JSON.stringify((await api(past, 'GET')).map((d) => `${d.localDate} ${d.localTime} ${d.state}`)));
+        await sleep(4000); // the debounced replan
+        window.localStorage.setItem('zone-probe.seeded', '1');
+    }
+
+    (async () => {
+        while (document.readyState === 'loading' || !window.MedTrackerCloudReady) await sleep(50);
+        await window.MedTrackerCloudReady;
+        while (!document.querySelector('.wg-tabbar') || !window.apiCallDirect) await sleep(50);
+        out.bootMs = Date.now() - t0;
+        const seeded = window.localStorage.getItem('zone-probe.seeded');
+        if (!seeded) await seed();
+        out.ring = JSON.parse(window.localStorage.getItem('zone-probe.ring'));
+        out.past = JSON.parse(window.localStorage.getItem('zone-probe.past'));
+        out.phase = seeded ? 'ready' : 'seeded';
+        for (;;) {
+            await read().then(() => { out.readError = null; }, (e) => { out.readError = err(e); });
+            await sleep(500);
+        }
+    })().catch((e) => { out.phase = 'error'; out.error = err(e); });
+}());
