@@ -809,20 +809,28 @@ describe('Settings → Import/Export section', () => {
             expect(env.window.safeToast).not.toHaveBeenCalled();
         });
 
-        it('server not reached, or this device full: no feedback; without a feedback recipient a refusal does not mention it', async () => {
+        it.each([
+            ['offline', 'Couldn’t reach the server. Check your connection, or try again later.'],
+            ['device-full', 'That didn’t work: this device may be full. Free up some space, then try again.'],
+        ])('%s: no Send feedback, though feedback has a recipient; the error goes with the note', async (why, words) => {
+            await stopped('refused');
+            node('-retry').click();
+            await vi.waitFor(() => expect(env.window.CloudVault.retrySync).toHaveBeenCalled());
+            answer(why);
+            await vi.waitFor(() => expect(errorText()).toBe(words));
+            expect(node('-feedback').hidden).toBe(true);
+            for (const now of [null, 'refused']) { // ended by itself, then stopped anew
+                cause = now;
+                env.document.dispatchEvent(new env.window.CustomEvent('sync:status'));
+                await vi.waitFor(() => expect(node('').hidden).toBe(!now));
+            }
+            expect(errorText()).toBe('');
+        });
+
+        it('without a feedback recipient a refusal does not mention feedback', async () => {
             await stopped('refused', { feedback: false });
             node('-retry').click();
             await vi.waitFor(() => expect(env.window.CloudVault.retrySync).toHaveBeenCalled());
-            answer('offline');
-            await vi.waitFor(() => expect(errorText()).toBe('Couldn’t reach the server. Check your connection, or try again later.'));
-            expect(node('-feedback').hidden).toBe(true);
-            node('-retry').click();
-            await vi.waitFor(() => expect(env.window.CloudVault.retrySync).toHaveBeenCalledTimes(2));
-            answer('device-full');
-            await vi.waitFor(() => expect(errorText()).toBe('That didn’t work: this device may be full. Free up some space, then try again.'));
-            expect(node('-feedback').hidden).toBe(true);
-            node('-retry').click();
-            await vi.waitFor(() => expect(env.window.CloudVault.retrySync).toHaveBeenCalledTimes(3));
             answer('refused');
             await vi.waitFor(() => expect(errorText()).toBe('That didn’t work: the server refused them again. They’re still on this device.'));
             expect(node('-feedback').hidden).toBe(true);
