@@ -3190,6 +3190,13 @@ describe('inbox-apply.js — the assistant says Done only when it saved (med-w6g
         if (seedMore && seedMore.intake) expect(await t.dose(DOSE_B)).toBe('TAKEN');
     });
 
+    it('a write that finished but stored nothing: detailed says it may not have been saved, below the answer', async () => {
+        const seedMore = { workoutsession: [{ ...WORKOUT.workoutsession[0], status: 'completed' }] };
+        const t = setup([turn(finish), say('Noted')], { verbosity: 'detailed', seedMore });
+        await t.send();
+        expectReply(t.editReply, `Noted\n\n${UNSURE_TEXT}`);
+    });
+
     // "Morning and evening pill", and the model sends the morning one twice.
     const bySlot = write('medications.confirm_schedule', { scheduled_at: SLOT_ISO, medication_ids: ['med-a'] });
     const update = (...ids) => write('medications.intake.update', { updates: ids.map((id) => ({ id, status: 'TAKEN', taken_at: SLOT_ISO })) });
