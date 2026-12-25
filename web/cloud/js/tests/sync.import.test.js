@@ -716,6 +716,22 @@ describe('an import the server refused', () => {
     expect(count(server, 'POST ops')).toBe(sent);
   });
 
+  it.each(FORMS)('once paused, the saved state is not fetched again (%s)', async (_what, form) => {
+    const { server, ctx, a } = await paused(form);
+    const looks = count(server, 'GET snapshot');
+    for (let i = 0; i < 2; i += 1) await open(a, ctx);
+    expect(count(server, 'GET snapshot')).toBe(looks);
+  });
+
+  it.each([
+    ['the cursor moved', ({ localLastSeq }) => ({ localLastSeq: localLastSeq + 1 })],
+    ['the store was replaced at the same cursor', () => ({ syncGen: 'another' })],
+  ])('the pause is over once %s', async (_what, moved) => {
+    const { ctx, a } = await paused('snapshot');
+    await meta(a, moved(await meta(a)));
+    expect(await status(a, ctx)).toMatchObject({ restoreBlocked: false, wedged: false });
+  });
+
   it('a reset loads the account and ends the pause', async () => {
     const { server, ctx, a, fresh } = await paused('snapshot');
     await edit(a, ctx, 'bp-gone');
@@ -866,6 +882,17 @@ describe('an import the server refused', () => {
       expect(await status(again, ctx)).toMatchObject({ importRejected: false, importPending: false, restoreBlocked: false });
       expect(await fresh()).toEqual(HERE);
     }, 30000);
+  });
+
+  it('Try again uploads once when the saved state can\'t be fetched afterwards', async () => {
+    const { server, ctx, a } = await refused('snapshot');
+    accept(server);
+    const uploads = count(server, 'POST snapshot');
+    vi.stubGlobal('fetch', async (url, init) => (
+      init?.method !== 'POST' && String(url).endsWith('/snapshot') ? new Response('', { status: 503 }) : server.fetch(url, init)));
+    expect(await a.sync.retryStoppedSync(ctx)).toMatchObject({ importRejected: true, importLanded: false });
+    expect(count(server, 'POST snapshot')).toBe(uploads + 1);
+    expect(await a.ids(BP)).toEqual(HERE);
   });
 
   it('Try again claims nothing for a store that was reset during the check', async () => {
