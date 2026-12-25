@@ -21,6 +21,7 @@ import { createMedicationsDomain } from '../../../domain/medications.js';
 import { createEMACatalogue } from '../../../domain/ema-catalogue.js';
 import { planDoses, sortByEffective } from '../../../domain/medschedule.js';
 import { computeReminderHorizon } from '../../../domain/reminders.js';
+import { computeReminderEntries, openMedSlots } from '../../../cloud/js/reminders.js';
 import { boundary } from '../../../domain/lineage.js';
 
 const EMA_ASSET = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../data/ema-article57-rev90-v1.json');
@@ -1358,6 +1359,196 @@ describe('ledger v2 — doses regenerated from the cut (bd med-wi09.12)', () => 
         nowMs = day(21, 13);
         expect(shape(await doses(day(18, 0), day(22, 10)))).toEqual([[iso(day(22, 8)), 'upcoming']]);
         expect(await env.records.list('intake')).toEqual([]);
+    });
+
+    // bd med-2ss1: a stored open row (snoozed, undone, an old client's PENDING)
+    // follows the archive's history row like a derived dose; nothing deletes it.
+    describe('archiving a medicine with stored open doses', () => {
+        const SLOT = slot(day(20, 8));
+        const seed = () => ({ medication: [med()], ledgercut: [cutRow(day(18, 0))] });
+        const doseAt = (records, at, via) => createIntakeDomain({ records, now: () => at, timeZone: TZ, ...(via ? { via } : {}) });
+        const save = async (records, at, over) => createMedicationsDomain({ records, now: () => at, timeZone: TZ, rxnorm: null })
+            .update(7, { ...(await records.list('medication'))[0], ...over });
+        const OPEN = {
+            snoozed: (records) => doseAt(records, day(20, 9)).act({ occIds: [SLOT], action: 'snooze', minutes: 600 }),
+            undone: async (records) => {
+                await doseAt(records, day(20, 9)).act({ occIds: [SLOT], action: 'take' });
+                await doseAt(records, day(20, 9, 5)).act({ occIds: [SLOT], action: 'undo' });
+            },
+            'old PENDING': (records) => records.put('intake', pending(SLOT, day(20, 8))),
+        };
+        const stored = async (records) => (await records.listRaw('intake')).map((i) => [i.recordId, !!i.deleted, i.status]);
+
+        it.each(Object.keys(OPEN).flatMap((state) => [['take', state], ['skip', state]]))('a %s on another device survives (%s here)', async (action, state) => {
+            const here = createInMemoryRecordsPort(seed());
+            await OPEN[state](here);
+            const there = createInMemoryRecordsPort({ ...seed(), intake: await here.listRaw('intake') });
+            expect(await doseAt(there, day(20, 10)).act({ occIds: [SLOT], action })).toMatchObject({ updated: 1 });
+            await save(here, day(20, 10, 30), { archived: true });
+
+            const [mine, theirs] = [(await here.listRaw('intake'))[0], (await there.listRaw('intake'))[0]];
+            const merged = mergeIntake(mine, theirs);
+            expect(mergeIntake(theirs, mine)).toEqual(merged);
+            await here.put('intake', merged);
+            for (const r of await there.listRaw('stock')) await here.put('stock', r);
+            const seen = await doseAt(here, day(20, 11)).occurrences({ fromMs: day(20, 0), toMs: day(20, 23) });
+            expect(shape(seen)).toEqual([[iso(day(20, 8)), action === 'take' ? 'taken' : 'skipped']]);
+            const [m] = await createMedicationsDomain({ records: here, now: () => day(20, 11), timeZone: TZ, rxnorm: null }).list({ archived: true });
+            expect(m.inventory_count).toBe(action === 'take' ? 29 : 30);
+        });
+
+        it.each(Object.keys(OPEN))('no reader shows, rings or takes the cancelled dose, nor after it is active again (%s)', async (state) => {
+            open(seed(), day(20, 12));
+            const { records } = env;
+            await OPEN[state](records);
+            const row = await stored(records);
+            const body = (archived) => ({
+                name: 'Metformin', dosage: '500mg', schedule: DAILY('08:00'), tz_shift_policy: 'flexible', inventory_count: 30, archived
+            });
+            const api = env.window.apiCall;
+            const horizon = async () => (await computeReminderEntries({}, { records, timeZone: TZ })).filter((e) => e.kind === 'medication');
+            vi.useFakeTimers({ toFake: ['Date'], now: nowMs });
+            try {
+                // Control: the stored row is the open dose before the archive.
+                expect(shape(await doses(day(20, 0), day(20, 12)))).toEqual([[iso(day(20, 8)), state === 'snoozed' ? 'snoozed' : 'due']]);
+                expect(await openMedSlots({}, [day(20, 8)], { records, timeZone: TZ })).toEqual(new Set(state === 'snoozed' ? [] : [day(20, 8)]));
+                if (state === 'snoozed') expect((await horizon()).map((e) => e.fireAtUnix)).toContain(day(20, 19) / 1000);
+
+                await api('/api/medications/7', 'POST', body(true));
+                expect(await stored(records)).toEqual(row);
+                const quiet = async () => {
+                    expect(await doses(day(18, 0), nowMs)).toEqual([]);
+                    expect(await api('/api/history?days=7')).toEqual([]);
+                    expect(await openMedSlots({}, [day(20, 8)], { records, timeZone: TZ })).toEqual(new Set());
+                    const domain = doseAt(records, nowMs, 'telegram');
+                    expect(await domain.dueToday(nowMs)).toEqual([]);
+                    expect(await domain.listWindow({ fromMs: day(18, 0), toMs: nowMs })).toEqual([]); // the brief, analyses
+                    expect(await domain.doseLog({ fromMs: day(18, 0), toMs: nowMs })).toEqual([]); // gamification
+                    await expect(domain.confirm(SLOT, nowMs)).rejects.toMatchObject({ code: 'not_pending' }); // a Telegram tap
+                    expect(await domain.act({ occIds: [SLOT], action: 'take' })).toMatchObject({ updated: 0, failed: 1 });
+                    expect(await domain.confirmSchedule({ scheduledAt: iso(day(20, 8)), medicationIds: [7] })).toMatchObject({ failed: 1 });
+                };
+                await quiet();
+                expect(await horizon()).toEqual([]);
+                expect(await api('/api/medications/upcoming')).toEqual([]);
+                // The settled-day cache must follow too.
+                nowMs = day(21, 7);
+                vi.setSystemTime(nowMs);
+                await quiet();
+
+                await api('/api/medications/7', 'POST', body(false));
+                await quiet();
+                expect((await horizon()).map((e) => e.fireAtUnix)).not.toContain(day(20, 8) / 1000);
+                expect(shape(await doses(day(18, 0), day(21, 12)))).toEqual([[iso(day(21, 8)), 'upcoming']]);
+                expect(await stored(records)).toEqual(row);
+            } finally {
+                vi.useRealTimers();
+            }
+        });
+
+        it('a stored open dose whose time passed while archived stays hidden; one still ahead at the unarchive is planned again', async () => {
+            const records = createInMemoryRecordsPort({
+                ...seed(), intake: [pending(slot(day(21, 8)), day(21, 8)), pending(slot(day(22, 8)), day(22, 8))],
+            });
+            await save(records, day(20, 7), { archived: true });
+            const seen = async (at) => shape(await doseAt(records, at).occurrences({ fromMs: day(20, 0), toMs: day(22, 12) }));
+            expect(await seen(day(21, 12))).toEqual([]);
+            await save(records, day(21, 13), { archived: false });
+            expect(await seen(day(21, 14))).toEqual([[iso(day(22, 8)), 'upcoming']]);
+            expect(await seen(day(22, 9))).toEqual([[iso(day(22, 8)), 'due']]);
+        });
+
+        it('a taken dose undone after the archive is not due while archived, and open again once active', async () => {
+            const records = createInMemoryRecordsPort(seed());
+            await doseAt(records, day(20, 9)).act({ occIds: [SLOT], action: 'take' });
+            await save(records, day(20, 10), { archived: true });
+            await doseAt(records, day(20, 11)).act({ occIds: [SLOT], action: 'undo' });
+            const seen = async () => shape(await doseAt(records, day(20, 13)).occurrences({ fromMs: day(20, 0), toMs: day(20, 13) }));
+            expect(await seen()).toEqual([]);
+            await save(records, day(20, 12), { archived: false });
+            expect(await seen()).toEqual([[iso(day(20, 8)), 'due']]);
+            // Archived once more after the undo: gone for good.
+            await save(records, day(20, 12, 10), { archived: true });
+            await save(records, day(20, 12, 20), { archived: false });
+            expect(await seen()).toEqual([]);
+        });
+
+        it('confirming by medicine and time passes a cancelled row and takes the visible one of the same slot', async () => {
+            const step = `${SLOT}-tz_step`;
+            const undone = (recordId, at) => pending(recordId, day(20, 8), { status: 'UNTAKEN', rev: 2, via: 'app', acted_at: iso(at) });
+            const records = createInMemoryRecordsPort({ ...seed(), intake: [undone(SLOT, day(20, 9)), undone(step, day(20, 10, 30))] });
+            await save(records, day(20, 10), { archived: true });
+            await save(records, day(20, 11), { archived: false });
+            const domain = doseAt(records, day(20, 12));
+            expect((await domain.occurrences({ fromMs: day(20, 0), toMs: day(20, 12) })).map((o) => [o.occId, o.state])).toEqual([[step, 'due']]);
+            expect(await domain.confirmSchedule({ scheduledAt: iso(day(20, 8)), medicationIds: [7] })).toEqual({ status: 'confirmed' });
+            expect((await records.listRaw('intake')).map((i) => [i.recordId, i.status])).toEqual([[SLOT, 'UNTAKEN'], [step, 'TAKEN']]);
+        });
+
+        it('two devices un-archive one after the other: the dose the archive cancelled stays hidden', async () => {
+            const records = createInMemoryRecordsPort(seed());
+            await OPEN.undone(records);
+            await save(records, day(20, 10), { archived: true });
+            await save(records, day(20, 10, 30), { archived: false });
+            const again = (await records.list('medsched')).find((h) => h.archived === false);
+            await records.put('medsched', { ...again, recordId: `${again.recordId}b`, from: iso(day(20, 10, 40)) });
+            expect(await doseAt(records, day(20, 12)).occurrences({ fromMs: day(20, 0), toMs: day(20, 12) })).toEqual([]);
+        });
+
+        it('a manual log set back to not taken still blocks deleting its medicine', async () => {
+            const log = pending('intake-manual-1-a', day(20, 9), { status: 'UNTAKEN', rev: 2, via: 'app', acted_at: iso(day(20, 9, 5)) });
+            const records = createInMemoryRecordsPort({ ...seed(), intake: [log] });
+            await save(records, day(20, 10), { archived: true });
+            await expect(createMedicationsDomain({ records, now: () => day(20, 11), timeZone: TZ, rxnorm: null }).remove(7))
+                .rejects.toMatchObject({ code: 'has_intake_history' });
+        });
+
+        it('a snooze another device made after the archive is no action: the dose stays cancelled', async () => {
+            const here = createInMemoryRecordsPort(seed());
+            const there = createInMemoryRecordsPort(seed());
+            await save(here, day(20, 10), { archived: true });
+            await doseAt(there, day(20, 10, 30)).act({ occIds: [SLOT], action: 'snooze', minutes: 60 });
+            await here.put('intake', (await there.listRaw('intake'))[0]);
+            await save(here, day(20, 11), { archived: false });
+            expect(await doseAt(here, day(20, 13)).occurrences({ fromMs: day(20, 0), toMs: day(20, 13) })).toEqual([]);
+        });
+
+        it('a medicine archived before archive rows existed: the archived flag hides its stored open dose', async () => {
+            const records = createInMemoryRecordsPort({
+                medication: [{ ...med(), archived: true }], ledgercut: [cutRow(day(18, 0))], intake: [pending(SLOT, day(20, 8), { status: 'UNTAKEN', rev: 2, via: 'app', acted_at: iso(day(20, 9)) })],
+            });
+            const seen = async () => shape(await doseAt(records, day(20, 13)).occurrences({ fromMs: day(20, 0), toMs: day(20, 13) }));
+            expect(await seen()).toEqual([]);
+            // Its first un-archive records that archive, at the medicine's last write
+            // (clientTs 1): the undo came later, so the dose is open again.
+            await save(records, day(20, 12), { archived: false });
+            expect(await seen()).toEqual([[iso(day(20, 8)), 'due']]);
+        });
+
+        it('a medicine with only open rows can be deleted, one with a taken or skipped dose cannot; its open rows are no doses', async () => {
+            for (const [state, action] of [['undone'], ['snoozed'], ['old PENDING', 'take'], ['old PENDING', 'skip']]) {
+                const records = createInMemoryRecordsPort(seed());
+                await OPEN[state](records);
+                if (action) await doseAt(records, day(20, 10)).act({ occIds: [SLOT], action });
+                await save(records, day(20, 11), { archived: true });
+                const remove = createMedicationsDomain({ records, now: () => day(20, 12), timeZone: TZ, rxnorm: null }).remove(7);
+                if (action) await expect(remove).rejects.toMatchObject({ code: 'has_intake_history' });
+                else {
+                    await remove;
+                    expect(await records.list('medsched')).toEqual([]);
+                    const empty = async (r) => expect(await doseAt(r, day(20, 12)).occurrences({ fromMs: day(18, 0), toMs: day(22, 0) })).toEqual([]);
+                    await empty(records);
+                    // The dose is kept, for a Take from another device; the export carries it.
+                    const all = async (r) => (await Promise.all(['medication', 'medsched', 'intake', 'stock', 'ledgercut'].map((t) => r.listRaw(t)))).flat();
+                    expect((await records.listRaw('intake')).map((i) => !!i.deleted)).toEqual([false]);
+                    const back = vaultToRecords(JSON.parse(JSON.stringify(recordsToVault(await all(records), { now: day(20, 12) }))), { now: day(20, 12) });
+                    expect(back.filter((r) => r.recordType === 'intake' && !r.deleted).map((r) => r.recordId)).toEqual([SLOT]);
+                    const restored = createInMemoryRecordsPort({ ledgercut: [cutRow(day(18, 0))] });
+                    for (const r of back) await restored.put(r.recordType, r);
+                    await empty(restored);
+                }
+            }
+        });
     });
 
     it('a Telegram confirm and an in-app take of the same regenerated dose land on one id', async () => {
@@ -3257,6 +3448,44 @@ describe('Merge across time zones shows no dose that was never planned (bd med-1
             }
         });
 
+        // bd med-2ss1: archiving deletes nothing, so the rule above decides here too.
+        it.each([
+            ['snoozed', ['snooze 08:30'], 'taken'],
+            ['undone', ['take 08:05', 'undo 08:10'], 'taken'],
+            ['undone after the phone took it', ['take 08:05', 'undo 10:30'], 'undone'],
+            ['taken', ['take 08:05'], 'taken'],
+            ['undone after the archive', ['take 08:05', 'archive 10:30', 'undo 11:00'], 'undone'],
+        ])('%s in the account, whose medicine was then archived / taken on the phone', async (_, mine, state) => {
+            const { account, phone, id } = await pair();
+            const slot = slotAt(id, '08:00');
+            const archive = async (hhmm) => meds(account, BERLIN, time(hhmm)).update(id, { ...(await account.list('medication'))[0], archived: true });
+            for (const step of mine) {
+                if (step.startsWith('archive')) await archive(step.split(' ')[1]);
+                else await run(account, BERLIN, slot, [step]);
+            }
+            if (!mine.some((s) => s.startsWith('archive'))) await archive('11:00');
+            await run(phone, BERLIN, slot, ['take 10:00']);
+            for (const [here, there] of [[account, phone], [phone, account]]) {
+                const once = await merge(here, there, NOON);
+                const merged = load(once);
+                const [dose] = (await merged.list('intake')).filter((i) => i.recordId === slot);
+                expect(dose.status).toBe(state === 'taken' ? 'TAKEN' : 'UNTAKEN');
+                // In the phone the medicine stays active: a Merge keeps the receiver's own.
+                const active = here === phone;
+                expect((await merged.list('medication')).find((m) => m.name === 'Same').archived).toBe(!active);
+                if (state === 'taken') expect(await list(merged, BERLIN, NOON, ...DAY_10)).toEqual(['Same 12-10T08:00 taken']);
+                else if (!active) expect(await list(merged, BERLIN, NOON, ...DAY_10)).toEqual([]);
+                expect((await meds(merged, BERLIN, NOON).list({ archived: true })).find((m) => m.name === 'Same').inventory_count)
+                    .toBe(state === 'taken' ? 29 : 30);
+                expect(ofMeds(await merge(merged, there, NOON + 60_000))).toEqual(ofMeds(await dump(merged)));
+                // The account's other device still holds the open row: the merged answer wins there too.
+                if (state === 'taken' && here === account) {
+                    const other = (await account.list('intake')).find((i) => i.recordId === slot);
+                    expect(mergeIntake(other, dose)).toMatchObject({ status: 'TAKEN' });
+                }
+            }
+        });
+
         // A strict medicine moved Berlin → Tokyo: an approved plan moves its next dose.
         const planPair = async () => {
             const account = store();
@@ -3331,15 +3560,15 @@ describe('Merge across time zones shows no dose that was never planned (bd med-1
             expect((await planSeen(load(await merge(store(), p.phone, now, TOKYO)), now)).slice(1)).toEqual(want.slice(1));
         });
 
-        it('a plan dose undone in the account, whose medicine was then archived, stays taken when the phone took it', async () => {
-            for (const mine of [['take 1', 'undo 30'], ['snooze 1']]) {
+        it('a plan dose undone or snoozed in the account, whose medicine was then archived, and taken on the phone: the later answer', async () => {
+            for (const [mine, taken] of [[['take 1', 'undo 30'], false], [['take 0', 'undo 1'], true], [['snooze 1'], true]]) {
                 const p = await planPair();
                 await answer(p.account, p, mine);
                 await answer(p.phone, p, ['take 2']);
                 const now = p.planned + 3600_000;
                 const { recordId, ...m } = (await p.account.list('medication'))[0];
                 await meds(p.account, TOKYO, now).update(recordId, { ...m, archived: true });
-                expect(await p.account.listRaw('intake')).toMatchObject([{ recordId: p.slot, deleted: true }]);
+                expect(await p.account.listRaw('intake')).toMatchObject([{ recordId: p.slot, deleted: false }]);
                 const seen = async (records) => [
                     await list(records, TOKYO, now, ...PLAN_DAY),
                     (await meds(records, TOKYO, now).list({ archived: true })).find((x) => x.name === 'Same').inventory_count,
@@ -3347,7 +3576,7 @@ describe('Merge across time zones shows no dose that was never planned (bd med-1
                 // The phone's file names the slot id, or no id at all (an older app).
                 for (const mergeIn of [merge, mergeOldFile]) {
                     const once = load(await mergeIn(p.account, p.phone, now, TOKYO));
-                    expect(await seen(once), mine.join()).toEqual([[`Same ${p.step.plannedAt.slice(5, 16)} taken`], 29]);
+                    expect(await seen(once), mine.join()).toEqual(taken ? [[`Same ${p.step.plannedAt.slice(5, 16)} taken`], 29] : [[], 30]);
                     expect(ofMeds(await mergeIn(once, p.phone, now + 60_000, TOKYO))).toEqual(ofMeds(await dump(once)));
                 }
             }
