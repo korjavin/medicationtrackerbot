@@ -2192,6 +2192,22 @@ describe('the widget list follows each device schedule (med-3p2h.1)', () => {
       await settle();
       expect(lists.map((l) => l.days.length)).toEqual([7]);
     });
+
+    it.each([
+      ['turns unreadable', [false, true], 7],
+      ['turned readable: the records are from before', [true, false], 7],
+      ['stays readable', [false, false], 0],
+    ])('a saved state that %s while the list is built', async (_what, [before, after], sent) => {
+      const records = fakeRecords();
+      const { listRaw } = records;
+      let unread = before;
+      records.horizonBasis = async () => ({ seq: 4, pending: 0, skewMs: 0, caughtUp: true, unread });
+      records.listRaw = async (type) => { unread = after; return listRaw(type); };
+      await run({ records });
+      await settle();
+      expect(unread).toBe(after);
+      expect(lists.map((l) => l.days.length)).toEqual([sent]);
+    });
   });
 
   it('a run that read first and ends last, in the same second, does not replace the newer list', async () => {

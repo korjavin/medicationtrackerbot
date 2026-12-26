@@ -315,9 +315,10 @@ export async function recomputeAndPush(ctx, opts = {}) {
   }
   // The relay upload is started first and never waits on the device: a slow
   // or hung bridge call must not delay Telegram or the other devices.
-  // Asked again before the list goes: a reset during the build empties the store.
+  // Asked again before the list goes: a reset during the build empties the store,
+  // and a saved state that arrived meanwhile may be unreadable.
   widget.unread = basis?.unread === true;
-  if (basis?.caughtUp) widget.stillWhole = async () => (await records.horizonBasis()).caughtUp;
+  if (basis?.caughtUp) widget.basisNow = () => records.horizonBasis();
   const local = scheduleLocalNotifications(entries, pref, { generic: pref.lockscreen === 'generic' }, repeats, held ? null : widget);
   if (opts.deviceOnly) {
     await local;
@@ -598,18 +599,19 @@ let widgetSent = 0; // generatedAtUnix is whole seconds: of two runs in one seco
 // records: the one place every run reaches, whatever the delivery and the
 // reminder switches. Nothing is built for a shell without widget.set. Never
 // rejects, and says nothing about the schedule.
-async function sendWidgetList({ run, build, stillWhole, unread }) {
+async function sendWidgetList({ run, build, basisNow, unread }) {
   try {
     const native = globalThis.HomeWidget;
     if (typeof native?.isSupported !== 'function') return;
     if ((await withTimeout(Promise.resolve(native.isSupported()), GATE_TIMEOUT_MS)) !== true) return;
-    if (stillWhole && (await withTimeout(stillWhole(), GATE_TIMEOUT_MS)) !== true) {
+    const now = basisNow && await withTimeout(basisNow(), GATE_TIMEOUT_MS);
+    if (basisNow && now?.caughtUp !== true) {
       widgetHeld = true;
       return;
     }
     if (run < widgetSent) return;
     widgetSent = run;
-    await withTimeout(Promise.resolve(native.set(build(unread))), LOCAL_SCHEDULE_TIMEOUT_MS);
+    await withTimeout(Promise.resolve(native.set(build(unread || now?.unread === true))), LOCAL_SCHEDULE_TIMEOUT_MS);
   } catch (e) {
     console.error('[reminders] widget list not handed over', e);
   }
