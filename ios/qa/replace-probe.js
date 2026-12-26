@@ -68,7 +68,13 @@
         const call = now();
         const done = schedule([row('qa:new', far - 60, `QA new ${name}`), ...rest(others), lapse,
             ...due(arm === 'edited' ? 'QA edited' : 'QA due'), again[1]]).then((count) => ({ count, ms: Math.round((now() - call) * 1000) }));
-        if (arm === 'press') { await until(at + OFFSETS[1] / 1000 + 0.15); await take(pressed[0]); }
+        if (arm === 'press') {
+            // Only what rang can be pressed: iOS may lose this ring, and then the
+            // shell's own comes later. Taken before it, the dose rightly stays quiet.
+            const rung = async () => (await raw('qaRang')).some((r) => r.tag === pressed[0]);
+            while (now() < at + 6 && !(await rung())) await sleep(50);
+            if (await rung()) await take(pressed[0]);
+        }
         const answer = await done;
         await until(at + 7);
 
