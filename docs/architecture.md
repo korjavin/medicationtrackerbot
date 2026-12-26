@@ -285,10 +285,17 @@ same window the retired `slotmeds` records used. An unlink of the bot clears
 the ids at once, on sent rows too (med-w6gx.58). A tap with no ids (a reminder
 pushed before this shipped, one older than that window, or one from before an
 unlink of the same bot) saves nothing, rather than guessing from a time band:
-the relay answers it with an alert ("This reminder is out of date, so nothing
-was saved. Open the app to check this dose."), seals no event, and leaves the
+the relay answers it with an alert ("Nothing added by this tap. Check your log
+in the app."), seals no event, and leaves the
 message and the slot's repeats as they are (med-w6gx.61). A failed lookup is
 not "no ids": it asks for another tap.
+
+A tap acts only on the medicines its own message named (med-f4qe). A Confirm
+negates the sent row's `tg_message_id` instead of clearing it: the message is no
+longer live, so an in-app cancel never deletes it, but a repeated tap still finds
+its row. When no row has the message's id (an older server cleared it, or the
+answer to the send was lost), the tap is answered like one with no ids: the
+slot's other rows can be another medicine's, so they never stand in.
 
 **Subscription eviction** is reconciled on every boot: `ensurePushSubscription()`
 demands a live `pushManager.getSubscription()` and re-subscribes if it is gone,

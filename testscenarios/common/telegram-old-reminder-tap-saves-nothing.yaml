@@ -3,12 +3,12 @@ title: A tap on an out-of-date Telegram reminder says that nothing was saved
 platforms: [web, android, ios]
 preconditions:
   - Telegram is linked and a medication reminder with Confirm and Snooze buttons is in the chat
-  - The reminder is more than two days old, or Telegram was unlinked and the same bot linked again since and the dose is no longer due (while it is still due, the app uploads it again and a tap saves it)
+  - The reminder is more than two days old, or Telegram was unlinked and the same bot linked again since
 steps:
   - Tap Confirm on the old reminder, close the window that opens, then tap Snooze on it
   - Open the app, then look at the chat again
 invariants:
-  - Each tap opens a window with "This reminder is out of date, so nothing was saved. Open the app to check this dose."
+  - Each tap opens a window with "Nothing added by this tap. Check your log in the app."
   - The reminder message in the chat never changes to confirmed or snoozed, not after the taps and not after the app was opened
   - No dose is recorded or snoozed by the taps, and they neither stop nor start repeats of that reminder
   - Confirm and Snooze on a current reminder work as before
@@ -16,4 +16,4 @@ covered_by:
   web: internal/cloudserver/telegram_test.go#TestChildWebhook_MedTapWithoutIdentitySavesNothing
   android: internal/cloudserver/telegram_test.go#TestChildWebhook_MedTapWithoutIdentitySavesNothing  # the relay decides; the shell takes no part
   ios: internal/cloudserver/telegram_test.go#TestChildWebhook_MedTapWithoutIdentitySavesNothing  # the relay decides; the shell takes no part
-source: [med-w6gx.61]
+source: [med-w6gx.61, med-f4qe]

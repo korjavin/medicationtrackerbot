@@ -1557,8 +1557,41 @@ func TestMedIDsForMessage(t *testing.T) {
 	if ids, err := r.MedIDsForMessage(ctx, acc.ID, "s:1767225600", 42); err != nil || ids != "" {
 		t.Fatalf("MedIDsForMessage(unknown message) = %q, %v; want \"\"", ids, err)
 	}
-	if ids, _ := r.MedIDsForCallback(ctx, acc.ID, "s:1767225600"); ids != "2" {
-		t.Fatalf("MedIDsForCallback = %q, want the newest row's \"2\" (why the message lookup comes first)", ids)
+	// A confirmed message keeps what it named, and is never handed out for
+	// deletion; a new chat, the 48 h sweep and an unlink each drop it.
+	if err := r.ForgetSentMessage(ctx, acc.ID, "s:1767225600", 41); err != nil {
+		t.Fatalf("ForgetSentMessage: %v", err)
+	}
+	if ids, err := r.MedIDsForMessage(ctx, acc.ID, "s:1767225600", 41); err != nil || ids != "2,9" {
+		t.Fatalf("MedIDsForMessage(confirmed 41) = %q, %v; want \"2,9\"", ids, err)
+	}
+	if id, err := r.LastReminderMessageID(ctx, acc.ID, "s:1767225600"); err != nil || id != 0 {
+		t.Fatalf("LastReminderMessageID(confirmed) = %d, %v; want 0", id, err)
+	}
+	kept := func() (id int64) {
+		t.Helper()
+		if err := r.db.QueryRowContext(ctx, `SELECT tg_message_id FROM scheduled_pushes WHERE id = ?`, due[0].ID).Scan(&id); err != nil {
+			t.Fatalf("read tg_message_id: %v", err)
+		}
+		return id
+	}
+	for name, end := range map[string]func() error{
+		"a new chat": func() error { return r.ClearRelayRefires(ctx, acc.ID) },
+		"the 48 h sweep": func() error {
+			_, err := r.ScrubSentPushIdentity(ctx, now.Add(time.Hour))
+			return err
+		},
+		"an unlink": func() error { return r.DeleteBot(ctx, acc.ID) },
+	} {
+		if _, err := r.db.ExecContext(ctx, `UPDATE scheduled_pushes SET tg_message_id = -41 WHERE id = ?`, due[0].ID); err != nil {
+			t.Fatalf("seed the confirmed id: %v", err)
+		}
+		if err := end(); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if id := kept(); id != 0 {
+			t.Errorf("tg_message_id after %s = %d, want 0", name, id)
+		}
 	}
 }
 
@@ -1592,24 +1625,16 @@ func TestScheduledPushMedIDs(t *testing.T) {
 		t.Fatalf("due = %+v, want one row carrying tg_med_ids 2,9", due)
 	}
 
-	// While the row is live the stem resolves to the identity the tap needs.
-	if ids, err := r.MedIDsForCallback(ctx, acc.ID, "s:1767225600"); err != nil || ids != "2,9" {
-		t.Fatalf("MedIDsForCallback = %q, %v; want \"2,9\", nil", ids, err)
-	}
-	if ids, err := r.MedIDsForCallback(ctx, acc.ID, "s:999"); err != nil || ids != "" {
-		t.Fatalf("MedIDsForCallback(unknown) = %q, %v; want \"\", nil", ids, err)
-	}
-
 	// The relay chains the next re-fire from the row it just sent: identity rides along.
 	if err := r.RescheduleRelayRefire(ctx, acc.ID, past, due[0].TGText, due[0].TGCallback, due[0].TGMedIDs, 7); err != nil {
 		t.Fatalf("RescheduleRelayRefire: %v", err)
 	}
-	if err := r.MarkPushSent(ctx, due[0].ID, now, 0); err != nil {
+	if err := r.MarkPushSent(ctx, due[0].ID, now, 7); err != nil {
 		t.Fatalf("MarkPushSent: %v", err)
 	}
-	// The sent row is scrubbed; the pending re-fire is what answers the next tap.
-	if ids, err := r.MedIDsForCallback(ctx, acc.ID, "s:1767225600"); err != nil || ids != "2,9" {
-		t.Fatalf("MedIDsForCallback after send = %q, %v; want the re-fire's \"2,9\", nil", ids, err)
+	// The sent row answers a tap on its message.
+	if ids, err := r.MedIDsForMessage(ctx, acc.ID, "s:1767225600", 7); err != nil || ids != "2,9" {
+		t.Fatalf("MedIDsForMessage after send = %q, %v; want \"2,9\", nil", ids, err)
 	}
 	refires, err := r.DueScheduledPushes(ctx, now)
 	if err != nil {
@@ -1618,13 +1643,13 @@ func TestScheduledPushMedIDs(t *testing.T) {
 	if len(refires) != 1 || refires[0].TGMedIDs != "2,9" {
 		t.Fatalf("re-fire = %+v, want one row carrying 2,9", refires)
 	}
-	if err := r.MarkPushSent(ctx, refires[0].ID, now, 0); err != nil {
+	if err := r.MarkPushSent(ctx, refires[0].ID, now, 8); err != nil {
 		t.Fatalf("MarkPushSent (refire): %v", err)
 	}
 	// The chain has ended, but the sent rows still answer a late tap — the 48h
 	// window that replaces the old slotmeds retention.
-	if ids, err := r.MedIDsForCallback(ctx, acc.ID, "s:1767225600"); err != nil || ids != "2,9" {
-		t.Fatalf("MedIDsForCallback after the chain ends = %q, %v; want \"2,9\", nil", ids, err)
+	if ids, err := r.MedIDsForMessage(ctx, acc.ID, "s:1767225600", 8); err != nil || ids != "2,9" {
+		t.Fatalf("MedIDsForMessage after the chain ends = %q, %v; want \"2,9\", nil", ids, err)
 	}
 
 	// A row still inside the window keeps its addressing; past it, the sweep
@@ -1632,14 +1657,14 @@ func TestScheduledPushMedIDs(t *testing.T) {
 	if n, err := r.ScrubSentPushIdentity(ctx, now.Add(-48*time.Hour)); err != nil || n != 0 {
 		t.Fatalf("ScrubSentPushIdentity(fresh rows) = %d, %v; want 0, nil", n, err)
 	}
-	if ids, _ := r.MedIDsForCallback(ctx, acc.ID, "s:1767225600"); ids != "2,9" {
-		t.Fatalf("MedIDsForCallback after scrubbing older rows = %q, want \"2,9\"", ids)
+	if ids, _ := r.MedIDsForMessage(ctx, acc.ID, "s:1767225600", 8); ids != "2,9" {
+		t.Fatalf("MedIDsForMessage after scrubbing older rows = %q, want \"2,9\"", ids)
 	}
 	if n, err := r.ScrubSentPushIdentity(ctx, now.Add(time.Hour)); err != nil || n != 2 {
 		t.Fatalf("ScrubSentPushIdentity(past the window) = %d, %v; want 2, nil", n, err)
 	}
-	if ids, err := r.MedIDsForCallback(ctx, acc.ID, "s:1767225600"); err != nil || ids != "" {
-		t.Fatalf("MedIDsForCallback after the retention sweep = %q, %v; want \"\", nil", ids, err)
+	if ids, err := r.MedIDsForMessage(ctx, acc.ID, "s:1767225600", 8); err != nil || ids != "" {
+		t.Fatalf("MedIDsForMessage after the retention sweep = %q, %v; want \"\", nil", ids, err)
 	}
 }
 

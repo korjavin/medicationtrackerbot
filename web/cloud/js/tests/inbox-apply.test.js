@@ -182,6 +182,27 @@ describe('inbox-apply.js — a Telegram Confirm/Snooze tap', () => {
         expect((await records.list('medication')).find((m) => m.recordId === 'med-a').inventory_count).toBe(30);
     });
 
+    // bd med-f4qe: the relay seals only the tapped message's own medicine, on
+    // the first tap, its redelivery and a second tap alike.
+    it.each(['confirm', 'snooze'])('a repeated tap (%s) leaves the slot\'s other medicine alone', async (again) => {
+        const records = fakeRecords(seed());
+        const now = () => (TAP_UNIX + 60) * 1000;
+        const row = async (type, id) => (await records.list(type)).find((r) => r.recordId === id);
+        const otherDose = await row('intake', `intake-med-b-${SLOT_UNIX}`);
+        const otherMed = await row('medication', 'med-b');
+        const tap = (event, later) => applyIntakeSlotAction({ ...medsNamed(event, ['med-a']), at_unix: TAP_UNIX + later }, { intake: domainFor(records, now), records, now });
+
+        await tap(confirmEvent, 0);
+        const repeat = again === 'confirm' ? confirmEvent : snoozeEvent;
+        await tap(repeat, 0);
+        await tap(repeat, 5);
+
+        expect(await row('intake', `intake-med-a-${SLOT_UNIX}`)).toMatchObject({ status: 'TAKEN', taken_at: new Date(TAP_UNIX * 1000).toISOString() });
+        expect((await row('medication', 'med-a')).inventory_count).toBe(29);
+        expect(await row('intake', `intake-med-b-${SLOT_UNIX}`)).toEqual(otherDose);
+        expect(await row('medication', 'med-b')).toEqual(otherMed);
+    });
+
     // Two meds due at the same instant, seeded with a REAL schedule and NO
     // intake rows (bd med-wi09.12: nothing stores a PENDING prediction): the
     // projection lists both doses, and Confirm must record BOTH at their exact
