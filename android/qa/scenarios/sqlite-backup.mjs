@@ -116,9 +116,9 @@ export default async function sqliteBackup(ctx) {
       await phone.outcome(page);
       return page;
     };
-    const goneAndNotBackedUp = async () => {
+    const goneAndNotBackedUp = async (kept = [FOLDER.leveldb]) => {
       const left = await folders();
-      expect(left.join() === FOLDER.leveldb, `after the erase: ${left}`);
+      expect(left.join() === kept.join(), `after the erase: ${left}`);
       const said = await shell(`timeout 150 bmgr backupnow ${pkg}`);
       expect(new RegExp(`Package ${pkg} with result: Success`).test(said), `backupnow: ${said}`);
       const files = (await shell(`find /data /cache -path '*${pkg}*' -type f 2>/dev/null | grep -i -e localtransport -e /backup/; true`)).split('\n').filter(Boolean);
@@ -126,8 +126,8 @@ export default async function sqliteBackup(ctx) {
       let entries;
       for (const f of files) { // the same one under /data/data and /data/user/0
         entries = (await shell(`tar -tf '${f}'`)).split('\n').filter(Boolean);
-        // The LevelDB folder is new since the restore, so this is the backup made just now.
-        expect(entries.some((e) => e.endsWith(`/${FOLDER.leveldb}/CURRENT`)), `${f}: not the new backup: ${entries}`);
+        // The LevelDB folder is new since the restore, so this is the backup made just now. Without one the older backup still had the SQLite folder.
+        expect(entries.some((e) => e.endsWith(`/${FOLDER.leveldb}/CURRENT`)) === kept.length > 0, `${f}: not the new backup: ${entries}`);
         expect(!entries.some((e) => new RegExp(`/${HOST}(/|$)`).test(e)), `${f}: in the next backup: ${entries}`);
       }
       return { left, files, entries };
@@ -170,7 +170,7 @@ export default async function sqliteBackup(ctx) {
       expect(before.includes(HOST), `gone before the erase: ${before}`);
       const res = await call(account, 'local.erase', { enrolled: true });
       expect(res.ok && res.result === true, `local.erase: ${JSON.stringify(res)}`);
-      return { before, ...(await goneAndNotBackedUp()) };
+      return { before, ...(await goneAndNotBackedUp([])) }; // no database at all (bd med-4kmt.34)
     });
     await webView('com.android.webview');
     await trial('off');

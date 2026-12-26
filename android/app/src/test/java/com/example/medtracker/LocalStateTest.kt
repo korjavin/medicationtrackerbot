@@ -78,6 +78,7 @@ class LocalStateTest {
     }
 
     @Test
+    @Config(shadows = [WipeView::class])
     fun aWriteThatDoesNotReachTheDiskIsAnErrorAndTheOldValueStays() {
         call(set("has-data"))
         // A file where the prefs directory should be: every write fails, root or not.
@@ -88,12 +89,11 @@ class LocalStateTest {
             assertEquals("has-data", call())
             assertEquals("an erase over records", "error: write failed", call(set("none")))
             assertEquals("has-data", call())
-            // The wipe does not start without its none: no gate taken, nothing deleted.
-            var wiped: Boolean? = null
-            LocalWipe.run(c) { wiped = it }
-            afterTheLog()
-            assertEquals(false, wiped)
-            assertFalse(LocalWipe.gate.busy)
+            // The wipe fails without its none, and nothing is deleted.
+            store()
+            assertEquals(false, wipe(c))
+            assertEquals(everything, left())
+            assertEquals("has-data", call())
         } finally {
             dir.delete()
         }
@@ -101,6 +101,7 @@ class LocalStateTest {
 
     /** The state is none already: a full disk refuses neither local.reset nor Join and erase. */
     @Test
+    @Config(shadows = [WipeView::class])
     fun theStateItAlreadyHasNeedsNoWrite() {
         dir.deleteRecursively()
         assertTrue(dir.createNewFile()) // every write fails, as above
@@ -108,11 +109,8 @@ class LocalStateTest {
             assertEquals("none", call(set("none")))
             assertEquals("error: write failed", call(set("lost")))
             assertEquals("the failed write left nothing behind", "none", call(set("none")))
-            LocalWipe.run(c) {}
-            afterTheLog()
-            assertTrue("the wipe did not start", LocalWipe.gate.busy)
+            assertEquals(true, wipe(c))
         } finally {
-            LocalWipe.gate.end()
             dir.delete()
         }
     }
@@ -126,22 +124,38 @@ class LocalStateTest {
         companion object {
             private var chrome: WebChromeClient? = null
             var loaded = false
-            /** The page's answer. */
-            fun wiped(c: Context, title: String = "wg-wiped") {
+            /** The page's answer, and all that follows until the log's deletion on its own thread. */
+            fun answers(c: Context, title: String = "wg-wiped") {
                 chrome!!.onReceivedTitle(WebView(c), title)
+                shadowOf(Looper.getMainLooper()).idle()
+            }
+            /** The same, up to the wipe's end. */
+            fun wiped(c: Context, title: String = "wg-wiped") {
+                answers(c, title)
+                LocalLog.worker.submit(Runnable {}).get()
                 shadowOf(Looper.getMainLooper()).idle()
             }
         }
     }
 
-    private fun wipe(context: Context): Boolean? {
+    private fun wipe(context: Context, title: String = "wg-wiped"): Boolean? {
         var done: Boolean? = null
         LocalWipe.run(context) { done = it }
-        afterTheLog()
-        WipeView.wiped(c)
+        if (LocalWipe.gate.busy) WipeView.wiped(c, title)
         assertFalse(LocalWipe.gate.busy)
         return done
     }
+
+    // The local origin's database as either engine keeps it, and the app's own log. Nothing in it is readable for an engine.
+    private val levelDb = File(c.dataDir, LogCut.DIR)
+    private val parts = listOf(
+        File(levelDb, "000003.log"), File(levelDb.path.removeSuffix("leveldb") + "blob/1/00/1"),
+        File(c.dataDir, "${LogCut.SQLITE_DIR}/0"), File(c.noBackupFilesDir, "log/${LocalOrigin.HOST}/active"),
+    )
+    private val everything = parts.map { it.path }.toSet()
+    private fun store() = parts.forEach { it.parentFile!!.mkdirs(); it.writeText("x") }
+    /** Every file of the origin, wherever an erase may have put it. */
+    private fun left() = (listOf(levelDb.parentFile!!, c.noBackupFilesDir).flatMap { d -> d.walk().filter { it.isFile } }).map { it.path }.toSet()
 
     /** bd med-4kmt.22: Join and erase also deletes a damaged database that was set aside; if it can't, it says so. */
     @Test
@@ -158,64 +172,105 @@ class LocalStateTest {
         assertFalse(f.exists())
     }
 
-    /** RJOIN J1/J2 (bd med-4kmt.14.2): the log, the state, what was set aside, the wipe page; done only if all four worked. */
+    /** bd med-4kmt.34: the database goes without the engine, the state and the log after it; the page's word alone deletes nothing. */
     @Test
     @Config(shadows = [WipeView::class])
-    fun joinAndEraseDeletesTheLogThenSetsNoneThenDeletesWhatIsSetAsideThenWipes() {
-        val aside = File(c.noBackupFilesDir, "wg-aside-1.leveldb")
-        val log = File(c.noBackupFilesDir, "log/${LocalOrigin.HOST}/active")
-        val stuck = File(log.parentFile, "stuck/x")
-        fun found() = listOf(log.exists(), LocalState.get(c), aside.exists(), WipeView.loaded)
-        val asideAt = mutableListOf<List<Any>>()
-        val folder = object : File(c.noBackupFilesDir.path) {
-            override fun listFiles(f: FileFilter?): Array<File>? { asideAt += found(); return super.listFiles(f) }
-        }
-        val context = object : ContextWrapper(c) { override fun getNoBackupFilesDir(): File = folder }
-        var done: Boolean? = null
-        fun run() {
-            log.parentFile!!.mkdirs()
-            log.writeText("x")
-            aside.mkdirs()
-            LocalState.set(c, LocalState.HAS_DATA)
+    fun anEraseRemovesEverythingOrChangesNothing() {
+        store()
+        call(set("has-data"))
+        val account = File(levelDb.parentFile, "https_a.example.com_0.indexeddb.leveldb/CURRENT").apply { parentFile!!.mkdirs(); writeText("x") }
+        val before = everything + account.path
+
+        // The page fails: all is back, and no mark is left that would erase at the next start.
+        assertEquals(false, wipe(c, "wg-wipe-failed"))
+        assertEquals(before, left())
+        assertEquals("has-data", call())
+
+        // The erase can't be marked, or only the blobs can be moved and not the database: no page either.
+        val blobsMoved = { File(c.noBackupFilesDir, "wg-aside-erase-1").exists() }
+        for ((what, fails) in listOf("no mark" to { true }, "not moved" to blobsMoved)) {
             WipeView.loaded = false
-            asideAt.clear()
-            done = null
-            LocalWipe.run(context) { done = it }
+            assertEquals(what, false, wipe(object : ContextWrapper(c) {
+                override fun getNoBackupFilesDir(): File = if (fails()) File(c.cacheDir, "not/there") else super.getNoBackupFilesDir()
+            }))
+            assertFalse(what, WipeView.loaded)
+            assertEquals(what, before, left())
+            assertEquals(what, "has-data", call())
         }
 
-        stuck.mkdirs()
-        run()
+        // The order: the log is there until the database and the state are done.
+        var done: Boolean? = null
+        LocalWipe.run(c) { done = it }
+        assertFalse("out of the engine's reach before the page", levelDb.exists())
+        assertEquals("has-data", call())
+        val go = java.util.concurrent.CountDownLatch(1)
+        LocalLog.worker.execute { go.await() }
+        WipeView.answers(c)
+        assertEquals("the log goes last, still marked", setOf(account.path, parts.last().path, File(c.noBackupFilesDir, "wg-erasing-1").path), left())
+        assertEquals("none", call())
+        assertNull(done)
+        go.countDown()
         afterTheLog()
-        assertEquals("a log that stays: nothing else changes", listOf(true, "has-data", true, false), found())
-        assertEquals(false, done)
-        assertFalse(LocalWipe.gate.busy)
-        stuck.parentFile!!.deleteRecursively()
+        assertEquals(true, done)
+        assertEquals("the account's stays", setOf(account.path), left())
+        assertFalse(levelDb.exists())
+    }
 
-        run()
-        dir.deleteRecursively()
-        assertTrue(dir.createNewFile()) // every preferences write fails, as above
-        try {
-            afterTheLog()
-            assertEquals("no none on the disk: nothing is wiped", listOf(false, "has-data", true, false), found())
-            assertEquals(false, done)
-            assertFalse(LocalWipe.gate.busy)
-        } finally {
-            dir.delete()
+    /** What the end of the process can leave behind: the next start finishes it, whatever is gone already. */
+    @Test
+    @Config(shadows = [WipeView::class])
+    fun anEraseCutOffAnywhereIsFinishedAtTheNextStart() {
+        LocalWipe.resume(c, diags::add) { throw AssertionError("nothing to finish") }
+        val taken = File(c.noBackupFilesDir, "wg-aside-erase-1")
+        val kills = listOf<Pair<String, () -> Unit>>(
+            "marked" to {},
+            "moved" to { levelDb.renameTo(taken) },
+            "none stored" to { levelDb.renameTo(taken); LocalState.set(c, "none") },
+            "database deleted" to { levelDb.deleteRecursively(); LocalState.set(c, "none") },
+            "log deleted" to { levelDb.deleteRecursively(); LocalState.set(c, "none"); parts.last().parentFile!!.deleteRecursively() },
+        )
+        for ((what, kill) in kills) for (n in 1..3) {
+            store()
+            LocalState.set(c, "has-data")
+            kill()
+            File(c.noBackupFilesDir, "wg-erasing-$n").writeText("")
+            WipeView.loaded = false
+            var done: Boolean? = null
+            LocalWipe.resume(c, diags::add) { done = it }
+            assertTrue("$what $n: local pages wait", LocalWipe.gate.busy)
+            // The page could be what ends the process each time.
+            assertEquals("$what $n", n == 1, WipeView.loaded)
+            if (n == 1) {
+                assertTrue("counted", File(c.noBackupFilesDir, "wg-erasing-2").exists())
+                WipeView.wiped(c)
+            } else afterTheLog()
+            assertEquals("$what $n", true, done)
+            assertEquals("$what $n", emptySet<String>(), left())
+            assertEquals("$what $n", "none", call())
         }
+        LocalWipe.resume(c, diags::add) { throw AssertionError("finished once") }
+    }
 
-        for ((title, ok) in listOf("wg-wipe-failed" to false, "wg-wiped" to true)) {
-            run()
-            LocalLog.worker.submit(Runnable {}).get()
-            assertEquals("the log first", listOf(false, "has-data", true, false), found())
-            shadowOf(Looper.getMainLooper()).idle()
-            assertEquals("none before what is set aside, both before the page", listOf(listOf<Any>(false, "none", true, false)), asideAt)
-            assertEquals(listOf(false, "none", false, true), found())
-            assertNull("not before the page has answered", done)
-            assertTrue(LocalWipe.gate.busy)
-            WipeView.wiped(c, title)
-            assertEquals(title, ok, done)
-            assertFalse(LocalWipe.gate.busy)
+    /** A database the engine holds is the page's to delete; let go meanwhile, its folder goes too. */
+    @Test
+    @Config(shadows = [WipeView::class])
+    fun aDatabaseInUseIsNeverMoved() {
+        store()
+        var done: Boolean? = null
+        java.io.RandomAccessFile(parts[0], "r").use {
+            assertTrue(LogCut.held())
+            WipeView.loaded = false
+            LocalWipe.run(c) { done = it }
+            assertFalse("waits for the engine", WipeView.loaded)
+            shadowOf(Looper.getMainLooper()).idleFor(java.time.Duration.ofSeconds(6))
+            assertTrue(WipeView.loaded)
+            assertTrue(parts[0].exists())
         }
+        assertFalse(LogCut.held())
+        assertTrue("can't tell", LogCut.held(File(c.cacheDir, "not/there")))
+        WipeView.wiped(c)
+        assertEquals(true, done)
+        assertEquals(emptySet<String>(), left())
     }
 
     private val alarms get() = shadowOf(c.getSystemService(AlarmManager::class.java))

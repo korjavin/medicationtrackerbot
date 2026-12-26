@@ -26,7 +26,7 @@ import java.util.concurrent.CountDownLatch
 
 /** bd med-4kmt.14.1: the six ops through MainActivity.onBridge, the lock, the release gate, every deletion. */
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34], manifest = Config.NONE)
+@Config(sdk = [34], manifest = Config.NONE, shadows = [LocalStateTest.WipeView::class])
 class LocalLogTest {
     private val c: Context = RuntimeEnvironment.getApplication()
     private val root = File(c.noBackupFilesDir, "log")
@@ -195,13 +195,13 @@ class LocalLogTest {
         "log.erase" to { settle -> bridged("log.erase", settle) },
         "local.reset" to { settle -> bridged("local.reset", settle) },
         "LocalWipe.run" to { settle ->
-            var failed = false
-            LocalWipe.run(c) { failed = !it }
+            var ok: Boolean? = null
+            LocalWipe.run(c) { ok = it }
+            LocalStateTest.WipeView.answers(c)
             assertTrue(LocalWipe.gate.busy)
             settle()
-            assertEquals("a failed delete ends the wipe", failed, !LocalWipe.gate.busy)
-            LocalWipe.gate.end()
-            !failed
+            assertFalse("done or failed, the wipe has ended", LocalWipe.gate.busy)
+            ok!!
         },
     )
     private fun bridged(op: String, settle: () -> Unit): Boolean {
@@ -252,24 +252,6 @@ class LocalLogTest {
             assertTrue(what, erase(::drain))
             assertFalse(what, dir.exists())
         }
-    }
-
-    /** S9a: what a kill finds between the steps. The log goes first; the state, and so the wipe, only after it. */
-    @Test
-    fun aKillRightAfterTheLogIsGoneLeavesTheStateAndTheStore() {
-        start()
-        LocalState.set(c, LocalState.HAS_DATA)
-        var done = false
-        LocalWipe.run(c) { done = true }
-        assertTrue("other loads of the origin wait", LocalWipe.gate.busy)
-        LocalLog.worker.submit(Runnable {}).get() // the main thread has not gone on yet
-        assertFalse(dir.exists())
-        assertEquals(LocalState.HAS_DATA, LocalState.get(c))
-        assertFalse(done)
-        drain()
-        assertEquals("stored before the wipe page can have run", LocalState.NONE, LocalState.get(c))
-        assertFalse(done)
-        LocalWipe.gate.end()
     }
 
     @Test

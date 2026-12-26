@@ -283,6 +283,12 @@ class MainActivity : Activity() {
         // No account: the bundled app (bd med-ta2n.12, contract med-ta2n.7 §9). A fresh install, and an
         // install that was on the old native first run, open W1 there; invites come in through F1.
         if (!local && host == null) setLocal(true)
+        // Before the first page (bd med-4kmt.34): the local one waits for its end. The leave stash stays: whether it is
+        // from before the join only the ended process knew.
+        LocalWipe.resume(this, ::diag) { ok ->
+            diag("shell local erase ${if (ok) "done" else "failed"}")
+            if (ok && !local && host != null && prefs.getString(Invite.ERASE_HOST_KEY, null) == host) joinErased()
+        }
         // A restored activity keeps its launch intent: only a fresh shortcut launch switches.
         if (intent?.action == ACTION_SWITCH && savedInstanceState == null) forget()
         else reopen(tappedPath(intent)?.let { pathUrl(it) } ?: home)
@@ -596,6 +602,13 @@ class MainActivity : Activity() {
     }
 
     private fun clearErase() = prefs.edit().remove(Invite.ERASE_HOST_KEY).remove(Invite.ERASE_AT_KEY).apply()
+
+    /** The shell's share of a finished "Join and erase"; the leave stash is the caller's to judge. */
+    private fun joinErased() {
+        clearErase()
+        save(prefs.edit().remove(LocalOrigin.HOSTS_KEY).remove(LEAVE_HOST_KEY))
+        move.clear()
+    }
 
     private fun reopen(url: String = home) {
         deferredUrl = null
@@ -1142,9 +1155,7 @@ class MainActivity : Activity() {
                     val same = !local && host == from && prefs.getString(Invite.ERASE_HOST_KEY, null) == from &&
                         prefs.getLong(Invite.ERASE_AT_KEY, 0) == at
                     if (ok && same) { // also when the time ran out meanwhile: nothing later would finish this
-                        clearErase()
-                        save(prefs.edit().remove(LocalOrigin.HOSTS_KEY).remove(LEAVE_HOST_KEY))
-                        move.clear()
+                        joinErased()
                         if (!leaveStashed) leave.clear() // one enterAccount could not delete
                     } else if (!ok && same && due()) {
                         // The 10 minutes count from this failure. Not once they ran out: a phone that slept through
