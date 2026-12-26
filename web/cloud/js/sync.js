@@ -950,7 +950,8 @@ async function readBatch() {
 // may be missing here. Unlike hasCaughtUp() also after a first load whose saved
 // state could not be read (integrityErrors, see bootstrap). A store that was
 // whole once stays caught up when a later saved state cannot be read: it lacks
-// some changes at most, and the mark may never go.
+// some changes at most, and the mark may never go. unread says so: its list of
+// medicines may be empty only because one of them could not be read.
 async function readHorizonBasis() {
   return withDb((db) => new Promise((resolve, reject) => {
     const tx = db.transaction(['sync_meta', 'pending'], 'readonly');
@@ -960,7 +961,7 @@ async function readHorizonBasis() {
     const wholeReq = tx.objectStore('sync_meta').get('wasWhole');
     const markReq = tx.objectStore('sync_meta').get('integrityErrors');
     const countReq = tx.objectStore('pending').count();
-    tx.oncomplete = () => resolve({ seq: seqReq.result ?? null, pending: countReq.result, skewMs: skewReq.result ?? 0, caughtUp: tailReq.result != null && (!markReq.result || wholeReq.result === true) });
+    tx.oncomplete = () => resolve({ seq: seqReq.result ?? null, pending: countReq.result, skewMs: skewReq.result ?? 0, caughtUp: tailReq.result != null && (!markReq.result || wholeReq.result === true), unread: Boolean(markReq.result) });
     tx.onerror = tx.onabort = (e) => reject(txFailed(tx, e));
   }));
 }
@@ -3056,7 +3057,7 @@ export function recordsPort(ctx, origin = ORIGIN_EXTERNAL, { deferFlush = false 
     update: (recordType, recordId, fn) => writeRecord(ctx, recordType, { recordId }, origin, { flush, update: fn }),
     del: (recordType, recordId) => writeRecord(ctx, recordType, { recordId, clientTs: Date.now(), deleted: true }, origin, { flush }),
     // { seq, pending, skewMs } for the relay PUT (bd med-wi09.14, med-zhrx,
-    // reminders.js), caughtUp for the widget list.
+    // reminders.js), caughtUp and unread for the widget list.
     horizonBasis: async () => {
       await bootstrapIfNeeded(ctx);
       return readHorizonBasis();

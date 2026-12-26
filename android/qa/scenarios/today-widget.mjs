@@ -5,9 +5,13 @@
 // 2. WD9 (a list from last week), WD6 (14:10), WD1 (20:04): texts, no name where none may show, light + dark;
 // 3. without the app: process killed at 20:04, the widget's own alarm redraws it as Missed at 20:05;
 // 4. another time zone → WD9, but a fixedZone list stays as it is; a tap opens the app;
-// 5. local.reset (Notifications.clear) → WD10 on both widgets and the file is gone;
-// 6. the last widget removed → the file is gone.
+// 5. local.reset (Notifications.clear) → WD10 on both widgets and the file is gone; still WD10 once the
+//    restarted page has said there are no medicines, days: [] (bd med-3p2h.12);
+// 6. a real erase in Settings, no stub: the page's own list before it has names, after it WD10 and no name;
+// 7. the last widget removed → the file is gone.
 // results.todayWidget has the checks.
+
+import { backup as backupPage } from './file-backup.mjs';
 
 // No retry: the run moves the clock and the time zone.
 export const retry = false;
@@ -20,6 +24,7 @@ export default async function todayWidget(ctx) {
   const r = (ctx.results.todayWidget = {});
   const file = `/data/data/${pkg}/shared_prefs/widget.xml`;
   const stored = async () => (await shell(`run-as ${pkg} ls ${file} 2>/dev/null`).catch(() => '')).includes('widget.xml');
+  const xml = () => shell(`run-as ${pkg} cat ${file}`).catch(() => '');
   const deviceNow = async () => Number(await shell('date +%s'));
   const home = (extra = '') => shell(`am start -W -f 0x10008000 -n ${pkg}/com.example.medtracker.QaWidgetHost${extra}`);
   // Not `uiautomator dump`: it dies once Playwright's own driver is connected (run 50922396861).
@@ -130,6 +135,18 @@ export default async function todayWidget(ctx) {
       expect(!(await stored()), 'widget.xml survived Notifications.clear');
       await frames('wd10', ['Open Med Tracker', 'No doses on this phone'], [...NAMES, 'Updated']);
     });
+    await ctx.step('no medicines after the restart: still WD10, a day without a dose is not', async () => {
+      await setClock(at(20, 4));
+      await call('notifications.schedule', { items: [], openTags: [] });
+      await put(list(at(20, 4)));
+      await frames('no-medicines', ['Open Med Tracker', 'No doses on this phone'], [...NAMES, 'Updated', 'Nothing planned']);
+      await put(list(at(20, 4), { ...today, items: [] }));
+      await frames('wd8', ['Nothing planned today'], [...NAMES, 'No doses on this phone']);
+      await put(list(at(20, 4), today));
+      expect((await xml()).includes('Candecor'), 'the list has no name');
+      await put(list(at(20, 4)));
+      expect(!(await xml()).includes('Candecor'), 'a name stayed after the last medicine was deleted');
+    });
     await ctx.step('without the app: its own alarm turns Due into Missed', async () => {
       await call('notifications.schedule', { items: [], openTags: [] });
       await setClock(at(20, 4));
@@ -145,6 +162,22 @@ export default async function todayWidget(ctx) {
       await home();
       await ctx.waitFor({ text: 'Missed 20:00' }, 30_000);
       await ctx.shot('missed-without-app');
+    });
+    await ctx.step('erased in Settings: WD10 stays when the page has started again', async () => {
+      const own = await ctx.launchLocal();
+      const ownList = async () => { const x = await xml(); return x.includes('medId') && !x.includes('qa-Candecor'); };
+      for (const end = Date.now() + 60_000; !(await ownList()); await sleep(1000)) expect(Date.now() < end, 'the page sent no list of its own with a medicine');
+      await backupPage(own);
+      await own.click('#importexport-local-erase-btn');
+      await own.locator('.mt-confirm-modal__input').fill('ERASE');
+      const again = own.waitForEvent('load', { timeout: 120_000 });
+      await own.click('.mt-confirm-modal__confirm');
+      await again;
+      for (const end = Date.now() + 60_000; !/days&quot;:\[\]/.test(await xml()); await sleep(1000)) expect(Date.now() < end, `the restarted page said nothing: ${await lastDraw()}`);
+      await sleep(5000);
+      r.erased = { drew: await lastDraw(), names: (await xml()).includes('medId') };
+      expect(r.erased.drew.includes('SIGNED_OUT') && !r.erased.names, JSON.stringify(r.erased));
+      await frames('erased', ['Open Med Tracker', 'No doses on this phone'], ['Updated', 'Nothing planned']);
     });
     await ctx.step('the last widget removed: no file', async () => {
       expect(await stored(), 'no list before the removal');

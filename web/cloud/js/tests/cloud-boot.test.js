@@ -69,11 +69,13 @@ describe('cloud-boot warm-unlock redirect gate (med-eas.16)', () => {
     dom.window.close();
   });
 
-  it('redirects to /unlock when there is no cached LDK record (warmUnlock -> null)', async () => {
+  it('redirects to /unlock when there is no cached LDK record (warmUnlock -> null), and tells the phone nothing about medicines', async () => {
+    const reminders = vi.fn(); // the one sender of the widget's list (bd med-3p2h.12)
     const { location } = await runBoot({
-      modules: { 'unlock.js': { warmUnlock: async () => null } },
+      modules: { 'unlock.js': { warmUnlock: async () => null }, 'reminders.js': reminders },
     });
     expect(location.href).toBe('/unlock');
+    expect(reminders).not.toHaveBeenCalled();
   });
 
   it('does NOT redirect to /unlock when the vault is unlocked but a post-unlock boot step throws', async () => {

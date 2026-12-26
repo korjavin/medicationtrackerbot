@@ -142,10 +142,15 @@ async function computeReminders(ctx, { records: recordsOverride, timeZone: tzOve
     // The home-screen widget's list, built only for a shell that takes one.
     widget: {
       run,
-      build: () => plan.widget({
-        readAt,
-        fixedZone: !!general.timezone,
-        doseUrl: ({ slotUnix, medicationIds }) => reminderDeeplink({ kind: 'medication', slotUnix, fireAtUnix: slotUnix, medicationIds }),
+      // No day at all: there is no medicine (archived ones count, as in My meds'
+      // "No medications yet"). Not said when `unread` records may hold one.
+      build: (unread) => ({
+        ...plan.widget({
+          readAt,
+          fixedZone: !!general.timezone,
+          doseUrl: ({ slotUnix, medicationIds }) => reminderDeeplink({ kind: 'medication', slotUnix, fireAtUnix: slotUnix, medicationIds }),
+        }),
+        ...(input.medications.length || unread ? {} : { days: [] }),
       }),
     },
     // What a fenced relay PUT carries: the horizon and the med slots still due
@@ -310,8 +315,10 @@ export async function recomputeAndPush(ctx, opts = {}) {
   }
   // The relay upload is started first and never waits on the device: a slow
   // or hung bridge call must not delay Telegram or the other devices.
-  // Asked again before the list goes: a reset during the build empties the store.
-  if (basis?.caughtUp) widget.stillWhole = async () => (await records.horizonBasis()).caughtUp;
+  // Asked again before the list goes: a reset during the build empties the store,
+  // and a saved state that arrived meanwhile may be unreadable.
+  widget.unread = basis?.unread === true;
+  if (basis?.caughtUp) widget.basisNow = () => records.horizonBasis();
   const local = scheduleLocalNotifications(entries, pref, { generic: pref.lockscreen === 'generic' }, repeats, held ? null : widget);
   if (opts.deviceOnly) {
     await local;
@@ -595,18 +602,19 @@ let widgetSent = 0; // generatedAtUnix is whole seconds: of two runs in one seco
 // records: the one place every run reaches, whatever the delivery and the
 // reminder switches. Nothing is built for a shell without widget.set. Never
 // rejects, and says nothing about the schedule.
-async function sendWidgetList({ run, build, stillWhole }) {
+async function sendWidgetList({ run, build, basisNow, unread }) {
   try {
     const native = globalThis.HomeWidget;
     if (typeof native?.isSupported !== 'function') return;
     if ((await withTimeout(Promise.resolve(native.isSupported()), GATE_TIMEOUT_MS)) !== true) return;
-    if (stillWhole && (await withTimeout(stillWhole(), GATE_TIMEOUT_MS)) !== true) {
+    const now = basisNow && await withTimeout(basisNow(), GATE_TIMEOUT_MS);
+    if (basisNow && now?.caughtUp !== true) {
       widgetHeld = true;
       return;
     }
     if (run < widgetSent) return;
     widgetSent = run;
-    await withTimeout(Promise.resolve(native.set(build())), LOCAL_SCHEDULE_TIMEOUT_MS);
+    await withTimeout(Promise.resolve(native.set(build(unread || now?.unread === true))), LOCAL_SCHEDULE_TIMEOUT_MS);
   } catch (e) {
     console.error('[reminders] widget list not handed over', e);
   }
