@@ -358,8 +358,12 @@ export async function ensureTools(key, onEvent) {
 // retention_days must not be 0: the refund reads the finished conversation for
 // 30 minutes (internal/cloudserver/trial_proxy.go). Fields per
 // https://elevenlabs.io/docs/api-reference/agents/update.
+// delete_transcript_and_pii (default false): with retention_days 1 alone the
+// transcript was still readable after 26 h (bd med-x81p). The reference does not
+// say when it deletes, or whether call_duration_secs and status stay for the
+// refund: not yet confirmed on a live call.
 export const TRIAL_AGENT_PRIVACY = {
-  privacy: { record_voice: false, retention_days: 1, apply_to_existing_conversations: false },
+  privacy: { record_voice: false, retention_days: 1, delete_transcript_and_pii: true, apply_to_existing_conversations: false },
   data_collection: {},
 };
 

@@ -210,7 +210,8 @@ end on their own. BYO agents get neither. After deploying med-o7zq.22, run
 
 **Privacy settings.** The script also sets what ElevenLabs keeps of a trial
 call: no audio recording (`record_voice` false), the transcript for 1 day
-(`retention_days` 1), and no data extracted from calls (`data_collection`
+(`retention_days` 1 with `delete_transcript_and_pii` true; not yet confirmed on
+a live call, bd med-x81p), and no data extracted from calls (`data_collection`
 empty). They are constants in `web/cloud/js/elevenlabs-agent.js`
 (`TRIAL_AGENT_PRIVACY`), because the trial consent and the privacy policy quote
 them; agents in people's own ElevenLabs accounts are not touched. `--apply`

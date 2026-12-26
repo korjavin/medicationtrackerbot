@@ -42,6 +42,7 @@ describe('scripts/provision-trial-agent.mjs', () => {
     for (const spec of TOOL_SPECS) expect(r.stdout).toContain(spec.name);
     expect(r.stdout).toContain('"record_voice": false');
     expect(r.stdout).toContain('"retention_days": 1');
+    expect(r.stdout).toContain('"delete_transcript_and_pii": true');
     expect(r.stdout).toContain('"data_collection": {}');
   });
 
@@ -257,7 +258,7 @@ describe('scripts/provision-trial-agent.mjs', () => {
 
     it('are set on the trial agent only; BYO configs are unchanged', () => {
       expect(TRIAL_AGENT_PRIVACY).toEqual({
-        privacy: { record_voice: false, retention_days: 1, apply_to_existing_conversations: false },
+        privacy: { record_voice: false, retention_days: 1, delete_transcript_and_pii: true, apply_to_existing_conversations: false },
         data_collection: {},
       });
       const byo = buildAgentConfig([], { llmURL: LLM_URL });
@@ -283,9 +284,11 @@ describe('scripts/provision-trial-agent.mjs', () => {
     it.each([
       ['recording on', withPrivacy({ record_voice: true }), ['privacy.record_voice: live true, expected false']],
       ['no retention limit', withPrivacy({ retention_days: -1 }), ['privacy.retention_days: live -1, expected 1']],
+      ['transcript never deleted', withPrivacy({ delete_transcript_and_pii: false }), ['privacy.delete_transcript_and_pii: live false, expected true']],
+      ['transcript deletion missing', withPrivacy({ delete_transcript_and_pii: undefined }), ['privacy.delete_transcript_and_pii: live missing, expected true']],
       ['applies to existing calls', withPrivacy({ apply_to_existing_conversations: true }), ['privacy.apply_to_existing_conversations: live true, expected false']],
       ['one field missing', withPrivacy({ record_voice: undefined }), ['privacy.record_voice: live missing, expected false']],
-      ['no privacy object', { data_collection: {} }, ['privacy.record_voice: live missing', 'privacy.retention_days: live missing', 'privacy.apply_to_existing_conversations: live missing']],
+      ['no privacy object', { data_collection: {} }, ['privacy.record_voice: live missing', 'privacy.retention_days: live missing', 'privacy.delete_transcript_and_pii: live missing', 'privacy.apply_to_existing_conversations: live missing']],
       ['data collection on', { ...GOOD, data_collection: { mood: { type: 'string' } } }, ['data_collection: live 1 field(s), expected empty']],
       ['data collection missing', { privacy: GOOD.privacy }, ['data_collection: live missing, expected empty']],
       ['data collection still attached as an analysis item', { ...GOOD, analysis_items: { data_collection: [{ id: 'x' }] } }, ['analysis_items.data_collection: live 1 item(s), expected empty']],
@@ -295,7 +298,7 @@ describe('scripts/provision-trial-agent.mjs', () => {
       expect(r.status).toBe(1);
       for (const line of lines) expect(r.out).toContain(`platform_settings.${line}`);
       // Nothing else is reported as different.
-      expect(r.out.match(/: live /g).length).toBe(live ? lines.length : 4);
+      expect(r.out.match(/: live /g).length).toBe(live ? lines.length : 5);
       expect(r.requests).toEqual(['REQ GET']);
     });
 
