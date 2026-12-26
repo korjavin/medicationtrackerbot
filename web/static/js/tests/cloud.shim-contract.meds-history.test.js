@@ -551,7 +551,7 @@ describe('cloud shim contract — intake state machine (web/domain/medintake.js)
             window.handleDeepLinks();
             const list = document.getElementById('med-confirm-list');
             await waitFor(() => list.querySelectorAll('.med-confirm-check').length > 0);
-            list.querySelectorAll('.med-confirm-check').forEach((c) => c.setAttribute('aria-pressed', 'false'));
+            list.querySelectorAll('.med-confirm-check').forEach((c) => c.setAttribute('aria-checked', 'false'));
             const toast = vi.spyOn(window, 'safeToast').mockImplementation(() => {});
 
             for (const id of ['med-confirm-skip-btn', 'med-confirm-action-btn']) {

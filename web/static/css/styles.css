@@ -782,7 +782,9 @@ html, body {
 body {
     margin: 0;
     padding: 0;
-    background-color: var(--bg-color);
+    /* A browser may paint <body> before the first view is parsed: dark like the
+       phone apps' launch screen, or the start flashes white (med-pw3b). */
+    background-color: var(--wg-bg-screen);
     color: var(--text-color);
     font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;
     -webkit-font-smoothing: antialiased;
