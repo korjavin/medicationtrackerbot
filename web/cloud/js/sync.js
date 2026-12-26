@@ -1330,11 +1330,31 @@ async function putRepair(recordType, winner, a, b, epoch) {
   return putRecordIfEpoch({ ...winner, clientTs: repairStamp(a, b, recordType), recordType }, epoch, true);
 }
 
-// Returns EPOCH_MOVED, applying nothing, once `epoch` moved (bd med-7jgk).
+// applyIncoming returns EPOCH_MOVED, applying nothing, once `epoch` moved (bd med-7jgk).
 const EPOCH_MOVED = Symbol('epochMoved');
+// The bump row by the same LWW, but read and put in one transaction (bd med-9rr2):
+// this device's own import puts the row with its id (importIdOf) outside this lock
+// or in another tab, and the op, which has no id, must not land on top of it.
+async function putBump(record, epoch) {
+  let wrote = false;
+  const held = await withTx(['records', 'sync_meta'], (tx) => inGen(tx.objectStore('sync_meta'), epoch, () => {
+    const store = tx.objectStore('records');
+    const req = store.get(record.recordId);
+    req.onsuccess = () => {
+      if (req.result && !(record.clientTs > req.result.clientTs)) return;
+      store.put(record);
+      wrote = true;
+    };
+  }));
+  if (!held.ok) return EPOCH_MOVED;
+  if (wrote) afterPut(record);
+  return wrote ? record.recordType : null;
+}
+
 async function applyIncoming(recordType, record, epoch) {
   return withRecordsLock(async () => {
     if (epochMoved(epoch)) return EPOCH_MOVED;
+    if (recordType === 'importbump') return putBump({ ...record, recordType }, epoch);
     const existing = await getRecord(record.recordId);
     const policy = MERGE_POLICY[recordType];
     if (policy) {
