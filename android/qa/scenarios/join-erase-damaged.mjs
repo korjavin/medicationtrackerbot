@@ -27,7 +27,8 @@ export default async function joinEraseDamaged(ctx) {
   const there = async (path) => (await list(`ls -d ${path}`)).length > 0;
   /** All that an erase must take away, whatever its name; and the same with what is in it. */
   const WHERE = `find ${idb} ${root}/no_backup -mindepth 1 \\( -path '*${HOST}*' -o -name 'wg-*' \\)`;
-  const left = () => list(WHERE);
+  // But for the blobs' folder itself, which an erase leaves empty for the backup; a file in it would be listed.
+  const left = async () => (await list(WHERE)).filter((x) => x !== `${idb}/https_${HOST}_0.indexeddb.blob`);
   const sums = () => shell(`${WHERE} -type f ! -name 'LOG*' -exec md5sum {} + | sort -k 2`);
   const r = (ctx.results.joinEraseDamaged = { api: await shell('getprop ro.build.version.sdk'), rows: [] });
 

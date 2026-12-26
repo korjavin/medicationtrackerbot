@@ -214,6 +214,7 @@ class LocalStateTest {
         assertEquals(true, done)
         assertEquals("the account's stays", setOf(account.path), left())
         assertFalse(levelDb.exists())
+        assertEquals("an empty folder, so that the next backup replaces the one with the records", 0, File(levelDb.path.removeSuffix("leveldb") + "blob").list()!!.size)
     }
 
     /** What the end of the process can leave behind: the next start finishes it, whatever is gone already. */

@@ -295,6 +295,12 @@ internal object LogCut {
     }
 
     /**
+     * After an erase: the blobs' folder, empty, which holds no database for any engine but is in the backup's list. With nothing to
+     * back up the transport refuses the app, and the last backup would keep the erased records.
+     */
+    fun leaveToBackUp(c: Context): Boolean = File(c.dataDir, DIR.removeSuffix("leveldb") + "blob").let { it.mkdirs() || it.isDirectory }
+
+    /**
      * Whether this process, and so the engine in it, has a file of the local origin's database open. A database that can't be
      * opened never is. Can't tell counts as held.
      */

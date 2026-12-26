@@ -160,6 +160,7 @@ object LocalWipe {
         if (!LogCut.eraseAside(c)) return undone("database not deleted")
         LocalLog.erase(c, LocalOrigin.HOST) { gone ->
             if (!gone) return@erase undone("log not deleted")
+            if (!LogCut.leaveToBackUp(c)) diag("shell wipe: nothing to back up")
             if (!LocalState.shown(c)) diag("shell restart message not cleared")
             end(true, null)
         }

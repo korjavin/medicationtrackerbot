@@ -14,7 +14,8 @@ invariants:
   - After an erase that ended, no database, no copy of it and no log of the erased records is left in the app's storage
   - When the database can't be removed, "Erase didn't finish" shows, and the database, the app's own log and the stored state are as before; Try again can still end it
   - After a kill in the middle, the next start ends the erase before the app without an account opens
+  - The next Android backup replaces the one that holds the erased records
   - The account's own records on the phone stay
 covered_by:
-  android: manual  # partial: android/qa/scenarios/join-erase-damaged.mjs (dispatched by hand, API 34 and 35: every kind of damage, a failed removal, kills), LocalStateTest anEraseRemovesEverythingOrChangesNothing, anEraseCutOffAnywhereIsFinishedAtTheNextStart, aDatabaseInUseIsNeverMoved
+  android: manual  # partial: android/qa/scenarios/join-erase-damaged.mjs (dispatched by hand, API 34 and 35: every kind of damage, a failed removal, kills), sqlite-backup.mjs (the next backup), LocalStateTest anEraseRemovesEverythingOrChangesNothing, anEraseCutOffAnywhereIsFinishedAtTheNextStart, aDatabaseInUseIsNeverMoved
 source: [med-4kmt.34]

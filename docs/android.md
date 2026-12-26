@@ -2196,6 +2196,8 @@ the shell removes the database itself. `LocalWipe.run`, in this order:
 3. **Page:** Cache Storage, service workers, localStorage.
 4. **Delete:** what was set aside earlier; `local.state` = `none`; the moved database; the app's own log.
 
+- **One empty folder stays,** the blobs' one (`LogCut.leaveToBackUp`). It is in the backup's list; with nothing to
+  back up the transport refuses the app, and the last backup would keep the erased records.
 - **A failure** up to the write of the state puts the database back; state and log are as they were.
   When the moved files or the log can't be deleted, the state goes back and the log stays, from which the page
   rebuilds the records (without a log: the loss screen). A failed erase leaves no mark.

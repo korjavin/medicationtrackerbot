@@ -127,7 +127,7 @@ export default async function sqliteBackup(ctx) {
       for (const f of files) { // the same one under /data/data and /data/user/0
         entries = (await shell(`tar -tf '${f}'`)).split('\n').filter(Boolean);
         // The LevelDB folder is new since the restore, so this is the backup made just now. Without one the older backup still had the SQLite folder.
-        expect(entries.some((e) => e.endsWith(`/${FOLDER.leveldb}/CURRENT`)) === kept.length > 0, `${f}: not the new backup: ${entries}`);
+        expect(entries.some((e) => e.endsWith(`/${FOLDER.leveldb}/CURRENT`)) === kept.includes(FOLDER.leveldb), `${f}: not the new backup: ${entries}`);
         expect(!entries.some((e) => new RegExp(`/${HOST}(/|$)`).test(e)), `${f}: in the next backup: ${entries}`);
       }
       return { left, files, entries };
@@ -170,7 +170,8 @@ export default async function sqliteBackup(ctx) {
       expect(before.includes(HOST), `gone before the erase: ${before}`);
       const res = await call(account, 'local.erase', { enrolled: true });
       expect(res.ok && res.result === true, `local.erase: ${JSON.stringify(res)}`);
-      return { before, ...(await goneAndNotBackedUp([])) }; // no database at all (bd med-4kmt.34)
+      // No database at all, only an empty folder: without anything to back up the old backup would stay (bd med-4kmt.34).
+      return { before, ...(await goneAndNotBackedUp([`${HOST}.indexeddb.blob`])) };
     });
     await webView('com.android.webview');
     await trial('off');
