@@ -229,7 +229,9 @@ class LocalStateTest {
             "database deleted" to { levelDb.deleteRecursively(); LocalState.set(c, "none") },
             "log deleted" to { levelDb.deleteRecursively(); LocalState.set(c, "none"); parts.last().parentFile!!.deleteRecursively() },
         )
-        for ((what, kill) in kills) for (n in 1..3) {
+        // The first start's page may also fail: the database moved before the kill must not stay aside under "has-data".
+        val starts = listOf(1 to "wg-wiped", 1 to "wg-wipe-failed", 2 to "", 3 to "")
+        for ((what, kill) in kills) for ((n, title) in starts) {
             store()
             LocalState.set(c, "has-data")
             kill()
@@ -242,7 +244,7 @@ class LocalStateTest {
             assertEquals("$what $n", n == 1, WipeView.loaded)
             if (n == 1) {
                 assertTrue("counted", File(c.noBackupFilesDir, "wg-erasing-2").exists())
-                WipeView.wiped(c)
+                WipeView.wiped(c, title)
             } else afterTheLog()
             assertEquals("$what $n", true, done)
             assertEquals("$what $n", emptySet<String>(), left())

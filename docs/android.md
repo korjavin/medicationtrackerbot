@@ -2150,32 +2150,6 @@ is, in the same place as the cut: under the engine's lock, before the first WebV
   on the loss screen keeps it: the page sends `local.reset {keep: true}` there, and only there. A restore there
   keeps it too: it sends no `local.reset`.
   Uninstalling removes it.
-
-## Join and erase: all or nothing (bd med-4kmt.34)
-
-The engine can't delete a database it can't open: `deleteDatabase` answers an error and every
-file stays; with a foreign comparator name in the MANIFEST, WebView 124 even answers success. So
-the shell removes the database itself. `LocalWipe.run`, in this order:
-
-1. **Mark:** an empty file `no_backup/wg-erasing-<n>`, on the disk before anything else happens.
-2. **Move:** the local origin's folders of both engines and the blobs, by rename, to
-   `no_backup/wg-aside-erase-<n>` (`LogCut.takeStore`). Nothing in them has to be readable. It
-   waits up to 5 s until this process has no file of the database open (`/proc/self/fd`).
-3. **Page:** Cache Storage, service workers, localStorage.
-4. **Delete:** what was set aside earlier; `local.state` = `none`; the moved database; the app's own log.
-
-- **A failure** up to the write of the state puts the database back; state and log are as they were.
-  When the moved files or the log can't be deleted, the state goes back and the log stays, from which the page
-  rebuilds the records (without a log: the loss screen). A failed erase leaves no mark.
-- **Killed in the middle:** the mark is still there, and the next start does the erase again before
-  any local page (`LocalWipe.resume`), also when the app opens without the account. `<n>` counts the starts: the
-  third one leaves out the page, so a page that ends the process each time can't lock the person
-  out; localStorage may then stay. An erase that fails at such a start drops the mark.
-- **Still open after 5 s:** then the database is not one the engine can't open, and moving it would
-  pull it from under the engine. The page deletes it, as before; the emptied folder goes
-  too if it is let go meanwhile.
-
-Erase in Settings (`local.reset`) is another path and has not changed: the page deletes there.
 - **Nothing reads it yet.** A repair is planned (bd med-4kmt.23).
 
 **Known limit in 1.0: the loss screen although the records are still on the phone.** After a save that a
@@ -2197,7 +2171,7 @@ Settings → Erase: that also deletes what was set aside, perhaps the person's o
 sheet offers no erase. Way out: back to the app without an account, Settings → Erase.
 **"Join and erase", Try again more than 10 minutes after the last failed try** erases nothing any more and says so
 each time (bd med-4kmt.25). Way out: Not now, back to the app without an account, Settings → Erase.
-**An unfinished erase is forgotten at a restart:** nothing then tells the person that files are left. Erasing again
+**An erase that failed is forgotten at a restart** (one cut off in "Join and erase" is not, see below): nothing then tells the person that files are left. Erasing again
 deletes them, and with them what was entered since.
 **A phone that locks exactly at `local.reset`** keeps the attest key when the app is closed before the next try. It names
 a server record that no longer exists.
@@ -2208,6 +2182,35 @@ diagnostics line may never reach the disk.
 
 QA scenario
 [`bad-log`](#unlocked-account-the-qa-soft-authenticator-bd-med-nt9p25).
+
+## Join and erase: all or nothing (bd med-4kmt.34)
+
+The engine can't delete a database it can't open: `deleteDatabase` answers an error and every
+file stays; with a foreign comparator name in the MANIFEST, WebView 124 even answers success. So
+the shell removes the database itself. `LocalWipe.run`, in this order:
+
+1. **Mark:** an empty file `no_backup/wg-erasing-<n>`, on the disk before anything else happens.
+2. **Move:** the local origin's folders of both engines and the blobs, by rename, to
+   `no_backup/wg-aside-erase-<n>` (`LogCut.takeStore`). Nothing in them has to be readable. It
+   waits up to 5 s until this process has no file of the database open (`/proc/self/fd`).
+3. **Page:** Cache Storage, service workers, localStorage.
+4. **Delete:** what was set aside earlier; `local.state` = `none`; the moved database; the app's own log.
+
+- **A failure** up to the write of the state puts the database back; state and log are as they were.
+  When the moved files or the log can't be deleted, the state goes back and the log stays, from which the page
+  rebuilds the records (without a log: the loss screen). A failed erase leaves no mark.
+- **Killed in the middle:** the mark is still there, and the next start does the erase again before
+  any local page (`LocalWipe.resume`), also when the app opens without the account. There a page that fails
+  doesn't stop the erase: the database may have been moved before the kill. `<n>` counts the starts: the
+  third one leaves out the page, so a page that ends the process each time can't lock the person
+  out. Without the page localStorage may stay. What still fails then (a file that can't be moved or deleted) drops the mark.
+- **Still open after 5 s:** then the database is not one the engine can't open, and moving it would
+  pull it from under the engine. The page deletes it, as before; the emptied folder goes
+  too if it is let go meanwhile.
+
+Erase in Settings (`local.reset`) is another path and has not changed: the page deletes there.
+
+QA scenario `join-erase-damaged`.
 
 ## The restart on a full phone (bd med-4kmt.19)
 

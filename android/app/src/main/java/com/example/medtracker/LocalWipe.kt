@@ -107,7 +107,8 @@ object LocalWipe {
             val back = if (held) ({}) else LogCut.takeStore(context) ?: return@whenFree end(false, "database not moved")
             if (was + 1 >= LAST) return@whenFree rest(context, diag, back, ::end)
             load(context, held) { ok ->
-                if (!ok) {
+                // A resumed erase goes on without its page: the database may have been moved before the kill, and [back] knows only this run's.
+                if (!ok && (held || was == 0)) {
                     back()
                     end(false, "page")
                 } else if (!held) rest(context, diag, back, ::end)
