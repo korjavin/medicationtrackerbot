@@ -16,7 +16,7 @@ invariants:
   - "After the last planned reminder the phone shows \"Open the app to keep reminders running\""
   - "Known limits: a dose taken more than about 23 hours early leaves the next one out until the app is opened again; an iPhone holds 64 notifications, so with five or more daily dose times and repeats on, or nine without, the 8th day may be left out; the notice then comes after the last planned reminder"
 covered_by:
-  web: web/cloud/js/tests/push.med-ids.test.js
-  android: web/cloud/js/tests/push.med-ids.test.js  # shared web code; not covered: a real phone a week later
-  ios: web/cloud/js/tests/push.med-ids.test.js  # shared web code; the limit of 64: web/cloud/js/tests/reminders.local-notifications.test.js
+  web: manual  # partial: web/cloud/js/tests/push.med-ids.test.js drives the take and pins the Web Push and Telegram upload, internal/cloudserver/push_test.go#TestPutSchedule_EighthDay the row on the server; missing: a real push and a real Telegram message a week later
+  android: manual  # partial: web/cloud/js/tests/push.med-ids.test.js pins the list handed to the shell (stand-in bridge); missing: a real phone that rings a week later
+  ios: manual  # partial: same as android; the limit of 64 is pinned in web/cloud/js/tests/reminders.local-notifications.test.js, not on a real iPhone
 source: [med-qlvo]

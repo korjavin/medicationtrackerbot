@@ -445,8 +445,8 @@ export const MEASURE_TAG_RE = /^(bp|wt):([0-9]{1,12})$/;
 // stem; an ad-hoc workout's from adhocTags; none for low stock, digest, lapse),
 // primaries still fill first up to cap − 1 exactly as without repeats, and the
 // repeats take the room left, nearest first — so a heavy schedule never loses
-// a first reminder to a repeat. A primary more than 7 days ahead (the doses' 8th
-// day, bd med-qlvo) comes after the repeats: it takes no room from them.
+// a first reminder to a repeat. A dose planned more than 7 days ahead (the 8th day,
+// bd med-qlvo) comes after the repeats: it takes no room from them.
 export function localNotificationItems(entries, pref = {}, nowUnix = Math.floor(Date.now() / 1000), { generic = false, device = null } = {}) {
   if (pref.delivery === 'telegram') return [];
   const cap = device ? device.cap : LOCAL_NOTIFICATION_CAP;
@@ -487,7 +487,7 @@ export function localNotificationItems(entries, pref = {}, nowUnix = Math.floor(
   };
   const future = (list) => list.filter((e) => e.fireAtUnix > nowUnix).sort((a, b) => a.fireAtUnix - b.fireAtUnix);
   const primaries = future(entries);
-  const far = (e) => e.fireAtUnix > nowUnix + 7 * 86400;
+  const far = (e) => e.kind === 'medication' && e.slotUnix > nowUnix + 7 * 86400;
   // A snooze end (bd med-inf4.18) is the reminder the user asked back: it
   // takes the room left before any repeat.
   const repeats = device ? [...future(device.snoozeEnds || []), ...future(device.repeats)] : [];

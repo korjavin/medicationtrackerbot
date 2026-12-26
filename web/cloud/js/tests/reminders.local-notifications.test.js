@@ -2300,30 +2300,55 @@ describe('localNotificationItems', () => {
   });
 
   // bd med-qlvo: doses are planned 8 days ahead. The phone's room is short with
-  // many daily medicines, so the 8th day only gets what the first 7 leave.
-  it.each([1, 5, 7, 8, 9, 10, 12])('iPhone limit of 64, %i dose times a day: the 8th day pushes out no reminder or repeat of the first 7', (times) => {
-    const now = NOW_MS + 10 * 60_000; // the 00:00 dose is due and open: it repeats
+  // many daily medicines, so the 8th day only gets what the rest leaves: what the
+  // phone held with a 7-day plan (before, as built then) it still holds.
+  const DAY7 = 7 * 86400;
+  const before = (entries, { snoozeEnds, repeats }, now) => {
+    const future = (list) => list.filter((e) => e.fireAtUnix > now).sort((a, b) => a.fireAtUnix - b.fireAtUnix);
+    const first = future(entries.filter((e) => !(e.kind === 'medication' && e.slotUnix > now + DAY7))).slice(0, 63);
+    return [...first, ...[...future(snoozeEnds), ...future(repeats)].slice(0, 63 - first.length)];
+  };
+  const rows = (list) => list.map((e) => `${e.fireAtUnix} ${(e.pushText || e.text || e.body).replace(/\*\*/g, '')}`).sort();
+  const split = (items) => [items.slice(0, -1).filter((i) => !(i.section === 'meds' && i.fireAtUnix > NOW_UNIX + 600 + DAY7)), items.at(-1)];
+
+  it.each([1, 5, 7, 8, 9, 10, 12])('iPhone limit of 64, %i dose times a day: the 8th day pushes out nothing the phone held before', (times) => {
+    const now = NOW_UNIX + 600; // the 00:00 dose is due and open: it repeats
+    const slot = NOW_UNIX - 86400;
     const input = {
-      medications: Array.from({ length: times }, (_, i) => ({
+      medications: [...Array.from({ length: times }, (_, i) => ({
         recordId: i + 1, name: `M${i}`, inventory_count: 1000, schedule: JSON.stringify({ type: 'daily', times: [`${String(i * 2).padStart(2, '0')}:00`] }),
-      })),
-      intakes: [], timeZone: 'UTC', now,
+      })), { recordId: 99, name: 'Late', inventory_count: 1000, schedule: JSON.stringify({ type: 'as_needed' }) }],
+      // Yesterday's dose, snoozed for almost 7 days: its slot is in the past.
+      intakes: [{
+        recordId: `intake-99-${slot}`, deleted: false, medication_id: 99, scheduled_at: new Date(slot * 1000).toISOString(),
+        status: 'PENDING', taken_at: null, source: 'schedule', snoozed_until: new Date((now + DAY7 - 60) * 1000).toISOString(),
+      }],
+      timeZone: 'UTC', now: now * 1000,
     };
-    const all = computeReminderHorizon(input);
-    const week = all.filter((e) => e.fireAtUnix <= now / 1000 + 7 * 86400);
-    expect(week).toHaveLength(7 * times);
-    expect(all).toHaveLength(8 * times);
+    const workout = { fireAtUnix: now + 9 * 86400, kind: 'workout', text: 'Planned workout' };
+    const entries = [...computeReminderHorizon(input), workout];
+    expect(entries).toHaveLength(8 * times + 2);
     const { repeats, adhocTags } = computeReminderRepeats(input);
     expect(repeats.length).toBeGreaterThan(0);
-    for (const device of [null, { cap: 64, repeats, adhocTags }]) {
-      const phone = (entries) => localNotificationItems(entries, { delivery: 'webpush' }, now / 1000, { device });
-      const before = phone(week).slice(0, -1); // the list as it was with 7 days, without its lapse notice
-      const after = phone(all);
-      expect(after.length).toBeLessThanOrEqual(64);
-      expect(after.slice(0, before.length)).toEqual(before);
-      expect(after).toHaveLength(Math.min(64, before.length + times + 1));
-      expect(after.at(-1)).toMatchObject({ body: 'Open the app to keep reminders running', fireAtUnix: after.at(-2).fireAtUnix + 60 });
+    const snoozeEnds = [{ fireAtUnix: now + 900, kind: 'bp', text: 'Snoozed reading', tag: `bp:${slot}` }];
+    for (const device of [null, { cap: 64, repeats, snoozeEnds, adhocTags }]) {
+      const held = before(entries, device || { repeats: [], snoozeEnds: [] }, now);
+      const items = localNotificationItems(entries, { delivery: 'webpush' }, now, { device });
+      const [kept, lapse] = split(items);
+      expect(rows(kept)).toEqual(rows(held));
+      expect(items).toHaveLength(Math.min(64, held.length + times + 1));
+      expect(lapse).toMatchObject({ body: 'Open the app to keep reminders running', fireAtUnix: items.at(-2).fireAtUnix + 60 });
     }
+  });
+
+  it('a full phone keeps a workout planned beyond 7 days before a repeat', () => {
+    const near = Array.from({ length: 62 }, (_, i) => ({ fireAtUnix: NOW_UNIX + (i + 1) * 3600, kind: 'bp', text: `p${i}` }));
+    const workout = { fireAtUnix: NOW_UNIX + 8 * 86400, kind: 'workout', text: 'w' };
+    const device = { cap: 64, repeats: [{ fireAtUnix: NOW_UNIX + 60, kind: 'bp', text: 'r', tag: 'bp:1' }], adhocTags: {} };
+    const bodies = localNotificationItems([...near, workout], { delivery: 'webpush' }, NOW_UNIX, { device }).map((i) => i.body);
+    expect(bodies).toHaveLength(64);
+    expect(bodies).toContain('w');
+    expect(bodies).not.toContain('r');
   });
 
   it('two ad-hoc workouts at the same minute keep one session tag each', () => {
