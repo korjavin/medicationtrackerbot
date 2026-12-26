@@ -1,6 +1,6 @@
-id: ios-status-bar-band-colour
+id: status-bar-band-colour
 title: The band behind the clock has the colour of the page under it
-platforms: [ios]
+platforms: [android, ios]
 preconditions:
   - Meds → Timeline shows the yellow-tinted "Take not logged" note
 steps:
@@ -13,5 +13,6 @@ invariants:
   - With a sheet open the band is dark, never white
   - The clock and the battery are readable each time
 covered_by:
+  android: manual  # partial: web/static/js/tests/native.ios-band-colour.test.js runs the shell's own script (assets/chrome.js) on named layers; by hand: a real scroll and sheet, the painted band, the clock and the battery readable
   ios: web/static/js/tests/native.ios-band-colour.test.js  # the shell's own script on named layers; the iOS visual scene today-take-not-logged-open-meds (390pt) is the picture
-source: [med-7yb1, med-o7zq.44]
+source: [med-7yb1, med-u0y3, med-o7zq.44]

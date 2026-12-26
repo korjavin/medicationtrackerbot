@@ -68,9 +68,17 @@ function fakeRecords(seed = {}) {
         // Mirrors sync.js recordsPort.listRaw: tombstones included, for the
         // readers whose state includes "deliberately deleted" (bd med-w0fe).
         listRaw: async (type) => (store[type] || []).map((r) => ({ ...r })),
-        put: async (type, record) => {
-            store[type] = (store[type] || []).filter((r) => r.recordId !== record.recordId);
-            store[type].push({ ...record });
+        // rowsFor mirrors sync.js writeRecord: rows saved in the record's own
+        // transaction (bd med-2cxg); ifAbsent is putIfAbsent's.
+        put: async (type, record, rowsFor) => {
+            const lay = (t, r) => {
+                store[t] = (store[t] || []).filter((x) => x.recordId !== r.recordId);
+                store[t].push({ ...r });
+            };
+            lay(type, record);
+            for (const { recordType: t, record: row, ifAbsent } of rowsFor ? rowsFor(record) : []) {
+                if (!ifAbsent || !(store[t] || []).some((x) => x.recordId === row.recordId)) lay(t, row);
+            }
             return record;
         },
         // Mirrors sync.js recordsPort.putIfAbsent (bd med-qhpu) — the raw slot

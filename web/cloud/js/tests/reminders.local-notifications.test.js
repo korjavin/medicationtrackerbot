@@ -2172,6 +2172,68 @@ describe('the widget list follows each device schedule (med-3p2h.1)', () => {
     expect(lists[0].generatedAtUnix).toBe(REPEAT_NOW / 1000);
   });
 
+  // bd med-3p2h.12: the shell shows "No doses on this phone" for a list without a day.
+  describe('no medicines: a list without a day', () => {
+    const [med] = repeatVault().medication;
+    const days = async (medication, opts) => {
+      await run(opts, { ...repeatVault(), medication });
+      await settle();
+      return lists.at(-1)?.days.map((d) => d.items.length);
+    };
+
+    it('none at all, or only deleted ones, in an account and in local mode', async () => {
+      const caughtUp = { ...fakeRecords(), horizonBasis: async () => ({ seq: 4, pending: 0, skewMs: 0, caughtUp: true, unread: false }) };
+      expect(await days([], { records: caughtUp })).toEqual([]);
+      expect(await days([], { relay: false })).toEqual([]);
+      expect(await days([{ ...med, deleted: true }], { relay: false })).toEqual([]);
+      expect(lists).toHaveLength(3);
+      expect(lists[0]).toMatchObject({ v: 1, generatedAtUnix: REPEAT_NOW / 1000, timeZone: 'UTC' });
+    });
+
+    it.each([
+      ['only as-needed', { schedule: '{"type":"as_needed"}' }],
+      ['a course that starts later', { start_date: '2026-06-01T00:00:00Z' }],
+      ['only archived: My meds lists it', { archived: true }],
+    ])('%s: a medicine, its seven days are empty', async (_what, change) => {
+      expect(await days([{ ...med, ...change }], { relay: false })).toEqual([0, 0, 0, 0, 0, 0, 0]);
+    });
+
+    it('medicines that could not be read, or not all: never "none"', async () => {
+      const failing = fakeRecords();
+      for (const read of ['list', 'listRaw']) {
+        const real = failing[read];
+        failing[read] = async (type) => { if (type === 'medication') throw new Error('closed'); return real(type); };
+      }
+      await expect(run({ records: failing, relay: false })).rejects.toThrow('closed');
+      await settle();
+      // An account still at its first pull, over its still empty store.
+      const basis = { seq: null, pending: 0, skewMs: 0, caughtUp: false, unread: false };
+      await run({ records: { ...fakeRecords(), horizonBasis: async () => basis } });
+      await settle();
+      expect(lists).toEqual([]);
+      // A later saved state this device cannot read may hold one: as before, empty days.
+      await run({ records: { ...fakeRecords(), horizonBasis: async () => ({ ...basis, seq: 4, caughtUp: true, unread: true }) } });
+      await settle();
+      expect(lists.map((l) => l.days.length)).toEqual([7]);
+    });
+
+    it.each([
+      ['turns unreadable', [false, true], 7],
+      ['turned readable: the records are from before', [true, false], 7],
+      ['stays readable', [false, false], 0],
+    ])('a saved state that %s while the list is built', async (_what, [before, after], sent) => {
+      const records = fakeRecords();
+      const { listRaw } = records;
+      let unread = before;
+      records.horizonBasis = async () => ({ seq: 4, pending: 0, skewMs: 0, caughtUp: true, unread });
+      records.listRaw = async (type) => { unread = after; return listRaw(type); };
+      await run({ records });
+      await settle();
+      expect(unread).toBe(after);
+      expect(lists.map((l) => l.days.length)).toEqual([sent]);
+    });
+  });
+
   it('a run that read first and ends last, in the same second, does not replace the newer list', async () => {
     const slow = fakeRecords(repeatVault());
     const { listRaw } = slow;
@@ -2358,6 +2420,14 @@ describe('localNotificationItems', () => {
       device: { cap: 64, repeats: [], adhocTags: { [at]: ['w:adhoc:a', 'w:adhoc:b'] } },
     });
     expect(items.slice(0, 2).map((i) => i.tag)).toEqual(['w:adhoc:a', 'w:adhoc:b']);
+  });
+
+  it('a full phone that has no room for the notice of med-37tf adds its own after the last reminder', () => {
+    const near = Array.from({ length: 63 }, (_, i) => ({ fireAtUnix: NOW_UNIX + (i + 1) * 3600, kind: 'bp', text: `p${i}` }));
+    const notice = { fireAtUnix: NOW_UNIX + DAY7 + 36000, kind: 'open_app', text: 'Open the app to keep reminders running' };
+    const at = (n) => localNotificationItems([...near.slice(0, n), notice], {}, NOW_UNIX).filter((i) => i.body === notice.text).map((i) => i.fireAtUnix);
+    expect(at(62)).toEqual([notice.fireAtUnix]);
+    expect(at(63)).toEqual([NOW_UNIX + 63 * 3600 + 60]);
   });
 
   it('nothing due: nothing scheduled, no lapse notice', () => {

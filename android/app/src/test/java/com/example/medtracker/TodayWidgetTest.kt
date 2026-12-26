@@ -9,6 +9,7 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.content.SharedPreferences
 import android.os.UserManager
+import android.provider.Settings
 import android.widget.RemoteViews
 import com.example.medtracker.WidgetList.Button
 import com.example.medtracker.WidgetList.Kind
@@ -223,6 +224,28 @@ class TodayWidgetTest {
         assertEquals(Kind.NO_LIST, TodayWidget.frame(c).kind)
     }
 
+    /** Bd med-3p2h.12: after an erase the page starts again on the empty vault and says so with a list without a day. */
+    @Test
+    fun aVaultWithoutMedicinesReadsSignedOutAndKeepsNoName() {
+        fun none(made: Long) = list(made).put("days", JSONArray())
+        TodayWidget.set(c, "a.test", list(made = now - 10))
+        Notifications.clear(c)
+        Notifications.schedule(c, "a.test", JSONArray())
+        assertEquals(true, TodayWidget.set(c, "a.test", none(now - 9)))
+        assertEquals(WidgetList.Frame(Kind.SIGNED_OUT, "Open Med Tracker", "No doses on this phone"), TodayWidget.frame(c))
+        assertTrue(alarms.isEmpty())
+        // Without an erase: the last medicine deleted.
+        TodayWidget.set(c, "a.test", list(made = now - 8))
+        assertTrue(file.readText().contains("Candecor"))
+        assertEquals(true, TodayWidget.set(c, "a.test", none(now - 7)))
+        assertEquals(Kind.SIGNED_OUT, TodayWidget.frame(c).kind)
+        assertFalse(file.readText().contains("Candecor"))
+        assertNull("an older list does not bring the name back", TodayWidget.set(c, "a.test", list(made = now - 8)))
+        assertFalse(file.readText().contains("Candecor"))
+        assertEquals(true, TodayWidget.set(c, "a.test", list(name = "New")))
+        assertEquals(listOf("New"), shown())
+    }
+
     /** A failed commit() leaves the new list in memory and the old one on the disk, as the backup file. */
     @Test
     fun aListAFullPhoneCannotStoreLeavesNoOldListBehind() {
@@ -312,6 +335,79 @@ class TodayWidgetTest {
             Triple("private fun enterAccount(", "\n    }", "setInvite(null)"), Triple("private fun setInvite(", "\n    }", "save(prefs.edit()"),
             Triple("private fun forget(", "\n    }", "save(prefs.edit().remove(HOST_KEY)"), Triple("\"leave.clear\" -> {", "\n            }", "save(prefs.edit().putString(HOST_KEY"),
         )) assertTrue(from, last in body(from, to).substringAfterLast(".apply()\n"))
+    }
+
+    // The shell with a vault open; not created (no WebView here), as in LocalLogTest.
+    private fun shell(account: String?): MainActivity {
+        val a = org.robolectric.Robolectric.buildActivity(MainActivity::class.java).get()
+        fun field(name: String, v: Any?) = MainActivity::class.java.getDeclaredField(name).apply { isAccessible = true }.set(a, v)
+        field("local", account == null)
+        field("host", account)
+        return a
+    }
+    private fun call(a: MainActivity, method: String, vararg args: Any?) {
+        MainActivity::class.java.declaredMethods.single { it.name == method }.apply { isAccessible = true }.invoke(a, *args)
+    }
+    /** The page of [from] sends [op]: its answer. */
+    private fun page(a: MainActivity, from: String, op: String, args: JSONObject? = null): JSONObject {
+        val out = mutableListOf<String>()
+        val reply = { s: String -> out += s; Unit }
+        val left = runCatching {
+            call(a, "onBridge", JSONObject().put("op", op).put("id", 1).put("args", args).toString(), android.net.Uri.parse("https://$from/"), true, reply)
+        }
+        // Leaving an account ends in loading the next page, and there is no WebView: everything before that has run.
+        if (op != "account.leave") left.getOrThrow()
+        LocalLog.worker.submit(Runnable {}).get()
+        shadowOf(android.os.Looper.getMainLooper()).idle()
+        return JSONObject(out.single())
+    }
+
+    /**
+     * Bd med-3p2h.12: the note "no medicines" may stay after an erase, but not the address of the account erased
+     * or left, also when its page still sends a list. Through the shell's own bridge and exits.
+     */
+    @Test
+    fun noAddressOfAnErasedOrLeftAccountStaysInTheFile() {
+        val none = list().put("days", JSONArray())
+        val local = LocalOrigin.HOST
+        val exits = listOf<Triple<String, String, (MainActivity) -> Unit>>(
+            // Account deleted, or signed out by Switch account: account.leave without args.
+            Triple("a.test", local) { page(it, "a.test", "account.leave") },
+            Triple("a.test", local) { page(it, "a.test", "account.leave", JSONObject().put("then", "local")) },
+            Triple("a.test", local) { page(it, "a.test", "account.leave", JSONObject().put("then", "local").put("forget", true)) },
+            // Another account opened; it ends in loading that page, as above.
+            Triple("a.test", "b.test") { runCatching { call(it, "enterAccount", "https://b.test/", "b.test", false) } },
+            // Erase data on this phone: its address is the same on every phone.
+            Triple(local, local) { assertTrue(page(it, local, "local.reset").getBoolean("result")) },
+        )
+        for ((n, exit) in exits.withIndex()) {
+            val (old, new, leave) = exit
+            val a = shell(old.takeIf { it != local })
+            page(a, old, "notifications.schedule")
+            assertTrue("$n", page(a, old, "widget.set", list()).getJSONObject("result").getBoolean("stored"))
+            assertTrue("$n", file.readText().let { "Candecor" in it && old in it })
+
+            leave(a)
+            assertFalse("$n: the file is gone", file.exists())
+            // The old page's list, still on its way.
+            val late = page(a, old, "widget.set", list())
+            if (old != new) assertEquals("$n", "forbidden", late.getString("error"))
+            else assertFalse("$n", late.getJSONObject("result").getBoolean("stored"))
+            if (old != new) assertEquals("$n", "forbidden", page(a, old, "notifications.schedule").getString("error"))
+            assertFalse("$n: a late list brings nothing back", file.exists())
+
+            // The next page has no medicines: only its own note is there.
+            page(a, new, "notifications.schedule")
+            assertTrue("$n", page(a, new, "widget.set", none).getJSONObject("result").getBoolean("stored"))
+            val text = file.readText()
+            assertTrue("$n", new in text)
+            if (old != new) assertFalse("$n: the old address", old in text)
+            assertFalse("$n: a medicine or a dose", "Candecor" in text || "medId" in text || "slotUnix" in text)
+            assertEquals("$n", Kind.SIGNED_OUT, TodayWidget.frame(c).kind)
+            if (old != new) assertEquals("$n", "forbidden", page(a, old, "widget.set", list()).getString("error"))
+            assertEquals("$n", text, file.readText())
+            Notifications.clear(c)
+        }
     }
 
     @Test
@@ -410,6 +506,25 @@ class TodayWidgetTest {
         assertEquals("a list from before the replay", "All done today", TodayWidget.frame(c).title)
         put(71, "m" to "open")
         assertEquals("the page did not take it", Button.TAKE, row().button)
+    }
+
+    /** Bd med-3p2h.12: the list goes, the press does not. */
+    @Test
+    fun deletingTheLastMedicineKeepsASavedTake() {
+        at(0)
+        put(0, "m" to "open")
+        take()
+        at(10)
+        assertEquals(true, TodayWidget.set(c, "a.test", list(noon + 10).put("days", JSONArray())))
+        assertEquals(Kind.SIGNED_OUT, TodayWidget.frame(c).kind)
+        assertTrue(presses.exists() && queue().isEmpty())
+        val alarm = alarms.single()
+        assertEquals("the minute still ends", (noon + 60) * 1000, alarm.triggerAtMs)
+        at(60)
+        send(shadowOf(alarm.operation).savedIntent)
+        assertEquals(listOf(noon), queue().map { it.getLong("atUnix") })
+        assertFalse(presses.exists())
+        assertTrue(alarms.isEmpty())
     }
 
     /** Whole seconds: a list from just before the replay may arrive after it. The page's next one decides. */
@@ -827,6 +942,57 @@ class TodayWidgetTest {
             Notifications.clear(c)
             schedule()
         }
+    }
+
+    /** bd med-wxc5. The test can't set the clock: set back by 10 minutes, every stored time is that much further ahead. */
+    @Test
+    fun withTheClockSetBackASilencedReminderRingsAndOneAnUndoRangStaysQuiet() {
+        Settings.Global.putInt(c.contentResolver, Settings.Global.BOOT_COUNT, 6)
+        val prefs = c.createDeviceProtectedStorageContext().getSharedPreferences("reminders", Context.MODE_PRIVATE)
+        /** The clock goes back and the page sends the dose, open, and its repeat; in how many seconds the next alarm is. */
+        fun nextAfterBack(own: Long): Long {
+            for (key in listOf("rows", "heard")) {
+                val stored = JSONArray(prefs.getString(key, "[]"))
+                for (i in 0 until stored.length()) stored.getJSONObject(i).let { it.put("fireAtUnix", it.getLong("fireAtUnix") + 600) }
+                prefs.edit().putString(key, stored.toString()).commit()
+            }
+            prefs.edit().putLong("postedThrough", prefs.getLong("postedThrough", 0) + 600).commit()
+            schedule(reminder("s:$noon", own + 600, "m"), reminder("s:$noon", own + 4200, "m"))
+            return shadowOf(c.getSystemService(AlarmManager::class.java)).scheduledAlarms
+                .single { shadowOf(it.operation).savedIntent.component?.className == Notifications.Fire::class.java.name }.triggerAtMs / 1000 - own
+        }
+        fun due() = JSONArray(rows()).getJSONObject(0).getLong("fireAtUnix")
+
+        silenced()
+        val first = due()
+        at(60)
+        TodayWidget.refresh(c)
+        prefs.edit().remove("actions@a.test").commit() // the page has the Take; then it is un-taken in the app
+        assertEquals("it never made a sound", 600L, nextAfterBack(first))
+
+        Notifications.clear(c)
+        schedule()
+        silenced()
+        val second = due()
+        undo()
+        fire()
+        assertEquals(listOf("s:$noon"), shade)
+        assertEquals("the Undo rang for it: only the repeat", 4200L, nextAfterBack(second))
+
+        Notifications.clear(c)
+        schedule()
+        silenced()
+        undo()
+        val put = JSONArray(rows()).let { it.getJSONObject(it.length() - 1) }
+        assertTrue(put.has("again"))
+        fire()
+        val end = system + 5 // the snooze's: after the Undo's ring, within the 5 s Fire looks ahead
+        assertTrue(Notifications.press(c, "a.test", "snooze", put, end - Notifications.SNOOZE))
+        assertEquals(emptyList<String>(), shade)
+        fire()
+        assertEquals("the snooze ends", listOf("s:$noon"), shade)
+        prefs.edit().remove("actions@a.test").commit() // the page has the Snooze
+        assertEquals("a Snooze of the Undo's ring rang at its own time: only the repeat", 4200L, nextAfterBack(end))
     }
 
     /** Neither may lose the reminder: the note on the press, or the reminders' own mark, refused by a full phone. */

@@ -655,19 +655,19 @@ describe('a full vault reads as full, not as offline (med-d5t.4)', () => {
   it('recordsPort.horizonBasis reports the cursor and the unflushed writes', async () => {
     await seedMeta({ localLastSeq: 4, lastSnapshotSeq: 0 });
     const port = recordsPort(ctx);
-    expect(await port.horizonBasis()).toEqual({ seq: 4, pending: 0, skewMs: 0, caughtUp: false });
+    expect(await port.horizonBasis()).toEqual({ seq: 4, pending: 0, skewMs: 0, caughtUp: false, unread: false });
 
     opsStatus = 413;
     await writeRecord(ctx, 'note', { recordId: 'note-1', text: 'hello' });
     await flushConfirmed(ctx);
 
-    expect(await port.horizonBasis()).toEqual({ seq: 4, pending: 1, skewMs: 0, caughtUp: false });
+    expect(await port.horizonBasis()).toEqual({ seq: 4, pending: 1, skewMs: 0, caughtUp: false, unread: false });
   });
 
   // bd med-zhrx: the upload's "already past" cutoff runs on the server's clock.
   it('recordsPort.horizonBasis carries the measured clock skew and whether the whole account was pulled once', async () => {
     await seedMeta({ localLastSeq: 4, lastSnapshotSeq: 0, clockSkewMs: -90_000, tailCaughtUpAt: 1 });
-    expect(await recordsPort(ctx).horizonBasis()).toEqual({ seq: 4, pending: 0, skewMs: -90_000, caughtUp: true });
+    expect(await recordsPort(ctx).horizonBasis()).toEqual({ seq: 4, pending: 0, skewMs: -90_000, caughtUp: true, unread: false });
   });
 
   it('clears the error once the server accepts a batch again', async () => {
@@ -5894,7 +5894,8 @@ describe('ordinary compaction claims only what this device holds', () => {
   // bd med-3p2h.1: the widget's list waits for caughtUp.
   it('a new phone that cannot read the saved state is not caught up for the widget until it can; one that was whole before stays so', async () => {
     const { server, ctx, a, saveOnB } = await markedDevice();
-    const caughtUp = async (d) => (await d.sync.recordsPort(ctx).horizonBasis()).caughtUp;
+    const basis = (d) => d.sync.recordsPort(ctx).horizonBasis();
+    const caughtUp = async (d) => (await basis(d)).caughtUp;
     const errors = async (d) => (await d.sync.getSyncStatus(ctx)).integrityErrors;
     expect([await a.sync.hasCaughtUp(), await caughtUp(a)]).toEqual([true, false]);
     const retried = await reopen(server, ctx); // the next start cannot read it either
@@ -5904,6 +5905,7 @@ describe('ordinary compaction claims only what this device holds', () => {
     const healed = await reopen(server, ctx);
     await healed.sync.pullOnOpen(ctx);
     expect([await errors(healed), await caughtUp(healed)]).toEqual([0, true]);
+    expect((await basis(healed)).unread).toBe(false);
 
     // B compacts again, and this phone, behind that, cannot read the new saved state.
     const idb = indexedDB;
@@ -5917,6 +5919,7 @@ describe('ordinary compaction claims only what this device holds', () => {
     const again = await reopen(server, ctx); // the one more try fails too
     await again.sync.pullOnOpen(ctx);
     expect([await errors(again), await caughtUp(again)]).toEqual([1, true]);
+    expect((await basis(again)).unread).toBe(true); // "no medicines" is not said over it (bd med-3p2h.12)
     expect(await again.ids(/^bp-/)).toEqual(['bp-1', 'bp-2']);
   }, 30000);
 
@@ -6516,7 +6519,7 @@ describe('Try again on a stopped sync', () => {
     let late = 0;
     vi.spyOn(IDBDatabase.prototype, 'transaction').mockImplementation(function (names, ...rest) {
       const tx = real.call(this, names, ...rest);
-      if (this !== tab && names === 'pending' && !late && posts(server) === (orphan ? 0 : 1)) {
+      if (this !== tab && String(names) === 'pending,records' && !late && posts(server) === (orphan ? 0 : 1)) {
         late += 1;
         const other = real.call(tab, ['records', 'pending'], 'readwrite'); // next in line after this read
         other.objectStore('records').put({ ...bp('bp-late', 9000), recordType: 'bp' });

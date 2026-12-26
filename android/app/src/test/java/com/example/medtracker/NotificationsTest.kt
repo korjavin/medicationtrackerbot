@@ -542,6 +542,121 @@ class NotificationsTest {
         Notifications.clear(c)
     }
 
+    /** bd med-wxc5. The test can't set the clock: set back by N, every stored time is N further ahead. */
+    @Test
+    fun aClockSetBackSilencesNoDoseAndRingsNoneTwiceWithinHalfAnHour() {
+        val c = RuntimeEnvironment.getApplication()
+        val nm = c.getSystemService(NotificationManager::class.java)
+        shadowOf(nm).setNotificationsEnabled(true)
+        ShadowAlarmManager.setCanScheduleExactAlarms(true)
+        val alarms = shadowOf(c.getSystemService(AlarmManager::class.java))
+        var now = 0L // of each case: the real clock runs on
+        fun alarm() = alarms.peekNextScheduledAlarm()?.let { it.triggerAtTime / 1000 - now }
+        fun told(action: String = Intent.ACTION_TIME_CHANGED) = Notifications.Rearm().onReceive(c, Intent(action))
+        fun back(by: Long) {
+            fun moved(key: String) = JSONArray(prefs().getString(key, "[]")).let { a ->
+                JSONArray((0 until a.length()).map { i -> a.getJSONObject(i).let { it.put("fireAtUnix", it.getLong("fireAtUnix") + by) } }).toString()
+            }
+            prefs().edit().putString("rows", moved("rows")).putString("heard", moved("heard")).putLong("postedThrough", prefs().getLong("postedThrough", 0) + by).commit()
+            told()
+        }
+        /** The dose rings, its repeat is an hour later; then the clock goes back. */
+        fun rangThenBack(by: Long) {
+            now = System.currentTimeMillis() / 1000
+            Notifications.clear(c)
+            nm.cancelAll()
+            Notifications.schedule(c, "a.test", JSONArray(listOf(med(now + 2), med(now + 3602))))
+            Notifications.Fire().onReceive(c, Intent())
+            assertEquals(listOf("s:100"), nm.activeNotifications.map { it.tag })
+            nm.cancelAll()
+            back(by)
+        }
+        fun page(vararg rows: JSONObject) = Notifications.schedule(c, "a.test", JSONArray(rows.toList()), JSONArray())
+        fun boots(n: Int) = Settings.Global.putInt(c.contentResolver, Settings.Global.BOOT_COUNT, n)
+
+        boots(6)
+        rangThenBack(600)
+        assertEquals("10 minutes: not again, the repeat comes", 4202L, alarm())
+        page(med(now + 300, tag = "s:200"), med(now + 602), med(now + 4202))
+        assertEquals("the next open dose", 300L, alarm())
+        page(med(now + 602), med(now + 4202))
+        assertEquals("a new list changes nothing for the one that rang", 4202L, alarm())
+        page(med(now + 602, meds = listOf("a", "b", "c")))
+        assertEquals("a medicine added at its time has not rung", 602L, alarm())
+
+        rangThenBack(600)
+        ShadowSystemClock.advanceBy(Duration.ofMinutes(30))
+        back(-1800) // half an hour goes by: its time came 20 minutes ago
+        assertEquals("nor late", 2402L, alarm())
+        rangThenBack(600)
+        back(1500)
+        assertEquals("and back again: 35 minutes after the ring", 2102L, alarm())
+        rangThenBack(600)
+        boots(7)
+        told()
+        assertEquals("a restart of the phone, even one the app was not told of: rather twice than never", 602L, alarm())
+        boots(0)
+        rangThenBack(600)
+        assertEquals("a phone that does not count its restarts: the same", 602L, alarm())
+        boots(7)
+        for (by in listOf(2400L, 5 * 3600L)) {
+            rangThenBack(by)
+            assertEquals("$by s: the dose at its real time", by + 2, alarm())
+        }
+
+        // Rang 4 s early; back by 1799 s, another dose's alarm looks at it 4 s early again: 1799 s after its ring, 1803 at its time.
+        now = System.currentTimeMillis() / 1000
+        Notifications.clear(c)
+        nm.cancelAll()
+        page(med(now + 4))
+        Notifications.Fire().onReceive(c, Intent())
+        assertEquals(listOf("s:100"), nm.activeNotifications.map { it.tag })
+        nm.cancelAll()
+        back(1799)
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(1799))
+        back(-1799)
+        page(med(now + 4), med(now + 4, tag = "s:200"))
+        Notifications.Fire().onReceive(c, Intent())
+        assertEquals("not within the half hour", listOf("s:200"), nm.activeNotifications.map { it.tag })
+        assertEquals("but at its own time", 4L, alarm())
+        nm.cancelAll()
+        ShadowSystemClock.advanceBy(Duration.ofSeconds(1))
+        Notifications.Fire().onReceive(c, Intent())
+        assertEquals("half an hour is over; the other one does not come again", listOf("s:100"), nm.activeNotifications.map { it.tag })
+        assertNull(alarm())
+
+        /** A mark this far ahead of the clock and nothing known of what rang. */
+        fun ahead(by: Long, at: Long) {
+            now = System.currentTimeMillis() / 1000
+            Notifications.clear(c)
+            nm.cancelAll()
+            prefs().edit().putString("host", "a.test").putString("rows", JSONArray(listOf(med(now + at))).toString()).putLong("postedThrough", now + by).commit()
+        }
+        ahead(600, at = -2)
+        told()
+        assertEquals("due before Android told of the change", -2L, alarm())
+        Notifications.Fire().onReceive(c, Intent())
+        assertEquals(1, nm.activeNotifications.size)
+        ahead(2, at = 2)
+        told()
+        assertNull("a correction of seconds: rang already", alarm())
+        ahead(600, at = 300)
+        told()
+        prefs().edit().putLong("postedThrough", now + 600).commit() // a full phone lost the lowered mark, the process ended
+        told(Intent.ACTION_MY_PACKAGE_REPLACED)
+        assertEquals("lowered again at the next start", 300L, alarm())
+        ahead(18_000, at = 3600)
+        assertTrue(Notifications.press(c, "a.test", "snooze", med(now), now))
+        assertEquals("a Snooze", Notifications.SNOOZE, alarm())
+        ahead(18_000, at = 3600)
+        Notifications.again(c, "a.test", med(now - 10))
+        assertTrue("the widget's Undo rings now, not at the old mark: ${alarm()}", alarm()!! in 0..5)
+        Notifications.Fire().onReceive(c, Intent())
+        assertEquals("rang", listOf("s:100"), nm.activeNotifications.map { it.tag })
+        assertEquals("and leaves only the dose's own row", listOf(now + 3600), times(JSONArray(prefs().getString("rows", "[]")), "s:100"))
+        Notifications.clear(c)
+    }
+
     // A Snooze still queued adds its row back only for a tag the page still has (bd med-inf4.24).
     @Test
     fun scheduleAddsAQueuedSnoozeOnlyForATagThePageStillHas() {

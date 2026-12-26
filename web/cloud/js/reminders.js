@@ -12,7 +12,7 @@
 // the first place — this module only ships the reusable recompute+upload
 // primitive.
 import {
-  createRemindersDomain, formatWeeklyDigest, nextWeeklyDigestFireUnix, formatWeighInPushText,
+  createRemindersDomain, formatWeeklyDigest, nextWeeklyDigestFireUnix, formatWeighInPushText, OPEN_APP_TEXT,
 } from '../../domain/reminders.js';
 import { createSettingsDomain } from '../../domain/settings.js';
 import { createGamificationDomain } from '../../domain/gamification.js';
@@ -142,10 +142,15 @@ async function computeReminders(ctx, { records: recordsOverride, timeZone: tzOve
     // The home-screen widget's list, built only for a shell that takes one.
     widget: {
       run,
-      build: () => plan.widget({
-        readAt,
-        fixedZone: !!general.timezone,
-        doseUrl: ({ slotUnix, medicationIds }) => reminderDeeplink({ kind: 'medication', slotUnix, fireAtUnix: slotUnix, medicationIds }),
+      // No day at all: there is no medicine (archived ones count, as in My meds'
+      // "No medications yet"). Not said when `unread` records may hold one.
+      build: (unread) => ({
+        ...plan.widget({
+          readAt,
+          fixedZone: !!general.timezone,
+          doseUrl: ({ slotUnix, medicationIds }) => reminderDeeplink({ kind: 'medication', slotUnix, fireAtUnix: slotUnix, medicationIds }),
+        }),
+        ...(input.medications.length || unread ? {} : { days: [] }),
       }),
     },
     // What a fenced relay PUT carries: the horizon and the med slots still due
@@ -310,8 +315,10 @@ export async function recomputeAndPush(ctx, opts = {}) {
   }
   // The relay upload is started first and never waits on the device: a slow
   // or hung bridge call must not delay Telegram or the other devices.
-  // Asked again before the list goes: a reset during the build empties the store.
-  if (basis?.caughtUp) widget.stillWhole = async () => (await records.horizonBasis()).caughtUp;
+  // Asked again before the list goes: a reset during the build empties the store,
+  // and a saved state that arrived meanwhile may be unreadable.
+  widget.unread = basis?.unread === true;
+  if (basis?.caughtUp) widget.basisNow = () => records.horizonBasis();
   const local = scheduleLocalNotifications(entries, pref, { generic: pref.lockscreen === 'generic' }, repeats, held ? null : widget);
   if (opts.deviceOnly) {
     await local;
@@ -427,14 +434,14 @@ function askPermissionIfNeeded(ctx, opts, entries, pref) {
 // must not cost the device its reminders. The relay upload is unchanged — it
 // still serves Telegram and the account's other devices.
 const LOCAL_NOTIFICATION_CAP = 64; // iOS keeps at most 64 pending local notifications
-const LAPSE_TEXT = 'Open the app to keep reminders running'; // sw.js STALE_SYNC_WARNING's words
 // A BP / weight reminder's tag, `bp:<slotUnix>` / `wt:<slotUnix>` (the relay
 // stem): the rows' and the queued presses' grammar (bd med-inf4.18).
 export const MEASURE_TAG_RE = /^(bp|wt):([0-9]{1,12})$/;
 
 // The earliest reminders that fit the cap, the last slot kept for a lapse notice
 // right after them: the device-side twin of the relay's dry-queue warning
-// (same lapse semantics — the next open refreshes all of it). Telegram-only
+// (same lapse semantics — the next open refreshes all of it); none when the
+// horizon's own 'open_app' notice (bd med-37tf) is among them. Telegram-only
 // delivery schedules nothing on the device, as it sends no Web Push on the web.
 // generic: bodies are the entries' name-free genericText (the lock-screen
 // privacy pref, both modes since med-5vy0); otherwise the full text.
@@ -491,9 +498,10 @@ export function localNotificationItems(entries, pref = {}, nowUnix = Math.floor(
   // A snooze end (bd med-inf4.18) is the reminder the user asked back: it
   // takes the room left before any repeat.
   const repeats = device ? [...future(device.snoozeEnds || []), ...future(device.repeats)] : [];
-  const items = [...primaries.filter((e) => !far(e)), ...repeats, ...primaries.filter(far)].slice(0, cap - 1).sort((a, b) => a.fireAtUnix - b.fireAtUnix).map(toItem);
-  if (items.length) {
-    items.push({ fireAtUnix: items[items.length - 1].fireAtUnix + 60, title: 'Med Tracker', body: LAPSE_TEXT, section: 'today', url: '/?tab=today' });
+  const picked = [...primaries.filter((e) => !far(e)), ...repeats, ...primaries.filter(far)].slice(0, cap - 1).sort((a, b) => a.fireAtUnix - b.fireAtUnix);
+  const items = picked.map(toItem);
+  if (items.length && !picked.some((e) => e.kind === 'open_app')) {
+    items.push({ fireAtUnix: items[items.length - 1].fireAtUnix + 60, title: 'Med Tracker', body: OPEN_APP_TEXT, section: 'today', url: '/?tab=today' });
   }
   return items;
 }
@@ -594,18 +602,19 @@ let widgetSent = 0; // generatedAtUnix is whole seconds: of two runs in one seco
 // records: the one place every run reaches, whatever the delivery and the
 // reminder switches. Nothing is built for a shell without widget.set. Never
 // rejects, and says nothing about the schedule.
-async function sendWidgetList({ run, build, stillWhole }) {
+async function sendWidgetList({ run, build, basisNow, unread }) {
   try {
     const native = globalThis.HomeWidget;
     if (typeof native?.isSupported !== 'function') return;
     if ((await withTimeout(Promise.resolve(native.isSupported()), GATE_TIMEOUT_MS)) !== true) return;
-    if (stillWhole && (await withTimeout(stillWhole(), GATE_TIMEOUT_MS)) !== true) {
+    const now = basisNow && await withTimeout(basisNow(), GATE_TIMEOUT_MS);
+    if (basisNow && now?.caughtUp !== true) {
       widgetHeld = true;
       return;
     }
     if (run < widgetSent) return;
     widgetSent = run;
-    await withTimeout(Promise.resolve(native.set(build())), LOCAL_SCHEDULE_TIMEOUT_MS);
+    await withTimeout(Promise.resolve(native.set(build(unread || now?.unread === true))), LOCAL_SCHEDULE_TIMEOUT_MS);
   } catch (e) {
     console.error('[reminders] widget list not handed over', e);
   }

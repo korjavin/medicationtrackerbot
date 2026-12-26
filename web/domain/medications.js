@@ -24,7 +24,7 @@
 // only *read* here, to compute last_taken_at and to cancel pending intakes
 // on archive — this module never writes intake status.
 import {
-  checkedSchedule, getDaysOfStockRemaining, listLowOnStock, historyRecordId, localDateTimeParts, localWallToUtcMs, scheduleWarning, wallWithOffset,
+  checkedSchedule, getDaysOfStockRemaining, listLowOnStock, historyRecordId, localDateTimeParts, localWallToUtcMs, newestRowLink, prevLink, scheduleWarning, wallWithOffset,
 } from './medschedule.js';
 import { boundary, loadHistory } from './lineage.js';
 import {
@@ -40,7 +40,10 @@ const INTAKE_RECORD_TYPE = 'intake';
 // on the first edit of a med that predates history (CLAUDE.md rule 12), so
 // the edit's old generation is never lost. An edit row also carries
 // `boundary` (lineage.js, bd med-wi09.10): the old→new slot lineage decided
-// at the edit; the base row has none.
+// at the edit; the base row has none. A save puts the record and its rows in one
+// piece, linked by medschedule.js SAVE_LINK_FIELDS (bd med-2cxg). The backfilled
+// row carries no link: any device may write it, so its body must be the same on
+// all of them.
 export const MEDSCHED_RECORD_TYPE = 'medsched';
 
 function medschedRecord(medId, { schedule, tz_shift_policy: policy }, fromIso, clientTs, suffix, lineage) {
@@ -391,12 +394,63 @@ export function createMedicationsDomain({
       created_at: new Date(nowMs).toISOString(),
     };
     if (ema) record.ema = ema;
-    await records.put(MEDICATION_RECORD_TYPE, record);
+    const first = medschedRecord(record.recordId, record, record.created_at, nowMs, 'base');
+    record.sched_row = first.recordId;
+    await records.put(MEDICATION_RECORD_TYPE, record, (saved) => [
+      { recordType: MEDSCHED_RECORD_TYPE, record: { ...first, card_ts: saved.clientTs, of: first.recordId } },
+    ]);
     // Starting stock is the med's first count.
     if (record.inventory_count !== null) await stock.audit(record.recordId, record.inventory_count);
-    await records.put(MEDSCHED_RECORD_TYPE, medschedRecord(record.recordId, record, record.created_at, nowMs, 'base'));
 
     return { id: record.recordId, status: 'created' };
+  }
+
+  // The history rows a save of `existing` as `updated` writes, the one the record
+  // names last; [] when it changes neither times, policy nor archive state.
+  async function historyRows(existing, updated, nowMs) {
+    const rows = [];
+    const moved = (existing.schedule || '') !== updated.schedule || (existing.tz_shift_policy || 'flexible') !== updated.tz_shift_policy;
+    const flipped = updated.archived !== !!existing.archived;
+    if (!moved && !flipped) return rows;
+    const past = await loadHistory(records);
+    const link = prevLink(existing, past.history.scheds);
+    const add = (record) => rows.push({ recordType: MEDSCHED_RECORD_TYPE, record: { ...record, ...link } });
+    const fromIso = new Date(nowMs).toISOString();
+    if (moved) {
+      // Floored backfill of the pre-history generation (no-op when the base
+      // row already exists), then the edit itself at a real stamp.
+      const base = medschedRecord(existing.recordId, existing, existing.created_at, 0, 'base');
+      rows.push({ recordType: MEDSCHED_RECORD_TYPE, record: base, ifAbsent: true });
+      const evidence = records.listRaw ? await records.listRaw(INTAKE_RECORD_TYPE) : await records.list(INTAKE_RECORD_TYPE);
+      // The boundary is decided with the backfilled row in the history.
+      const stored = records.listRaw ? await records.listRaw(MEDSCHED_RECORD_TYPE) : past.history.scheds;
+      const scheds = stored.some((r) => r.recordId === base.recordId) ? past.history.scheds : [...past.history.scheds, base];
+      const entries = boundary({
+        oldGen: { timeZone, medications: [existing] },
+        newGen: { timeZone, medications: [updated] },
+        switchAt: nowMs,
+        evidence,
+        history: { ...past.history, scheds },
+        lineage: past.lineage,
+      });
+      add(medschedRecord(existing.recordId, updated, fromIso, nowMs, undefined, entries));
+    }
+    if (flipped) {
+      // The archive flip is history too (bd med-wi09.12): doses are derived,
+      // so this row is what cancels the open ones and keeps the archived days
+      // empty (lineage.js regenerate; stored open rows: medintake.js
+      // projectOccurrences). Never a tombstone per stored dose: that would also
+      // delete a Take another device has not synced yet (bd med-2ss1).
+      // Un-archiving a med archived before these rows existed first records
+      // that archive, at the med's last write.
+      const own = past.history.scheds.filter((h) => String(h.medication_id) === String(existing.recordId));
+      if (!updated.archived && !own.some((h) => h.archived === true)) {
+        const atMs = Number.isFinite(existing.clientTs) && existing.clientTs > 0 ? Math.min(existing.clientTs, nowMs - 1) : 0;
+        add({ ...medschedRecord(existing.recordId, existing, new Date(atMs).toISOString(), nowMs, undefined), archived: true });
+      }
+      add({ ...medschedRecord(existing.recordId, updated, fromIso, nowMs, undefined), archived: updated.archived });
+    }
+    return rows;
   }
 
   // update changes only the fields the input names (bd med-f840: "raise the dose"
@@ -480,40 +534,16 @@ export function createMedicationsDomain({
     if (input.pack_size !== undefined) updated.pack_size = normalizePackSize(input.pack_size);
     const src = await stock.sources();
     const [was, is] = [existing, updated].map((m) => toResponse(m, src.intakes, src));
-    await records.put(MEDICATION_RECORD_TYPE, updated);
+    const rows = await historyRows(existing, updated, nowMs);
+    // A row-less save carries the name on, or gives a record without one its row.
+    if (rows.length > 0) updated.sched_row = rows[rows.length - 1].record.recordId;
+    else if (!existing.sched_row) Object.assign(updated, newestRowLink(updated, await records.list(MEDSCHED_RECORD_TYPE)));
+    await records.put(MEDICATION_RECORD_TYPE, updated, (saved) => rows.map((row) => (
+      row.ifAbsent ? row : { ...row, record: { ...row.record, card_ts: saved.clientTs, of: updated.sched_row } })));
     if (startTracking) is.inventory_count = (await stock.audit(existing.recordId, wantCount)).inventory_count;
     const said = (v) => (v === '' ? null : v ?? null); // an empty text and a missing one are the same
     const changed = UPDATE_FIELDS.map((field) => ({ field, old: said(was[field]), new: said(is[field]) }))
       .filter((c) => c.old !== c.new);
-    if ((existing.schedule || '') !== schedule || (existing.tz_shift_policy || 'flexible') !== tzShiftPolicy) {
-      // Floored backfill of the pre-history generation (no-op when the base
-      // row already exists), then the edit itself at a real stamp.
-      await records.putIfAbsent(MEDSCHED_RECORD_TYPE, medschedRecord(existing.recordId, existing, existing.created_at, 0, 'base'));
-      const evidence = records.listRaw ? await records.listRaw(INTAKE_RECORD_TYPE) : await records.list(INTAKE_RECORD_TYPE);
-      const entries = boundary({
-        oldGen: { timeZone, medications: [existing] },
-        newGen: { timeZone, medications: [updated] },
-        switchAt: nowMs,
-        evidence,
-        ...(await loadHistory(records)),
-      });
-      await records.put(MEDSCHED_RECORD_TYPE, medschedRecord(existing.recordId, updated, new Date(nowMs).toISOString(), nowMs, undefined, entries));
-    }
-    if (archived !== !!existing.archived) {
-      // The archive flip is history too (bd med-wi09.12): doses are derived,
-      // so this row is what cancels the open ones and keeps the archived days
-      // empty (lineage.js regenerate; stored open rows: medintake.js
-      // projectOccurrences). Never a tombstone per stored dose: that would also
-      // delete a Take another device has not synced yet (bd med-2ss1).
-      // Un-archiving a med archived before these rows existed first records
-      // that archive, at the med's last write.
-      const own = (await records.list(MEDSCHED_RECORD_TYPE)).filter((h) => String(h.medication_id) === String(existing.recordId));
-      if (!archived && !own.some((h) => h.archived === true)) {
-        const atMs = Number.isFinite(existing.clientTs) && existing.clientTs > 0 ? Math.min(existing.clientTs, nowMs - 1) : 0;
-        await records.put(MEDSCHED_RECORD_TYPE, { ...medschedRecord(existing.recordId, existing, new Date(atMs).toISOString(), nowMs, undefined), archived: true });
-      }
-      await records.put(MEDSCHED_RECORD_TYPE, { ...medschedRecord(existing.recordId, updated, new Date(nowMs).toISOString(), nowMs, undefined), archived });
-    }
 
     return { status: 'updated', changed, inventory_count: is.inventory_count ?? null };
   }

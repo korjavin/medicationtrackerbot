@@ -12,7 +12,7 @@
 // Record type: medreminderpref — a singleton {enabled} toggle (default true,
 // matching the server always reminding while the medication feature is on)
 // gating whether the med portion of the horizon is computed at all.
-import { DUE_SLOT_WINDOW_MS, projectOccurrences } from './medintake.js';
+import { DUE_SLOT_WINDOW_MS, MAX_FORECAST_DAYS, projectOccurrences } from './medintake.js';
 import { lineageTable, regenerateWindow, regenerationStartMs } from './lineage.js';
 import {
   localWallToUtcMs, localDateParts,
@@ -151,6 +151,9 @@ const GENERIC_WORKOUT_TEXT = '\u{1F3CB}\u{FE0F} Time for your workout';
 const GENERIC_TRACKER_TEXT = '\u{1F4CB} A tracker goal is still open';
 const TRACKER_PERIOD_WORDS = { day: 'today', week: 'this week', month: 'this month' };
 
+// sw.js STALE_SYNC_WARNING's words: the server's and the phone's notice too.
+export const OPEN_APP_TEXT = 'Open the app to keep reminders running';
+const OPEN_APP_HOUR = 10;
 const LOW_STOCK_HOUR = 11; // bot fires the daily low-stock warning at 11:00 local (low_stock.go)
 
 const WORKOUT_ADHOC_GROUP_ID = -1;
@@ -755,6 +758,21 @@ export function computeReminderHorizon({
     // slotUnix: the planned instant, which a snooze-end fire no longer equals —
     // the deeplink's take sheet targets the dose by it.
     entries.push({ fireAtUnix: Math.floor(slot.fireAtMs / 1000), slotUnix, kind: 'medication', text: doseSlotText(slot.names), genericText: GENERIC_DOSE_TEXT, callback: `s:${slotUnix}`, medicationIds: slot.medicationIds });
+  }
+
+  // No dose planned, but one is still to come (bd med-37tf): a notice at 10:00
+  // on the 7th day, before that dose. Each med is asked for its upcoming doses
+  // as seen from the horizon's end, or from just before its start date. The
+  // search goes MAX_FORECAST_DAYS on: no dose further ahead than that can be
+  // taken or skipped yet, so the first open one after them is still in reach.
+  const horizonMs = MED_FORECAST_DAYS * 86400000;
+  if (!bySlot.size && meds.some((m) => {
+    const from = Math.max(now + horizonMs, (Date.parse(m.start_date) || 0) - 1);
+    return computeMedSlots({
+      medications, intakes, scheds, transitions, tzPlan, timeZone, cutMs, now: from, fromMs: from, toMs: from + MAX_FORECAST_DAYS * 86400000, states: ['upcoming'],
+    }).length;
+  })) {
+    entries.push({ fireAtUnix: Math.floor(measureSlotMs(now, timeZone, OPEN_APP_HOUR, 7) / 1000), kind: 'open_app', text: OPEN_APP_TEXT, genericText: OPEN_APP_TEXT });
   }
 
   // Re-reminders for still-PENDING doses are no longer client-pre-computed. For
