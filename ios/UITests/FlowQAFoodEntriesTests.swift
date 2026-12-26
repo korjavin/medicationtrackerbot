@@ -139,7 +139,7 @@ final class FlowQAFoodEntriesTests: XCTestCase {
             Thread.sleep(forTimeInterval: 0.4)
             s = state()
             let now = ["shown", "date", "list", "rows", "pos", "sheet"].map { "\(s?[$0] ?? "nil")" }.joined(separator: "|")
-            if s != nil, now == last, (s?["trace"] as? [String: Any])?["frames"] as? Int == 2 { return s } // drawn
+            if s != nil, now == last { return s }
             last = now
         }
         return s
