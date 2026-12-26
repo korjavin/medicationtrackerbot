@@ -4,7 +4,6 @@ import (
 	"context"
 	"io/fs"
 	"path"
-	"strings"
 	"sync"
 	"testing"
 	"testing/fstest"
@@ -146,7 +145,7 @@ func TestMigration040InboxClaim(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, f := range files {
-		if strings.HasPrefix(path.Base(f), "040_") {
+		if path.Base(f) >= "040_" {
 			continue
 		}
 		data, err := fs.ReadFile(migrationsFS, f)

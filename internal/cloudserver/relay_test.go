@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/korjavin/medicationtrackerbot/internal/cloudstore"
@@ -228,6 +230,572 @@ func TestRelay_StaleSyncSweep(t *testing.T) {
 	relay2.StaleSyncSweep(ctx)
 	if len(sender2.sent) != 0 {
 		t.Fatalf("expected no re-warn within cooldown, got %+v", sender2.sent)
+	}
+}
+
+// linkedDryAccount is an account with a linked chat and a push device whose app
+// was last open at lastOpen: one upload with a reminder a day, at the hour of
+// lastOpen+after, for 8 days (reminders.js MED_FORECAST_DAYS).
+func linkedDryAccount(t *testing.T, store *cloudstore.Repo, lastOpen time.Time, after time.Duration, delivery string) string {
+	t.Helper()
+	ctx := t.Context()
+	account, _ := setupInvite(t, store)
+	addBotRow(t, store, account.ID)
+	if err := store.LinkChat(ctx, account.ID, "secret", 100, lastOpen); err != nil {
+		t.Fatalf("LinkChat: %v", err)
+	}
+	if err := store.UpsertPushSubscription(ctx, account.ID, "https://push.example/"+account.ID, "p256dh", "auth", lastOpen); err != nil {
+		t.Fatalf("UpsertPushSubscription: %v", err)
+	}
+	var entries []cloudstore.ScheduledPushInput
+	for d := range 8 {
+		entries = append(entries, cloudstore.ScheduledPushInput{
+			FireAt: lastOpen.Add(after + time.Duration(d)*24*time.Hour), CT: []byte("ct"), Delivery: delivery, TGText: "Time to take: X",
+		})
+	}
+	if err := store.ReplaceSchedule(ctx, account.ID, entries, lastOpen); err != nil {
+		t.Fatalf("ReplaceSchedule: %v", err)
+	}
+	return account.ID
+}
+
+// TestRelay_StaleSyncSweep_Telegram pins bd med-xpso: with Telegram reminders
+// on, the dry-queue notice also goes to the chat, at the hour of the person's
+// own reminders: daily from day 5 to day 14 after the app was last open, then
+// every 7th day, until it is opened or 90 days have passed. The push goes daily at the same time,
+// whatever Telegram answers. Sweeps run twice an hour here, as after restarts.
+func TestRelay_StaleSyncSweep_Telegram(t *testing.T) {
+	lastOpen := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name     string
+		delivery string
+		noDevice bool
+		err      error // *tgclient.apiError reads like this for a blocked bot; SendReminder returns it as is
+	}{
+		{"both", cloudstore.DeliveryBoth, false, nil},
+		{"telegram only, no push device", cloudstore.DeliveryTelegram, true, nil},
+		{"blocked bot", cloudstore.DeliveryBoth, false, errors.New("telegram api error 403: Forbidden: bot was blocked by the user")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := setupStore(t)
+			account := linkedDryAccount(t, store, lastOpen, 8*time.Hour, tc.delivery) // 20:00
+			if tc.noDevice {
+				if err := store.DeletePushSubscription(t.Context(), account, "https://push.example/"+account); err != nil {
+					t.Fatalf("DeletePushSubscription: %v", err)
+				}
+			}
+			push, tg := &fakeSender{}, &fakeTGSender{err: tc.err}
+			relay := NewRelay(store, push, tg, 0)
+			var tgDays, pushDays []int
+			sweep := func(now time.Time) {
+				relay.now = func() time.Time { return now }
+				p, m := len(push.sent), len(tg.sent)
+				relay.StaleSyncSweep(t.Context())
+				day := int(now.Sub(lastOpen.Truncate(24*time.Hour)) / (24 * time.Hour))
+				for range len(push.sent) - p {
+					pushDays = append(pushDays, day)
+				}
+				for range len(tg.sent) - m {
+					tgDays = append(tgDays, day)
+				}
+				if len(push.sent)+len(tg.sent) > p+m && now.Hour() != 20 {
+					t.Errorf("notice at %s, want the hour of the reminders (20:00)", now)
+				}
+			}
+			for now := lastOpen.Add(7 * time.Minute); now.Before(lastOpen.Add(36 * 24 * time.Hour)); now = now.Add(30 * time.Minute) {
+				sweep(now)
+			}
+			if got, want := fmt.Sprint(tgDays), "[5 6 7 8 9 10 11 12 13 14 21 28 35]"; got != want {
+				t.Errorf("telegram days = %s, want %s", got, want)
+			}
+			if tc.noDevice {
+				if len(pushDays) != 0 {
+					t.Errorf("push days = %v without a device", pushDays)
+				}
+				silent, err := store.StaleTelegramAccounts(t.Context(), relay.now(), 120*time.Hour, time.Time{})
+				if err != nil || len(silent) != 1 {
+					t.Fatalf("StaleTelegramAccounts = %+v, %v", silent, err)
+				}
+				if got := silent[0].LastWarned; got.Before(lastOpen.Add(35 * 24 * time.Hour)) {
+					t.Errorf("last warned %s, want day 35", got)
+				}
+			} else if len(pushDays) != 31 || pushDays[0] != 5 || pushDays[30] != 35 {
+				t.Errorf("push days = %v, want one on each of days 5 to 35", pushDays)
+			}
+			if tg.sent[0] != staleTelegramText || tg.callbacks[0] != "" {
+				t.Errorf("message = %q with callback %q, want the fixed text without buttons", tg.sent[0], tg.callbacks[0])
+			}
+
+			// The app is opened: a new upload, and silence.
+			opened := lastOpen.Add(36 * 24 * time.Hour)
+			if err := store.ReplaceSchedule(t.Context(), account, []cloudstore.ScheduledPushInput{
+				{FireAt: opened.Add(8 * time.Hour), CT: []byte("ct"), Delivery: tc.delivery, TGText: "Time to take: X"},
+			}, opened); err != nil {
+				t.Fatalf("ReplaceSchedule: %v", err)
+			}
+			tgDays, pushDays = nil, nil
+			for now := opened; now.Before(opened.Add(4 * 24 * time.Hour)); now = now.Add(time.Hour) {
+				sweep(now)
+			}
+			if len(tgDays)+len(pushDays) != 0 {
+				t.Errorf("after the app was opened: telegram %v, push %v, want none", tgDays, pushDays)
+			}
+		})
+	}
+}
+
+// The first sweeps after the deploy meet many accounts that have been silent for
+// weeks (bd med-xpso). Each gets one message within the week, at its own hour,
+// so they don't all go out at once. One silent for a year gets none, and its
+// daily push all the same. Without a Telegram sender the push rule stays as it
+// was.
+func TestRelay_StaleSyncSweep_TelegramFirstWeek(t *testing.T) {
+	store := setupStore(t)
+	deploy := time.Date(2026, 12, 26, 9, 30, 0, 0, time.UTC)
+	const accounts = 24
+	for i := range accounts {
+		linkedDryAccount(t, store, deploy.Add(-time.Duration(30+i%7)*24*time.Hour), time.Duration(i)*time.Hour, cloudstore.DeliveryTelegram)
+	}
+	year := linkedDryAccount(t, store, deploy.Add(-365*24*time.Hour), 12*time.Hour, cloudstore.DeliveryBoth)
+	push, tg := &fakeSender{}, &fakeTGSender{}
+	relay := NewRelay(store, push, tg, 0)
+	most := 0
+	for h := range 7 * 24 {
+		relay.now = func() time.Time { return deploy.Add(time.Duration(h) * time.Hour) }
+		before := len(tg.sent)
+		relay.StaleSyncSweep(t.Context())
+		most = max(most, len(tg.sent)-before)
+	}
+	got := map[string]int{}
+	for _, a := range tg.accounts {
+		got[a]++
+	}
+	if len(got) != accounts || len(tg.sent) != accounts {
+		t.Errorf("%d messages to %d accounts in the first week, want one to each of %d", len(tg.sent), len(got), accounts)
+	}
+	if got[year] != 0 {
+		t.Errorf("silent for a year: %d Telegram messages, want none", got[year])
+	}
+	silent, err := store.StaleTelegramAccounts(t.Context(), relay.now(), defaultDryQueueWarnWithin, time.Time{})
+	if err != nil || len(silent) != accounts {
+		t.Errorf("%d Telegram plans on record (%v), want the year-old one forgotten", len(silent), err)
+	}
+	yearPushes := 0
+	for _, p := range push.sent {
+		if p.endpoint == "https://push.example/"+year {
+			yearPushes++
+		}
+	}
+	if yearPushes != 7 {
+		t.Errorf("silent for a year: %d pushes in a week, want 7", yearPushes)
+	}
+	if most > 2 {
+		t.Errorf("one sweep sent %d messages, want them spread by hour", most)
+	}
+
+	noBot := &fakeSender{}
+	relay = NewRelay(store, noBot, nil, 0)
+	relay.now = func() time.Time { return deploy.Add(30 * 24 * time.Hour) }
+	relay.StaleSyncSweep(t.Context())
+	if len(noBot.sent) != accounts+1 {
+		t.Errorf("without a telegram sender: %d pushes, want %d", len(noBot.sent), accounts+1)
+	}
+}
+
+// relink unlinks the account's chat, runs between, and links the chat again.
+func relink(t *testing.T, store *cloudstore.Repo, account string, between func()) {
+	t.Helper()
+	if err := store.DeleteBot(t.Context(), account); err != nil {
+		t.Fatalf("DeleteBot: %v", err)
+	}
+	between()
+	addBotRow(t, store, account)
+	if err := store.LinkChat(t.Context(), account, "secret", 100, time.Now()); err != nil {
+		t.Fatalf("LinkChat: %v", err)
+	}
+}
+
+// With the last plan empty, push only or unlinked, the push keeps the old rule
+// and nothing goes to Telegram (bd med-xpso). A plan whose only reminder was
+// cancelled keeps its own hour, never an older plan's, and so does a workout. A
+// relay without a Telegram sender is the old rule, so it says what each account
+// got before.
+func TestRelay_StaleSyncSweep_PushWithoutMedReminders(t *testing.T) {
+	lastOpen := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	end := lastOpen.Add(20 * 24 * time.Hour)
+	const slot = "s:1767384000"
+	upload := func(t *testing.T, store *cloudstore.Repo, account string, at time.Time, entries ...cloudstore.ScheduledPushInput) {
+		t.Helper()
+		if err := store.ReplaceSchedule(t.Context(), account, entries, at); err != nil {
+			t.Fatalf("ReplaceSchedule: %v", err)
+		}
+	}
+	reminder := func(after time.Duration, callback string) cloudstore.ScheduledPushInput {
+		return cloudstore.ScheduledPushInput{FireAt: lastOpen.Add(after), CT: []byte("ct"), Delivery: cloudstore.DeliveryBoth, TGText: "X", TGCallback: callback}
+	}
+	// The app cancels the slot, as PushAPI's cancel route does.
+	cancel := func(t *testing.T, store *cloudstore.Repo, account string) {
+		t.Helper()
+		if err := store.CancelClientPushes(t.Context(), account, slot, lastOpen.Add(8*time.Hour)); err != nil {
+			t.Fatalf("CancelClientPushes: %v", err)
+		}
+	}
+	for _, tc := range []struct {
+		name        string
+		lastPlan    func(t *testing.T, store *cloudstore.Repo, account string)
+		before, now string
+	}{
+		{"empty upload: reminders switched off", func(t *testing.T, store *cloudstore.Repo, account string) {
+			// Yesterday's reminder is still on record.
+			upload(t, store, account, lastOpen.Add(-48*time.Hour), reminder(-24*time.Hour, slot))
+			upload(t, store, account, lastOpen)
+		}, "none", "none"},
+		{"no client row, a relay re-fire", func(t *testing.T, store *cloudstore.Repo, account string) {
+			upload(t, store, account, lastOpen, reminder(8*time.Hour, slot))
+			if err := store.RescheduleRelayRefire(t.Context(), account, lastOpen.Add(9*time.Hour), "X", slot, "", 0); err != nil {
+				t.Fatalf("RescheduleRelayRefire: %v", err)
+			}
+			cancel(t, store, account)
+		}, "15 from 01-06 12:00", "15 from 01-06 20:00"},
+		{"push only before, the Telegram plan's only row cancelled", func(t *testing.T, store *cloudstore.Repo, account string) {
+			old := reminder(-24*time.Hour, "s:1")
+			old.Delivery = cloudstore.DeliveryWebPush
+			upload(t, store, account, lastOpen.Add(-48*time.Hour), old)
+			upload(t, store, account, lastOpen, reminder(8*time.Hour, slot))
+			cancel(t, store, account)
+		}, "15 from 01-06 12:00", "15 from 01-06 20:00"},
+		{"Telegram before at 01:00, the last plan's only row cancelled", func(t *testing.T, store *cloudstore.Repo, account string) {
+			upload(t, store, account, lastOpen.Add(-48*time.Hour), reminder(-35*time.Hour, "s:1"))
+			upload(t, store, account, lastOpen, reminder(8*time.Hour, slot))
+			cancel(t, store, account)
+		}, "15 from 01-06 12:00", "15 from 01-06 20:00"},
+		{"unlinked", func(t *testing.T, store *cloudstore.Repo, account string) {
+			upload(t, store, account, lastOpen, reminder(8*time.Hour, slot))
+			if err := store.DeleteBot(t.Context(), account); err != nil {
+				t.Fatalf("DeleteBot: %v", err)
+			}
+		}, "15 from 01-06 12:00", "15 from 01-06 12:00"},
+		{"unlinked, a late upload from another device, linked again", func(t *testing.T, store *cloudstore.Repo, account string) {
+			upload(t, store, account, lastOpen, reminder(8*time.Hour, slot))
+			relink(t, store, account, func() { upload(t, store, account, lastOpen, reminder(8*time.Hour, slot)) })
+		}, "15 from 01-06 12:00", "15 from 01-06 12:00"},
+		{"push only an hour after the last Telegram reminder", func(t *testing.T, store *cloudstore.Repo, account string) {
+			last := reminder(9*time.Hour, "")
+			last.Delivery = cloudstore.DeliveryWebPush
+			upload(t, store, account, lastOpen, reminder(8*time.Hour, slot), last)
+		}, "15 from 01-06 12:00", "15 from 01-06 12:00"},
+		{"Telegram and push only at the last time", func(t *testing.T, store *cloudstore.Repo, account string) {
+			last := reminder(8*time.Hour, "")
+			last.Delivery = cloudstore.DeliveryWebPush
+			upload(t, store, account, lastOpen, last, reminder(8*time.Hour, slot))
+		}, "15 from 01-06 12:00", "15 from 01-06 20:00"},
+		{"switched to push only", func(t *testing.T, store *cloudstore.Repo, account string) {
+			upload(t, store, account, lastOpen.Add(-48*time.Hour), reminder(-24*time.Hour, slot))
+			plan := reminder(8*time.Hour, "")
+			plan.Delivery = cloudstore.DeliveryWebPush
+			upload(t, store, account, lastOpen, plan)
+		}, "15 from 01-06 12:00", "15 from 01-06 12:00"},
+		{"workouts only", func(t *testing.T, store *cloudstore.Repo, account string) {
+			upload(t, store, account, lastOpen, reminder(20*time.Hour, "w:3:20260102"), reminder((7*24+20)*time.Hour, "w:3:20260109"))
+		}, "15 from 01-06 12:00", "15 from 01-07 08:00"},
+	} {
+		tg := &fakeTGSender{}
+		for _, side := range []struct {
+			name string
+			tg   TelegramSender
+			want string
+		}{{"before", nil, tc.before}, {"now", tg, tc.now}} {
+			t.Run(tc.name+"/"+side.name, func(t *testing.T) {
+				store := setupStore(t)
+				account := linkedDryAccount(t, store, lastOpen, 8*time.Hour, cloudstore.DeliveryBoth)
+				tc.lastPlan(t, store, account)
+				push := &fakeSender{}
+				relay := NewRelay(store, push, side.tg, 0)
+				var at []time.Time
+				for now := lastOpen; now.Before(end); now = now.Add(time.Hour) {
+					relay.now = func() time.Time { return now }
+					sent := len(push.sent)
+					relay.StaleSyncSweep(t.Context())
+					for range len(push.sent) - sent {
+						at = append(at, now)
+					}
+				}
+				got := "none"
+				if len(at) > 0 {
+					got = fmt.Sprintf("%d from %s", len(at), at[0].Format("01-02 15:04"))
+				}
+				for i := 1; i < len(at); i++ {
+					if at[i].Sub(at[i-1]) != 24*time.Hour {
+						t.Errorf("pushes at %s and %s, want one a day", at[i-1], at[i])
+					}
+				}
+				if got != side.want {
+					t.Errorf("pushes: %s, want %s", got, side.want)
+				}
+				// Telegram gets the notice exactly when the push moved to its hour.
+				if side.tg != nil && (len(tg.sent) > 0) != (tc.now != tc.before) {
+					t.Errorf("%d Telegram messages", len(tg.sent))
+				}
+			})
+		}
+	}
+}
+
+// notices counts the dry-queue notices among everything sent.
+func notices(push *fakeSender, tg *fakeTGSender) (pushes, messages int) {
+	for _, p := range push.sent {
+		if bytes.Equal(p.ct, staleSyncWarningPayload) {
+			pushes++
+		}
+	}
+	for _, text := range tg.sent {
+		if text == staleTelegramText {
+			messages++
+		}
+	}
+	return pushes, messages
+}
+
+// Restarts less than an hour apart never reach the hourly sweep. The one at
+// startup still sends the day's notice, once (bd med-xpso). synctest's clock
+// runs the real tickers.
+func TestRelay_Run_StaleNoticeAcrossRestarts(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := setupStore(t)
+		linkedDryAccount(t, store, time.Now(), 8*time.Hour, cloudstore.DeliveryBoth)
+		time.Sleep(5 * 24 * time.Hour) // the first notice is due 8 hours from here
+		push, tg := &fakeSender{}, &fakeTGSender{}
+		for range 36 { // a day
+			relay := NewRelay(store, push, tg, 0)
+			ctx, cancel := context.WithCancel(t.Context())
+			go relay.Run(ctx)
+			// Not on a tick: a query cut off by the cancel can lose the in-memory database.
+			time.Sleep(40*time.Minute + 10*time.Second)
+			cancel()
+			synctest.Wait()
+		}
+		if p, m := notices(push, tg); p != 1 || m != 1 {
+			t.Errorf("%d pushes and %d Telegram messages in a day of restarts, want one of each", p, m)
+		}
+	})
+}
+
+// slowNoticeSender lets every stale notice run into the bot client's timeout
+// (tgclient.New, 15s) and records when a reminder goes out.
+type slowNoticeSender struct {
+	fakeTGSender
+	reminders []time.Time
+	accounts  []string // of the notices
+}
+
+func (s *slowNoticeSender) SendReminder(ctx context.Context, accountID, text, callbackStem string) (int64, error) {
+	if text != staleTelegramText {
+		s.reminders = append(s.reminders, time.Now())
+		return 1, nil
+	}
+	s.accounts = append(s.accounts, accountID)
+	_, _ = s.fakeTGSender.SendReminder(ctx, accountID, text, callbackStem)
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	<-ctx.Done()
+	return 0, ctx.Err()
+}
+
+type forgetFails struct{ *cloudstore.Repo }
+
+func (forgetFails) ForgetTelegramPlans(context.Context, time.Time) error { return errors.New("busy") }
+
+// A plan that turned 90 days old while a server without the clean-up ran (bd
+// med-xpso): the first sweep after the update sends nothing to Telegram, even
+// when the clean-up itself fails, and it empties both columns. The push goes on.
+func TestRelay_StaleSyncSweep_TelegramPlanExpiredBeforeUpdate(t *testing.T) {
+	store := setupStore(t)
+	lastOpen := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	account := linkedDryAccount(t, store, lastOpen, 8*time.Hour, cloudstore.DeliveryBoth)
+	update := lastOpen.Add(91*24*time.Hour + 8*time.Hour) // a weekly day, at its hour
+	for _, tc := range []struct {
+		name  string
+		store relayStore
+		gone  bool
+	}{{"clean-up fails", forgetFails{store}, false}, {"first sweep", store, true}} {
+		push, tg := &fakeSender{}, &fakeTGSender{}
+		relay := NewRelay(tc.store, push, tg, 0)
+		relay.now = func() time.Time { return update }
+		relay.StaleSyncSweep(t.Context())
+		if len(tg.sent) != 0 || len(push.sent) != 1 {
+			t.Errorf("%s: %d Telegram messages and %d pushes, want 0 and 1", tc.name, len(tg.sent), len(push.sent))
+		}
+		at, err := store.TelegramPlanAt(t.Context(), account)
+		if err != nil || at.Equal(time.Unix(0, 0)) != tc.gone {
+			t.Errorf("%s: plan on record from %v (%v), want gone: %v", tc.name, at, err, tc.gone)
+		}
+		update = update.Add(24 * time.Hour)
+	}
+}
+
+// silentAtNoticeTime is a store with five silent accounts whose notice is due
+// now. Call it in a synctest bubble.
+func silentAtNoticeTime(t *testing.T) *cloudstore.Repo {
+	t.Helper()
+	store := setupStore(t)
+	for range 5 {
+		linkedDryAccount(t, store, time.Now(), time.Hour, cloudstore.DeliveryTelegram)
+	}
+	time.Sleep(5*24*time.Hour + time.Hour)
+	// Their own reminders so far.
+	NewRelay(store, &fakeSender{}, &fakeTGSender{}, 0).Tick(t.Context())
+	return store
+}
+
+// However many silent accounts the stale sweep at startup has to wait for, due
+// reminders go out with the next tick, also one that falls due while it runs
+// (bd med-xpso).
+func TestRelay_Run_DueRemindersDuringStartSweep(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := silentAtNoticeTime(t)
+		linkedDryAccount(t, store, time.Now(), time.Second, cloudstore.DeliveryTelegram)
+		linkedDryAccount(t, store, time.Now(), 46*time.Second, cloudstore.DeliveryTelegram)
+		time.Sleep(time.Second)
+
+		tg := &slowNoticeSender{}
+		start := time.Now()
+		ctx, cancel := context.WithCancel(t.Context())
+		go NewRelay(store, &fakeSender{}, tg, 0).Run(ctx)
+		time.Sleep(3*time.Minute + 10*time.Second)
+		cancel()
+		synctest.Wait()
+		if len(tg.reminders) != 2 || tg.reminders[0].Sub(start) != 30*time.Second || tg.reminders[1].Sub(start) != time.Minute {
+			t.Errorf("reminders due at 0s and 45s sent at %v, want 30s and 60s after the start %s", tg.reminders, start)
+		}
+		if len(tg.sent) != 5 {
+			t.Errorf("%d notices tried, want 5", len(tg.sent))
+		}
+	})
+}
+
+// The start sweep ends with the server's context, on the account it is at.
+func TestRelay_Run_StartSweepStopsWithContext(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store, tg := silentAtNoticeTime(t), &slowNoticeSender{}
+		ctx, cancel := context.WithCancel(t.Context())
+		go NewRelay(store, &fakeSender{}, tg, 0).Run(ctx)
+		time.Sleep(5 * time.Second)
+		cancel()
+		time.Sleep(5 * time.Minute)
+		synctest.Wait()
+		if len(tg.sent) != 1 {
+			t.Errorf("%d notices tried, want only the one under way", len(tg.sent))
+		}
+	})
+}
+
+// A sweep that starts while another runs is skipped: nobody gets a notice twice.
+func TestRelay_StaleSyncSweep_OneAtATime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store, push, tg := silentAtNoticeTime(t), &fakeSender{}, &slowNoticeSender{}
+		relay := NewRelay(store, push, tg, 0)
+		go relay.StaleSyncSweep(t.Context())
+		time.Sleep(20 * time.Second) // at the second account
+		relay.StaleSyncSweep(t.Context())
+		time.Sleep(5 * time.Minute)
+		synctest.Wait()
+		if p, m := notices(push, &tg.fakeTGSender); p != 5 || m != 5 {
+			t.Errorf("%d pushes and %d Telegram messages to 5 accounts, want one of each", p, m)
+		}
+	})
+}
+
+// hookSender runs hook in the middle of the first push.
+type hookSender struct {
+	fakeSender
+	hook func()
+}
+
+func (s *hookSender) Send(ctx context.Context, sub cloudstore.PushSubscription, keys cloudstore.AccountVAPIDKeys, ct []byte) (int, error) {
+	if s.hook != nil {
+		s.hook()
+		s.hook = nil
+	}
+	return s.fakeSender.Send(ctx, sub, keys, ct)
+}
+
+// A plan that arrives while the sweep is still sending counts: whoever just
+// switched reminders or Telegram off gets no notice (bd med-xpso).
+func TestRelay_StaleSyncSweep_PlanArrivesMeanwhile(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := silentAtNoticeTime(t)
+		upload := func(accountID string, entries ...cloudstore.ScheduledPushInput) {
+			if err := store.ReplaceSchedule(t.Context(), accountID, entries, time.Now()); err != nil {
+				t.Errorf("ReplaceSchedule: %v", err)
+			}
+		}
+		// The sweep's own order.
+		accounts, err := store.StaleTelegramAccounts(t.Context(), time.Now(), defaultDryQueueWarnWithin, time.Time{})
+		if err != nil || len(accounts) != 5 {
+			t.Fatalf("StaleTelegramAccounts = %d accounts, %v, want 5", len(accounts), err)
+		}
+		pushOnly := cloudstore.ScheduledPushInput{FireAt: time.Now().Add(24 * time.Hour), CT: []byte("ct"), Delivery: cloudstore.DeliveryWebPush}
+
+		// The first account switches Telegram off during its own push.
+		push := &hookSender{hook: func() { upload(accounts[0].AccountID, pushOnly) }}
+		tg := &slowNoticeSender{}
+		go NewRelay(store, push, tg, 0).StaleSyncSweep(t.Context())
+		time.Sleep(5 * time.Second) // the second account's Telegram send hangs
+		upload(accounts[2].AccountID)
+		relink(t, store, accounts[3].AccountID, func() {})
+		time.Sleep(5 * time.Minute)
+		synctest.Wait()
+
+		var pushed []string
+		for _, p := range push.sent {
+			pushed = append(pushed, strings.TrimPrefix(p.endpoint, "https://push.example/"))
+		}
+		if want := []string{accounts[0].AccountID, accounts[1].AccountID, accounts[4].AccountID}; !slices.Equal(pushed, want) {
+			t.Errorf("pushes to %v, want %v", pushed, want)
+		}
+		if want := []string{accounts[1].AccountID, accounts[4].AccountID}; !slices.Equal(tg.accounts, want) {
+			t.Errorf("Telegram notices to %v, want %v", tg.accounts, want)
+		}
+	})
+}
+
+func TestStaleNoticeDue(t *testing.T) {
+	at := time.Date(2026, 3, 10, 22, 30, 0, 0, time.UTC) // the notice time, day 9
+	base := cloudstore.StaleTelegramAccount{LastSchedule: at.Add(-9*24*time.Hour - time.Hour), LastReminder: at.Add(-48 * time.Hour)}
+	ahead := base
+	ahead.LastReminder = at.Add(48 * time.Hour)
+	for _, tc := range []struct {
+		name   string
+		a      cloudstore.StaleTelegramAccount
+		now    time.Time
+		warned time.Time
+		want   bool
+	}{
+		{"just before", base, at.Add(-time.Minute), time.Time{}, false},
+		{"at the time", base, at, time.Time{}, true},
+		{"last reminder still ahead", ahead, at, time.Time{}, true},
+		{"last reminder still ahead, too early", ahead, at.Add(-time.Minute), time.Time{}, false},
+		{"after a restart, past midnight", base, at.Add(119 * time.Minute), time.Time{}, true},
+		{"too late, into the night", base, at.Add(2 * time.Hour), time.Time{}, false},
+		{"this one already sent", base, at.Add(time.Hour), at.Add(time.Minute), false},
+		{"yesterday's sent late", base, at, at.Add(-22 * time.Hour), true},
+		{"pushed this morning by the old rule", base, at, at.Add(-20 * time.Hour), true},
+		{"pushed an hour ago by the old rule", base, at, at.Add(-time.Hour), false},
+	} {
+		tc.a.LastWarned = tc.warned
+		due, telegram := staleNoticeDue(tc.a, tc.now)
+		if due != tc.want || telegram != tc.want {
+			t.Errorf("%s: due %v, telegram %v, want %v", tc.name, due, telegram, tc.want)
+		}
+	}
+
+	// Which days Telegram gets it; the notice itself (the push) is due on all.
+	for day, want := range map[int]bool{14: true, 15: false, 21: true, 84: true, 89: false} {
+		a := base
+		a.LastSchedule = at.Add(-time.Duration(day)*24*time.Hour - time.Hour)
+		if due, telegram := staleNoticeDue(a, at); !due || telegram != want {
+			t.Errorf("day %d: due %v, telegram %v, want true, %v", day, due, telegram, want)
+		}
 	}
 }
 
@@ -470,6 +1038,7 @@ func TestVAPIDSubjectFor(t *testing.T) {
 // fakeTGSender records every reminder the relay forwards to Telegram, and can
 // fail on demand so the "never wedge the queue" contract is observable.
 type fakeTGSender struct {
+	accounts  []string
 	sent      []string
 	callbacks []string
 	err       error
@@ -480,6 +1049,7 @@ type fakeTGSender struct {
 }
 
 func (f *fakeTGSender) SendReminder(ctx context.Context, accountID, text, callbackStem string) (int64, error) {
+	f.accounts = append(f.accounts, accountID)
 	f.sent = append(f.sent, text)
 	f.callbacks = append(f.callbacks, callbackStem)
 	if f.err != nil {

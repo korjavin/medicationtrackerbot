@@ -292,12 +292,41 @@ func (r *Repo) ReplaceScheduleChains(ctx context.Context, accountID string, entr
 		if len(entries) == 0 {
 			empty = 1
 		}
+		// The plan's last scheduled time when a reminder at that time goes to
+		// Telegram, else NULL twice (med-xpso): the dry-queue notice needs it after
+		// the row is cancelled. Nothing is kept without a linked chat, and the
+		// triggers of migration 041 clear it when the link ends, so linking again
+		// never revives a plan from before.
+		var last int64
+		onTelegram := false
+		for _, e := range entries {
+			fire := storedb.TimeToUnix(e.FireAt)
+			if fire > last {
+				last, onTelegram = fire, false
+			}
+			if fire == last && (e.Delivery == DeliveryTelegram || e.Delivery == DeliveryBoth) {
+				onTelegram = true
+			}
+		}
+		var tgFire, tgUpload any
+		if onTelegram {
+			var linked bool
+			if err := tx.QueryRowContext(ctx,
+				`SELECT EXISTS (SELECT 1 FROM tg_bots WHERE account_id = ? AND chat_id IS NOT NULL)`, accountID).Scan(&linked); err != nil {
+				return err
+			}
+			if linked {
+				tgFire, tgUpload = last, storedb.TimeToUnix(now)
+			}
+		}
 		if fence == nil {
 			if _, err := tx.ExecContext(ctx,
-				`INSERT INTO sync_state (account_id, last_seq, last_schedule_unix, last_schedule_empty) VALUES (?, 0, ?, ?)
+				`INSERT INTO sync_state (account_id, last_seq, last_schedule_unix, last_schedule_empty, last_schedule_tg_fire_unix, last_schedule_tg_upload_unix) VALUES (?, 0, ?, ?, ?, ?)
 				 ON CONFLICT(account_id) DO UPDATE SET last_schedule_unix = excluded.last_schedule_unix,
-				 last_schedule_empty = excluded.last_schedule_empty`,
-				accountID, storedb.TimeToUnix(now), empty); err != nil {
+				 last_schedule_empty = excluded.last_schedule_empty,
+				 last_schedule_tg_fire_unix = excluded.last_schedule_tg_fire_unix,
+				 last_schedule_tg_upload_unix = excluded.last_schedule_tg_upload_unix`,
+				accountID, storedb.TimeToUnix(now), empty, tgFire, tgUpload); err != nil {
 				return err
 			}
 		} else {
@@ -308,13 +337,15 @@ func (r *Repo) ReplaceScheduleChains(ctx context.Context, accountID string, entr
 			// against that capped value, so the ahead device is accepted and a
 			// fresh one ties (breakage F3, Archie 5808).
 			res, err := tx.ExecContext(ctx,
-				`INSERT INTO sync_state (account_id, last_seq, last_schedule_unix, last_schedule_empty, schedule_seq, schedule_generation) VALUES (?, 0, ?, ?, 0, ?)
+				`INSERT INTO sync_state (account_id, last_seq, last_schedule_unix, last_schedule_empty, last_schedule_tg_fire_unix, last_schedule_tg_upload_unix, schedule_seq, schedule_generation) VALUES (?, 0, ?, ?, ?, ?, 0, ?)
 				 ON CONFLICT(account_id) DO UPDATE SET last_schedule_unix = excluded.last_schedule_unix,
 				 last_schedule_empty = excluded.last_schedule_empty,
+				 last_schedule_tg_fire_unix = excluded.last_schedule_tg_fire_unix,
+				 last_schedule_tg_upload_unix = excluded.last_schedule_tg_upload_unix,
 				 schedule_seq = MIN(?, sync_state.last_seq), schedule_generation = excluded.schedule_generation
 				 WHERE excluded.schedule_generation != sync_state.schedule_generation
 				    OR ? >= sync_state.schedule_seq`,
-				accountID, storedb.TimeToUnix(now), empty, fence.Generation, fence.BasedOnSeq, fence.BasedOnSeq)
+				accountID, storedb.TimeToUnix(now), empty, tgFire, tgUpload, fence.Generation, fence.BasedOnSeq, fence.BasedOnSeq)
 			if err != nil {
 				return err
 			}
