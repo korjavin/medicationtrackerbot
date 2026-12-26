@@ -4,7 +4,7 @@
   "description": "Track medications, blood pressure, and weight",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#ffffff",
+  "background_color": "#132D29",
   "theme_color": "#2481cc",
   "orientation": "portrait-primary",
   "icons": [
