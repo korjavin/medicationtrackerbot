@@ -5130,6 +5130,34 @@ describe('inbox-apply.js — a Telegram workout Snooze/Skip tap', () => {
         }
     });
 
+    const NOT_SKIPPED = '⚠️ Skip not recorded. This workout is already completed or no longer in your plan. Check it in the app.';
+    // bd med-0499: "Skipped." only when the day is skipped. A redelivery finds it
+    // skipped by the same tap, so it says so again.
+    it.each([
+        ['open', { status: 'notified' }, '⏭️ Skipped.'],
+        ['skipped already', { status: 'skipped' }, '⏭️ Skipped.'],
+        ['completed', { status: 'completed' }, NOT_SKIPPED],
+        ['deleted', { deleted: true }, NOT_SKIPPED],
+    ])('a Skip on a workout that is %s says what happened', async (_name, over, text) => {
+        const records = fakeRecords({
+            workoutsession: [{
+                recordId: WRECORD, deleted: false, id: 42, group_id: WGROUP, variant_id: 0,
+                scheduled_date: WDATE, status: 'notified', snoozed_until: null, snooze_count: 0, ...over,
+            }],
+        });
+        const editReply = vi.fn(async () => {});
+        await applyWorkoutSessionAction(skipEvent, { workout: workoutFor(records), editReply });
+        expect(editReply.mock.calls).toEqual([[901, text]]);
+    });
+
+    it('a Skip whose workout is deleted while it is applied is not called skipped', async () => {
+        const records = fakeRecords();
+        records.putIfAbsent = async (_type, rec) => ({ recordId: rec.recordId, deleted: true });
+        const editReply = vi.fn(async () => {});
+        await applyWorkoutSessionAction(skipEvent, { workout: workoutFor(records), editReply });
+        expect(editReply.mock.calls).toEqual([[901, NOT_SKIPPED]]);
+    });
+
     it('edits the Telegram reply to a receipt via the tap message id', async () => {
         const records = fakeRecords();
         const editReply = vi.fn(async () => {});
@@ -5449,18 +5477,69 @@ describe('inbox-apply.js — taps on lineage-cancelled slots', () => {
         const before = JSON.stringify(await records.list('intake'));
         const editReply = vi.fn(async () => {});
         const onOutOfDate = vi.fn();
-        const tap = (medIds, message_id) => applyIntakeSlotAction(
-            { kind: INTAKE_SLOT_ACTION, slot_unix: A, action: 'confirm', at_unix: A + 60, medication_ids: medIds, message_id },
+        await applyIntakeSlotAction(
+            { kind: INTAKE_SLOT_ACTION, slot_unix: A, action: 'confirm', at_unix: A + 60, medication_ids: ['med-a'], message_id: 1 },
             { intake: domainFor(records, chainNow), records, now: chainNow, editReply, onOutOfDate, verbosity },
         );
-        await tap(['med-a'], 1);
         expect(editReply).toHaveBeenLastCalledWith(1, 'ℹ️ Nothing added: this dose is already marked in the app.');
         expect(onOutOfDate).not.toHaveBeenCalled();
-        // Beside a dose that is gone, only that one is refused and offered in the app.
-        await tap(['med-a', 'med-gone'], 2);
-        expect(editReply).toHaveBeenLastCalledWith(2, `ℹ️ Nothing added: this dose is already marked in the app.\n⚠️ ${verbosity === 'generic' ? 'Not' : '1 medication not'} recorded. ${NO_MATCH}`);
-        expect(onOutOfDate.mock.calls).toEqual([[{ medId: 'med-gone', scheduled: iso(A), count: 1 }]]);
         expect(JSON.stringify(await records.list('intake'))).toBe(before);
+    });
+
+    // bd med-0499: one reminder, several doses, every mix of results. saved: open
+    // at the slot; taken: already taken there; moved: settled at its new time;
+    // skipped: skipped in the app; gone: not in the schedule any more.
+    const SAVED = '✅ Confirmed 1 medication.';
+    const TAKEN = '✅ Already taken: 1 medication.';
+    const MOVED = 'ℹ️ 1 medication was already marked in the app.';
+    const GONE = `⚠️ 1 medication not recorded. ${NO_MATCH}`;
+    const SKIPPED = '⚠️ Not recorded: 1 medication marked skipped in the app.';
+    const PARTLY = '⚠️ Only part of your response was recorded. Your schedule has changed. Check your log in the app.';
+    const REST = 'ℹ️ The rest was already marked in the app.';
+    const SOME = 'ℹ️ Some of it was already marked in the app.';
+    const G_SKIPPED = '⚠️ Not recorded: marked skipped in the app.';
+    it.each([
+        ['saved', [SAVED], ['✅ Recorded.']],
+        ['moved', ['ℹ️ Nothing added: this dose is already marked in the app.'], ['ℹ️ Nothing added: this dose is already marked in the app.']],
+        ['gone', [`⚠️ Not recorded. ${NO_MATCH}`], [`⚠️ Not recorded. ${NO_MATCH}`]],
+        ['saved gone', [SAVED, GONE], [PARTLY]],
+        ['saved moved', [SAVED, MOVED], ['✅ Recorded.', REST]],
+        ['saved moved moved2', [SAVED, 'ℹ️ 2 medications were already marked in the app.'], ['✅ Recorded.', REST]],
+        ['saved taken', [SAVED, TAKEN], ['✅ Recorded.', REST]],
+        ['saved taken moved', [SAVED, TAKEN, MOVED], ['✅ Recorded.', REST]],
+        ['saved moved gone', [SAVED, MOVED, GONE], [PARTLY]],
+        ['saved taken gone', [SAVED, TAKEN, GONE], [PARTLY]],
+        ['moved gone', [MOVED, GONE], [SOME, `⚠️ Not recorded. ${NO_MATCH}`]],
+        ['taken gone', [TAKEN, GONE], [SOME, `⚠️ Not recorded. ${NO_MATCH}`]],
+        ['taken moved', [TAKEN, MOVED], ['✅ Already recorded.', SOME]],
+        ['saved moved skipped', [SAVED, MOVED, SKIPPED], ['✅ Recorded.', SOME, G_SKIPPED]],
+        ['saved skipped', [SAVED, SKIPPED], ['✅ Recorded.', G_SKIPPED]],
+        ['saved skipped gone', [SAVED, SKIPPED, GONE], [PARTLY, G_SKIPPED]],
+    ])('one reminder with different results: %s', async (mix, detailed, generic) => {
+        for (const [verbosity, lines] of [['detailed', detailed], ['generic', generic]]) {
+            const names = mix.split(' ');
+            const at = (name, s, over) => ({ ...pending(s), recordId: `intake-${name}-${s}`, medication_id: name, ...over });
+            const move = (name) => ({ ...edit(1, A - 3600, {}), recordId: `medsched-${name}-1`, medication_id: name, boundary: [{ medId: name, kept: [], cancelled: [`intake-${name}-${A}`], replacement: { [`intake-${name}-${A}`]: `intake-${name}-${B}` } }] });
+            const moved = names.filter((n) => n.startsWith('moved'));
+            const records = fakeRecords({
+                medication: names.filter((n) => n !== 'gone').map((n) => ({ ...med, recordId: n })),
+                intake: [
+                    at('saved', A), at('taken', A, { status: 'TAKEN', taken_at: iso(A) }), at('skipped', A, { status: 'SKIPPED' }),
+                    ...moved.map((n) => at(n, B, { status: 'TAKEN', taken_at: iso(B) })),
+                ].filter((i) => names.includes(i.medication_id)),
+                medsched: moved.map(move),
+                ledgercut: [{ recordId: 'ledgercut', clientTs: 0, deleted: false, at: iso(C + 2 * 86400) }],
+            });
+            const editReply = vi.fn(async () => {});
+            const onOutOfDate = vi.fn();
+            const { wrote } = await applyIntakeSlotAction(
+                { kind: INTAKE_SLOT_ACTION, slot_unix: A, action: 'confirm', at_unix: A + 60, medication_ids: names, message_id: 5 },
+                { intake: domainFor(records, chainNow), records, now: chainNow, editReply, onOutOfDate, verbosity },
+            );
+            expect(editReply.mock.calls).toEqual([[5, lines.join('\n')]]);
+            expect(wrote).toBe(names.includes('saved') ? 1 : 0);
+            expect(onOutOfDate.mock.calls).toEqual(names.includes('gone') ? [[{ medId: 'gone', scheduled: iso(A), count: 1 }]] : []);
+        }
     });
 
     it('a tap on the chain-cancelled slot writes nothing and is out of date', async () => {

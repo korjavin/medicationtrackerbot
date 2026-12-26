@@ -206,18 +206,18 @@ function isStaleCallback(err) {
 // The receipt for a tap that names a dose the vault no longer has at that
 // instant (bd med-wi09.4): a tz change or schedule edit moved it, or the med is
 // gone. Nothing is guessed — the app shows the timeline at that med (MT6). A
-// Confirm says staleConfirmText instead (bd med-0499); this one is a Snooze's.
+// Confirm says NO_MATCH_TEXT instead (bd med-0499); this one is a Snooze's.
 export const OUT_OF_DATE_TEXT = 'This reminder is out of date — open the app to log it.';
 
-// A Confirm's words for the same (Iris 133821, Miles 133854): never "log it",
-// which could get a dose logged twice. Beside other lines it leads with the
-// count, except in generic verbosity, which carries none.
-function staleConfirmText(count, { partial, verbosity }) {
-  const lead = partial && verbosity !== 'generic' ? `${count} medication${count === 1 ? '' : 's'} not recorded.` : 'Not recorded.';
-  return `⚠️ ${lead} This reminder no longer matches your schedule. Check your log in the app.`;
-}
-// The dose was moved and is already settled at its other time.
+// A Confirm's words for the same, and for a dose that was moved and is already
+// settled at its other time (bd med-0499, approved by Miles): never "log it",
+// which could get a dose logged twice.
+const NO_MATCH_TEXT = 'This reminder no longer matches your schedule. Check your log in the app.';
 const SETTLED_ELSEWHERE_TEXT = 'ℹ️ Nothing added: this dose is already marked in the app.';
+// Generic verbosity, several doses with different results: no counts.
+const PARTLY_RECORDED_TEXT = '⚠️ Only part of your response was recorded. Your schedule has changed. Check your log in the app.';
+const REST_MARKED_TEXT = 'ℹ️ The rest was already marked in the app.';
+const SOME_MARKED_TEXT = 'ℹ️ Some of it was already marked in the app.';
 
 // The receipt lines for a Confirm tap's settled doses (bd med-944k). A tap that
 // records nothing must say so on the message — the relay's static "⏳ Not
@@ -225,15 +225,32 @@ const SETTLED_ELSEWHERE_TEXT = 'ℹ️ Nothing added: this dose is already marke
 // app says why it was not recorded; anything else still open after the tap
 // (no write landed) is plainly "not recorded", and so is a tap older than the
 // dose's last in-app action, saying why. Generic verbosity carries no counts.
-function intakeReceiptLines({ confirmed, already, skipped, stale, notRecorded }, verbosity) {
+// elsewhere: moved and settled there; noMatch: no longer in the schedule.
+function intakeReceiptLines({ confirmed, already, skipped, stale, notRecorded, elsewhere, noMatch }, verbosity) {
   const generic = verbosity === 'generic';
   const meds = (n) => `${n} medication${n === 1 ? '' : 's'}`;
+  const refused = skipped || stale || notRecorded;
   const lines = [];
-  if (confirmed) lines.push(confirmationText({ kind: 'intake' }, { confirmed }, verbosity));
-  if (already) lines.push(generic ? '✅ Already recorded.' : `✅ Already taken: ${meds(already)}.`);
+  if (generic && confirmed && noMatch) {
+    lines.push(PARTLY_RECORDED_TEXT); // for the saved, the marked and the refused ones
+  } else {
+    if (confirmed) lines.push(confirmationText({ kind: 'intake' }, { confirmed }, verbosity));
+    if (!generic) {
+      if (already) lines.push(`✅ Already taken: ${meds(already)}.`);
+      const alone = elsewhere === 1 && !confirmed && !already && !refused && !noMatch;
+      if (elsewhere) lines.push(alone ? SETTLED_ELSEWHERE_TEXT : `ℹ️ ${meds(elsewhere)} ${elsewhere === 1 ? 'was' : 'were'} already marked in the app.`);
+    } else if (confirmed && (already || elsewhere) && !refused) {
+      lines.push(REST_MARKED_TEXT);
+    } else {
+      if (already && !noMatch) lines.push('✅ Already recorded.');
+      if ((already && noMatch) || (elsewhere && (confirmed || already || refused || noMatch))) lines.push(SOME_MARKED_TEXT);
+      else if (elsewhere) lines.push(SETTLED_ELSEWHERE_TEXT);
+    }
+  }
   if (skipped) lines.push(generic ? '⚠️ Not recorded: marked skipped in the app.' : `⚠️ Not recorded: ${meds(skipped)} marked skipped in the app.`);
   if (stale) lines.push(generic ? '⚠️ Not recorded: changed in the app after this tap.' : `⚠️ Not recorded: ${meds(stale)} changed in the app after this tap.`);
   if (notRecorded) lines.push('⚠️ Not recorded — open the app to mark it taken.');
+  if (noMatch && !(generic && confirmed)) lines.push(`⚠️ ${lines.length && !generic ? `${meds(noMatch)} not recorded.` : 'Not recorded.'} ${NO_MATCH_TEXT}`);
   return lines;
 }
 
@@ -469,9 +486,7 @@ async function applySlot(event, { intake, records, now = Date.now, verbosity = '
     // "not recorded yet" on the message again (bd med-0499), and the receipt is
     // read from the vault, so it is the same one. message_id is absent when
     // Telegram omitted cq.Message for an old message → editReply is a safe no-op.
-    lines.push(...intakeReceiptLines(settled, verbosity));
-    if (elsewhere.size) lines.push(SETTLED_ELSEWHERE_TEXT);
-    if (unresolved.length) lines.push(staleConfirmText(unresolved.length, { partial: lines.length > 0, verbosity }));
+    lines.push(...intakeReceiptLines({ ...settled, elsewhere: elsewhere.size, noMatch: unresolved.length }, verbosity));
     // Every named slot tombstoned: still answer the message.
     if (!lines.length) lines.push(confirmationText({ kind: 'intake' }, { confirmed: 0 }, verbosity));
   } else if (applied > 0) {
@@ -492,6 +507,9 @@ async function applySlot(event, { intake, records, now = Date.now, verbosity = '
 // carries no duration.
 const SNOOZE_MINUTES_BY_ACTION = { snooze1h: 60, snooze2h: 120 };
 
+// A workout Skip that changed nothing (bd med-0499, approved by Miles).
+const NOT_SKIPPED_TEXT = '⚠️ Skip not recorded. This workout is already completed or no longer in your plan. Check it in the app.';
+
 // applyWorkoutSessionAction drains a Telegram workout Snooze/Skip tap onto the
 // deterministic session-<groupId>-<date> slot (find-or-create — the tap can land
 // before the session is materialized). It reconciles local state; the relay's
@@ -501,8 +519,7 @@ export async function applyWorkoutSessionAction(event, { workout, editReply = ed
   const date = event.date;
   let text;
   if (event.action === 'skip') {
-    await workout.skipScheduledSession({ groupId, date });
-    text = '⏭️ Skipped.';
+    text = await workout.skipScheduledSession({ groupId, date }) ? '⏭️ Skipped.' : NOT_SKIPPED_TEXT;
   } else {
     const minutes = SNOOZE_MINUTES_BY_ACTION[event.action];
     if (!minutes) {

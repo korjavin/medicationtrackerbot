@@ -10,6 +10,7 @@ steps:
 invariants:
   - Right after the tap neither the pop-up nor the message says Confirmed, Saved or Skipped; both say that it is not recorded yet and to open the app
   - After the app has recorded them the messages say "Confirmed 1 medication." and "Skipped." ("Recorded." for the dose with generic reminders)
+  - A Skip on a workout that is completed or was deleted in the app changes nothing and says "Skip not recorded. This workout is already completed or no longer in your plan. Check it in the app."
   - With the app open during the tap, the message ends on the result, never on "not recorded yet"
 covered_by:
   web: internal/cloudserver/telegram_test.go#TestTapMessage_WaitsForTheDevice

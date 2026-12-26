@@ -3845,14 +3845,18 @@ func TestTapMessage_WaitsForTheDevice(t *testing.T) {
 		skipPopup    = "Skip not recorded yet. Open the app to finish."
 		skipWait     = "⏳ Skip not recorded yet. Open the app when online to check the result."
 		refused      = "⚠️ Not recorded. This reminder no longer matches your schedule. Check your log in the app."
+		skipRefused  = "⚠️ Skip not recorded. This workout is already completed or no longer in your plan. Check it in the app."
 	)
-	for _, tap := range []struct{ name, data, popup, wait, recorded string }{
-		{"confirm", "s:1767225600:confirm", confirmPopup, confirmWait, "✅ Confirmed 1 medication."},
-		{"workout skip", "w:6:20260720:skip", skipPopup, skipWait, "⏭️ Skipped."},
-		{"bp skip", "bp:1721550000:skip", skipPopup, skipWait, "⏭️ Skipped."},
-		{"weight skip", "wt:1721550000:skip", skipPopup, skipWait, "⏭️ Skipped."},
+	for _, tap := range []struct{ name, data, popup, wait, recorded, refused string }{
+		{"confirm", "s:1767225600:confirm", confirmPopup, confirmWait, "✅ Confirmed 1 medication.", refused},
+		{"workout skip", "w:6:20260720:skip", skipPopup, skipWait, "⏭️ Skipped.", skipRefused},
+		{"bp skip", "bp:1721550000:skip", skipPopup, skipWait, "⏭️ Skipped.", ""},
+		{"weight skip", "wt:1721550000:skip", skipPopup, skipWait, "⏭️ Skipped.", ""},
 	} {
-		for _, result := range []string{"", tap.recorded, refused} {
+		for i, result := range []string{"", tap.recorded, tap.refused} {
+			if i == 2 && result == "" {
+				continue // a BP or weight Skip is never refused
+			}
 			t.Run(tap.name+"/"+result, func(t *testing.T) {
 				top, tg, host, childPath, session, accountID, _, api := tgCommandFixtureAPI(t)
 				if err := api.store.RescheduleRelayRefire(t.Context(), accountID, time.Now().Add(time.Hour), "Medication time", "s:1767225600", "1", 0); err != nil {
