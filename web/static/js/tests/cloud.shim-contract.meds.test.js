@@ -4294,7 +4294,7 @@ describe('acting on undone doses from Focus and Today (bd med-2l38)', () => {
         focusRow().querySelector('.wg-row__title').click();
         await vi.waitFor(() => expect(document.querySelectorAll('#med-confirm-list .med-confirm-check')).toHaveLength(5));
         document.querySelector('#med-confirm-list .med-confirm-check').click();
-        await vi.waitFor(() => expect(document.querySelectorAll('#med-confirm-list .med-confirm-check[aria-pressed="true"]')).toHaveLength(4));
+        await vi.waitFor(() => expect(document.querySelectorAll('#med-confirm-list .med-confirm-check[aria-checked="true"]')).toHaveLength(4));
         document.getElementById('med-confirm-action-btn').dispatchEvent(new window.Event('click', { bubbles: true }));
         await vi.waitFor(() => expect(acts).toHaveLength(1));
         expect(acts[0]).toMatchObject({ updated: 4, failed: 0 });

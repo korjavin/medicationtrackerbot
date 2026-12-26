@@ -137,7 +137,8 @@
     function _renderChoice(item) {
         var btn = _el('button', 'wg-choice wg-choice--check');
         btn.type = 'button';
-        btn.setAttribute('aria-pressed', 'false');
+        btn.setAttribute('role', 'checkbox');
+        btn.setAttribute('aria-checked', 'false');
         btn.setAttribute('data-firstrun-feature', item.key);
         var text = _el('span', null, item.label);
         text.appendChild(_el('span', 'wg-choice__sub', item.copy));
@@ -278,7 +279,7 @@
 
         function picks() {
             return CATALOG.filter(function (_, i) {
-                return choices[i].getAttribute('aria-pressed') === 'true';
+                return choices[i].getAttribute('aria-checked') === 'true';
             }).map(function (item) { return item.key; });
         }
         function paintCount() {
@@ -307,7 +308,7 @@
 
         choices.forEach(function (btn) {
             btn.addEventListener('click', function () {
-                btn.setAttribute('aria-pressed', btn.getAttribute('aria-pressed') === 'true' ? 'false' : 'true');
+                btn.setAttribute('aria-checked', btn.getAttribute('aria-checked') === 'true' ? 'false' : 'true');
                 paintCount();
             });
         });
@@ -324,7 +325,7 @@
             med.after(slot);
             med.addEventListener('click', function () {
                 // askNow: picking Medications is the context to ask in (med-1ikf).
-                if (med.getAttribute('aria-pressed') === 'true') window.NotifyPermission.renderNote(slot, { askNow: true });
+                if (med.getAttribute('aria-checked') === 'true') window.NotifyPermission.renderNote(slot, { askNow: true });
                 else slot.replaceChildren();
             });
         }

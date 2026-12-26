@@ -1,7 +1,7 @@
 import XCTest
 
 /// "Join and erase" whose time ran out (bd med-4kmt.26,
-/// testscenarios/ios/join-erase-never-done-unerased.yaml): the shell erases
+/// testscenarios/common/join-erase-never-done-unerased.yaml): the shell erases
 /// nothing and says so, at every Try again, and the phone's records are still
 /// there. The account is a real one on the qa job's cmd/cloud, claimed with the
 /// soft authenticator; `-wgQAJoinErase YES` (Shell.swift, Debug) stands in for

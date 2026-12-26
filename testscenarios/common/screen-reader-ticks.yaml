@@ -1,0 +1,19 @@
+id: screen-reader-ticks
+title: A screen reader says whether a tick row is ticked, when you reach it and after a press
+platforms: [web, android, ios]
+preconditions:
+  - TalkBack (Android) or VoiceOver (iPhone) is on
+  - Two medicines with a dose due at the same time
+steps:
+  - First start, "What do you want to track?" — move to a row, press it, move away and back
+  - Meds → Timeline, open the sheet of the dose — move to a medicine, press it, move away and back
+  - Account → Emergency Kit — the same with "I saved my Emergency Kit"
+invariants:
+  - Moving to a row says its name and whether it is ticked, before any press and after it
+  - A press says the new state; a double tap and the Space key both press
+  - Every tick row is a checkbox with aria-checked and has no aria-pressed
+covered_by:
+  web: web/static/js/tests/firstrun.features.test.js  # markup only; dose rows app.med-confirm-edit-modes.test.js, kit web/cloud/js/tests/signup.emergency-kit.test.js
+  android: manual  # how to measure what TalkBack says: docs/android.md, "What TalkBack says"
+  ios: manual  # VoiceOver not measured yet
+source: [med-mgbv]

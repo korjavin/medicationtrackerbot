@@ -58,15 +58,20 @@ describe('app.js medication confirm edit/log modes', () => {
 
       const rows = document.querySelectorAll('#med-confirm-list .wg-choice.wg-choice--check');
       expect(rows.length).toBe(3);
-      rows.forEach((row) => expect(row.getAttribute('aria-pressed')).toBe('true'));
+      rows.forEach((row) => {
+        // A checkbox, never an aria-pressed button: TalkBack says its state (med-mgbv).
+        expect(row.getAttribute('role')).toBe('checkbox');
+        expect(row.getAttribute('aria-checked')).toBe('true');
+      });
 
       const btn = document.getElementById('med-confirm-action-btn');
       expect(btn.textContent.replace(/\s+/g, ' ').trim()).toBe('Take 3');
       expect(btn.querySelector('.wg-btn__count').textContent).toBe('3');
 
       rows[0].click();
-      expect(rows[0].getAttribute('aria-pressed')).toBe('false');
-      expect(rows[1].getAttribute('aria-pressed')).toBe('true');
+      expect(rows[0].getAttribute('aria-checked')).toBe('false');
+      expect(rows[1].getAttribute('aria-checked')).toBe('true');
+      expect(document.querySelector('#med-confirm-list [aria-pressed]')).toBeNull();
       expect(btn.querySelector('.wg-btn__count').textContent).toBe('2');
       rows[0].click();
       expect(btn.querySelector('.wg-btn__count').textContent).toBe('3');
@@ -116,7 +121,7 @@ describe('app.js medication confirm edit/log modes', () => {
       window.showMedicationConfirmModal([1, 2], ['A', 'B'], '2026-02-28T10:00:00Z');
 
       document.querySelectorAll('.med-confirm-check').forEach((checkbox) => {
-        checkbox.setAttribute('aria-pressed', 'false');
+        checkbox.setAttribute('aria-checked', 'false');
       });
       window.apiCall = vi.fn().mockResolvedValue({ updated: 0, unchanged: 0, failed: 0, failures: [] });
       await window.confirmSelectedMedications();
