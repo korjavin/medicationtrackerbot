@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/korjavin/medicationtrackerbot/internal/cloudstore"
@@ -455,6 +456,30 @@ func TestRelay_StaleSyncSweep_PushWithoutMedReminders(t *testing.T) {
 			})
 		}
 	}
+}
+
+// Restarts less than an hour apart never reach the hourly sweep. The one at
+// startup still sends the day's notice, once (bd med-xpso). synctest's clock
+// runs the real tickers.
+func TestRelay_Run_StaleNoticeAcrossRestarts(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := setupStore(t)
+		linkedDryAccount(t, store, time.Now(), 8*time.Hour, cloudstore.DeliveryBoth)
+		time.Sleep(5 * 24 * time.Hour) // the first notice is due 8 hours from here
+		push, tg := &fakeSender{}, &fakeTGSender{}
+		for range 36 { // a day
+			relay := NewRelay(store, push, tg, 0)
+			relay.interval = time.Hour // no due reminders among the sends
+			ctx, cancel := context.WithCancel(t.Context())
+			go relay.Run(ctx)
+			time.Sleep(40 * time.Minute)
+			cancel()
+			synctest.Wait()
+		}
+		if len(push.sent) != 1 || len(tg.sent) != 1 {
+			t.Errorf("%d pushes and %d Telegram messages in a day of restarts, want one of each", len(push.sent), len(tg.sent))
+		}
+	})
 }
 
 func TestStaleNoticeDue(t *testing.T) {

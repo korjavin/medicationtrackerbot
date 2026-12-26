@@ -261,7 +261,10 @@ func (rl *Relay) Run(ctx context.Context) {
 	defer ticker.Stop()
 	staleTicker := time.NewTicker(staleSweepInterval)
 	defer staleTicker.Stop()
-	rl.RetentionSweep(ctx) // at startup: a restart must not wait an hour
+	// At startup too: restarts less than an hour apart would mean no sweep at
+	// all, and a notice past staleNoticeWindow is lost (med-xpso).
+	rl.RetentionSweep(ctx)
+	rl.StaleSyncSweep(ctx)
 	for {
 		select {
 		case <-ctx.Done():
