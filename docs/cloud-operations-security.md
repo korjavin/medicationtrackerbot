@@ -237,14 +237,22 @@ busy_timeout, full disk) is a Warn, not a startup failure: the file stays at
   outranks the restored one, e.g. a later TAKEN). A rollback to before #1413 also shows doubled sleep
   on every day that has a live session ledger plus its day row, until rolled
   forward again.
-- **After a rollback to a version before migration 041, run the 90-day expiry of
-  the Telegram reminder time by hand once a day**, as long as that version stays
-  in service (bd med-xpso). Only newer versions do it themselves; the privacy
-  policy promises it. An unlink and a new plan clear the time without your help.
-  The app image has no `sqlite3`; use one that can reach the `cloud_data` volume:
+- **A rollback to a version before migration 041** (bd med-xpso). Only newer
+  versions clear the stored time of a Telegram reminder after 90 days, as the
+  privacy policy promises. An unlink and a new plan clear it on any version.
+  - Stop the newer server completely and wait at least two seconds before you
+    start the older one. Never run both at once: a plan the older server accepts
+    in the same second as the newer one's last plan would leave the old time.
+  - As long as the older version stays in service, run the line below once a day.
+    Whoever starts the rollback owns this until the upgrade.
+  - The live database is `CLOUD_DB_PATH`, in the container `/app/data/cloud.db`
+    unless set otherwise, on the `cloud_data` volume. The app image has no
+    `sqlite3`: use one that can reach the volume, with the path it has there.
+  - Check that it prints `expiry done`. An error, for example `no such table`
+    (wrong path) or `database is locked`, means nothing was cleared: run it again.
 
   ```bash
-  sqlite3 -cmd '.timeout 5000' cloud.db "UPDATE sync_state SET last_schedule_tg_fire_unix = NULL, last_schedule_tg_upload_unix = NULL WHERE last_schedule_tg_fire_unix IS NOT NULL AND last_schedule_unix <= unixepoch('now', '-90 days');"
+  sqlite3 -cmd '.timeout 5000' /app/data/cloud.db "UPDATE sync_state SET last_schedule_tg_fire_unix = NULL, last_schedule_tg_upload_unix = NULL WHERE last_schedule_tg_fire_unix IS NOT NULL AND last_schedule_unix <= unixepoch('now', '-90 days');" && echo "expiry done"
   ```
 
 ## 4. Deletion propagation
