@@ -10,7 +10,7 @@ export const expect = (cond, what) => { if (!cond) throw new Error(what); };
 export const median = (list) => [...list].sort((a, b) => a - b)[Math.floor(list.length / 2)];
 
 /** A raw bridge round trip; `at` is the page's clock when the answer arrived. */
-export const call = (page, op, args) => page.evaluate(([o, a]) => new Promise((resolve) => {
+export const call = (page, op, args, ms = 10_000) => page.evaluate(([o, a, limit]) => new Promise((resolve) => {
   const b = window.wgNative;
   if (!b) return resolve({ ok: false, error: 'no bridge' });
   const id = `qa-${Math.random()}`;
@@ -23,8 +23,8 @@ export const call = (page, op, args) => page.evaluate(([o, a]) => new Promise((r
   };
   b.addEventListener('message', on);
   b.postMessage(JSON.stringify({ op: o, args: a, id }));
-  setTimeout(() => resolve({ ok: false, error: 'timeout' }), 10_000);
-}), [op, args]);
+  setTimeout(() => resolve({ ok: false, error: 'timeout' }), limit);
+}), [op, args, ms]);
 
 export function makePhone(ctx) {
   const { shell, pkg, sleep, LOCAL_ORIGIN } = ctx;

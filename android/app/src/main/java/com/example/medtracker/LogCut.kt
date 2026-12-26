@@ -12,6 +12,8 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.channels.FileChannel
 import java.nio.channels.OverlappingFileLockException
+import java.nio.file.Files
+import java.nio.file.NoSuchFileException
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import java.time.Instant
@@ -235,7 +237,7 @@ internal object LogCut {
     }
 
     private fun move(from: File, to: File) {
-        java.nio.file.Files.move(from.toPath(), to.toPath(), StandardCopyOption.ATOMIC_MOVE)
+        Files.move(from.toPath(), to.toPath(), StandardCopyOption.ATOMIC_MOVE)
     }
 
     private const val ASIDE = "wg-aside-"
@@ -247,18 +249,68 @@ internal object LogCut {
      * An erase: everything [setAside] ever moved and [repair] ever kept, and records an Android backup brought in SQLite
      * to a WebView that can't open them (bd med-78aw). From [SQLITE_SINCE] on, or when the version can't be read, that
      * folder may be the open database: left alone. False when something is left, or when a folder that is there can't be read.
+     * [butTaken]: not yet what [takeStore] moved, which can still go back.
      */
-    fun eraseAside(c: Context): Boolean {
+    fun eraseAside(c: Context, butTaken: Boolean = false): Boolean {
         val major = webViewVersion()?.substringBefore('.')?.toIntOrNull()
         val unread = major == null || major >= SQLITE_SINCE || File(c.dataDir, SQLITE_DIR).deleteRecursively()
-        return eraseMoved(c) && unread
+        return eraseMoved(c, butTaken) && unread
     }
 
-    private fun eraseMoved(c: Context): Boolean {
+    private fun eraseMoved(c: Context, butTaken: Boolean): Boolean {
         val place = c.noBackupFilesDir
         val all = place.listFiles { f -> f.name.startsWith(ASIDE) } ?: return !place.exists()
-        return all.count { !it.deleteRecursively() } == 0
+        return all.count { !(butTaken && it.name.startsWith(TAKEN)) && !it.deleteRecursively() } == 0
     }
+
+    /** What an erase moved out of the engine's reach; [ASIDE], so that every later erase finds a left-over one. */
+    private const val TAKEN = "${ASIDE}erase-"
+
+    /**
+     * An erase (bd med-4kmt.34): the local origin's database, in either engine's folder, to no_backup by name. That needs nothing
+     * readable inside it, where the engine can't delete a database it can't open. Answers what puts it back, or null:
+     * nothing has moved. Never while the engine holds it ([held]).
+     */
+    fun takeStore(c: Context): (() -> Unit)? {
+        val moved = mutableListOf<Pair<File, File>>()
+        val back = { moved.asReversed().forEach { (from, to) -> try { move(to, from) } catch (_: Throwable) {} } }
+        return try {
+            for (path in listOf(DIR.removeSuffix("leveldb") + "blob", DIR, SQLITE_DIR)) {
+                val from = File(c.dataDir, path)
+                if (!from.exists()) continue
+                // A folder nobody may write in can't be moved to another one.
+                from.setReadable(true)
+                from.setWritable(true)
+                from.setExecutable(true)
+                val to = generateSequence(1) { it + 1 }.map { File(c.noBackupFilesDir, "$TAKEN$it") }.first { !it.exists() }
+                DebugHooks.setAside(c)
+                move(from, to)
+                moved += from to to
+            }
+            back
+        } catch (_: Throwable) {
+            back()
+            null
+        }
+    }
+
+    /**
+     * After an erase: the blobs' folder, empty, which holds no database for any engine but is in the backup's list. With nothing to
+     * back up the transport refuses the app, and the last backup would keep the erased records.
+     */
+    fun leaveToBackUp(c: Context): Boolean = File(c.dataDir, DIR.removeSuffix("leveldb") + "blob").let { it.mkdirs() || it.isDirectory }
+
+    /**
+     * Whether this process, and so the engine in it, has a file of the local origin's database open. A database that can't be
+     * opened never is. Can't tell counts as held.
+     */
+    fun held(fds: File = File("/proc/self/fd")): Boolean = try {
+        fds.list()!!.any { n ->
+            try {
+                Files.readSymbolicLink(File(fds, n).toPath()).toString().contains("/$SQLITE_DIR") // [DIR] starts with it
+            } catch (_: NoSuchFileException) { false } // closed meanwhile
+        }
+    } catch (_: Throwable) { true }
 
     /** One file's line, its time counted from [since]; answers up to when. An error here does not reach the other file. */
     private fun said(c: Context, file: String, since: Long, kind: String): Long {

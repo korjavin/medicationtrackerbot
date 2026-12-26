@@ -751,6 +751,7 @@ class AppRestartTest {
     }
 
     @Test
+    @Config(shadows = [LocalStateTest.WipeView::class])
     fun aWipeForgetsTheMessageAndAQueuedPressOutlivesTheRestart() {
         val at = System.currentTimeMillis() / 1000
         val row = JSONObject().put("fireAtUnix", at + 600).put("body", "b").put("tag", "s:$at").put("actions", JSONArray(listOf("take", "snooze"))).put("slotUnix", at).put("medIds", JSONArray(listOf("m1")))
@@ -760,13 +761,10 @@ class AppRestartTest {
         assertEquals(1, JSONArray(queued).length())
         restart()
         assertEquals(queued, Notifications.actions(c, LocalOrigin.HOST).toString())
-        try {
-            LocalWipe.run(c) {}
-            afterTheLog()
-            assertTrue(LocalWipe.gate.busy)
-            assertFalse(LocalState.owed(c))
-        } finally {
-            LocalWipe.gate.end()
-        }
+        var done = false
+        LocalWipe.run(c) { done = it }
+        LocalStateTest.WipeView.wiped(c)
+        assertTrue(done)
+        assertFalse(LocalState.owed(c))
     }
 }
