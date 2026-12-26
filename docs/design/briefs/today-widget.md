@@ -1,6 +1,6 @@
 # Brief — Today widget (Android home screen)
 
-Frames: `ui_kits/app-v2/screens-meds-widget.html` **WD1–WD17**. Approved by Developer 2026-12-21.
+Frames: `ui_kits/app-v2/screens-meds-widget.html` **WD1–WD20**. Approved by Developer 2026-12-21; app lock changed 2026-12-26.
 
 ## What it does
 
@@ -11,6 +11,8 @@ Android first; the iOS twin is filed but not started.
 ## Decisions
 
 - **Names always show** (medicine and workout names), whatever the lock-screen text setting. Values never do.
+- **Except with the app lock on** (2026-12-26): no medicine names and no Take, only "2 medicines" with
+  its time and **Log**, which asks for the unlock (WD19). If the widget can't be updated, the app warns (WD20).
 - **Two-hour rule.** An item appears 2 hours before its time. A workout or measurement leaves when
   done, skipped or 2 hours after its time. A dose stays until settled, or until the day ends or
   4 hours after its time, whichever is later.
