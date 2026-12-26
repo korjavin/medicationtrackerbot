@@ -17,10 +17,11 @@ const M5 = 5_000_000;
 // The first runs (51860442588, 51860444883) had other levels; these are the floor, repeated.
 const times = (n, list) => Array.from({ length: n }, () => list).flat();
 const PLAN = {
-  1: { chars: M1, cases: [['log', 40960], ...times(4, [['log', 1280], ['log', 1536], ['log', 2048], ['log', 3072]])] },
-  2: { chars: M5, cases: [['log', 40960], ...times(4, [['log', 10240], ['log', 12288], ['log', 9216]])] },
-  3: { chars: M5, cases: times(4, [['log', 8192], ['none', 8192], ['log', 6144], ['none', 6144]]) },
-  4: { chars: M1, cases: times(4, [['log', 4096], ['none', 2048], ['log', 2048], ['none', 1536]]) },
+  // third runs: the WebView's own 4.2 MB (BrowserMetrics-spare.pma) beside the log, and more tries for a loss
+  1: { chars: M1, cases: times(5, [['log', 5120], ['log', 6144], ['log', 5632]]) },
+  2: { chars: M5, cases: times(4, [['log', 11264], ['log', 12288], ['log', 13312]]) },
+  3: { chars: M1, cases: times(8, [['log', 1024], ['log', 512], ['log', 1280]]) },
+  4: { chars: M5, cases: times(6, [['log', 2048], ['log', 4096], ['log', 1024]]) },
 };
 
 export default async function fullLogFill(ctx) {
