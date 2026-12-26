@@ -215,6 +215,13 @@ type TelegramAPI struct {
 	// still the floor, so a missing wake only costs latency.
 	wake func(ctx context.Context, accountID string)
 
+	// editLocks (account id → *sync.Mutex) keeps a tap's "not recorded yet" edit
+	// before the device's result for it: an open app can drain the event while
+	// that edit is still on its way, and the message would then say "not
+	// recorded" over a recorded dose for good (med-0499).
+	// ponytail: per process; a second replica needs the order in the database.
+	editLocks sync.Map
+
 	// feedbackRecipient is the developer's age X25519 recipient pubkey
 	// (FEEDBACK_AGE_RECIPIENT). "" disables the Telegram feedback channel — no
 	// button offered, a stale tap does nothing. The manager bot only ever holds
@@ -1513,6 +1520,7 @@ func (t *TelegramAPI) EditReply(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
+	defer t.lockEdits(sess.AccountID)()
 	// Never log req.Text — it is a confirmation derived from vault data.
 	if buttons := t.trialConsentButtons(r.Context(), sess.AccountID, req.TrialConsentScope); len(buttons) > 0 {
 		err = client.EditMessageTextWithButtons(r.Context(), *bot.ChatID, req.MessageID, req.Text, buttons)
@@ -2040,9 +2048,9 @@ type measureReminderEvent struct {
 // Replies to a button tap. Telegram spins the button until answerCallbackQuery
 // lands, so every path answers — including the ones that discard the tap.
 const (
-	callbackAckConfirm = "✅ Saved — it will be recorded when you next open the app."
+	callbackAckConfirm = "Not recorded yet. Open the app to finish."
 	callbackAckSnooze  = "⏰ Snoozed — it will apply when you next open the app."
-	callbackAckSkipped = "⏭️ Skipped — it will apply when you next open the app."
+	callbackAckSkipped = "Skip not recorded yet. Open the app to finish."
 	callbackAckDropped = "Open the app once to finish setting up, then try again."
 	callbackAckUnknown = "Sorry — this button is no longer valid."
 	callbackAckRetry   = "Couldn't save that just now — please tap again."
@@ -2079,6 +2087,7 @@ func (t *TelegramAPI) answerCallback(ctx context.Context, ref string, bot *cloud
 // what this design withholds.
 func (t *TelegramAPI) handleCallbackQuery(w http.ResponseWriter, r *http.Request, ref string, bot *cloudstore.TGBot, cq *tgclient.CallbackQuery) {
 	answer := func(text string) { t.answerCallback(r.Context(), ref, bot, cq, text, false) }
+	defer t.lockEdits(ref)()
 
 	// cq.Message is optional — Telegram omits it for old messages, leaving the id
 	// 0. A 0 message_id makes the drain-time edit a safe no-op (the confirm still
@@ -2219,6 +2228,13 @@ func (t *TelegramAPI) handleCallbackQuery(w http.ResponseWriter, r *http.Request
 	w.WriteHeader(http.StatusOK)
 }
 
+// lockEdits takes the account's edit lock and returns its unlock (see editLocks).
+func (t *TelegramAPI) lockEdits(accountID string) func() {
+	mu, _ := t.editLocks.LoadOrStore(accountID, &sync.Mutex{})
+	mu.(*sync.Mutex).Lock()
+	return mu.(*sync.Mutex).Unlock
+}
+
 // editCallbackMessage rewrites a tapped reminder (med, workout, or measure) into
 // static text and drops its buttons the instant the tap lands, so the user can't
 // re-tap while
@@ -2256,7 +2272,9 @@ const medRefireText = "Medication reminder"
 // still pending. ZERO-KNOWLEDGE: templated only — never a medication name or any
 // vault value.
 const (
-	medConfirmEditText = "✅ Confirmed — waiting for your device to come online to record it."
+	// The tap is only queued here: a device may still refuse it, so neither this
+	// nor the skip text says Confirmed or Skipped (med-0499).
+	medConfirmEditText = "⏳ Not recorded yet. Open the app when online to check the result."
 	// No duration (med-4j49): a tap is served by two timers — the vault's
 	// snooze end through the horizon, and the relay's +1h chain as the
 	// closed-app fallback — and whichever fires first leads.
@@ -2268,7 +2286,7 @@ const (
 	// 1h. The skip text is shared by workout and measure.
 	workoutSnoozeEditText = "⏰ Snoozed — I'll remind you again."
 	measureSnoozeEditText = "⏰ Snoozed 1h — I'll remind you again."
-	reminderSkipEditText  = "⏭️ Skipped — waiting for your device to record it."
+	reminderSkipEditText  = "⏳ Skip not recorded yet. Open the app when online to check the result."
 )
 
 // handleWorkoutCallback applies a workout Snooze/Skip tap ("w:" namespace,

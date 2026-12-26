@@ -2217,23 +2217,26 @@ export function createWorkoutDomain({ records, now, timeZone }) {
     });
   }
 
+  // Resolves whether the day is skipped now: false on a deleted or completed one,
+  // where the Skip changed nothing (bd med-0499).
   async function skipScheduledSession({ groupId, date }) {
     const slot = await findOrCreateScheduledSession(groupId, date);
     // Deleted day: already "not happening", and re-creating it to mark it
     // skipped would also advance the rotation (bd med-w0fe).
-    if (!slot) return;
+    if (!slot) return false;
     // A day without a row is stored open first, as getNext would materialize it:
     // closeSession moves the plan on before it stores the skip, and cut short
     // there the row is what still knows which day this was (bd med-ulqa). The
     // raw slot decides, so a row or tombstone that landed meanwhile stays. At
     // the floor, so the skip below still gets its own corrected stamp.
     const session = await records.putIfAbsent(WORKOUT_RECORD_TYPES.SESSION, { ...slot, status: 'pending', clientTs: 0 });
-    if (session.deleted) return;
+    if (session.deleted) return false;
     // Same at-least-once re-apply guard. A redelivery — or a session already
     // terminal (skipped OR completed elsewhere) — must no-op: a stale/re-delivered
     // Skip must not overwrite a completed session to skipped.
-    if (session.status === 'skipped' || session.status === 'completed') return;
+    if (session.status === 'skipped' || session.status === 'completed') return session.status === 'skipped';
     await closeSession(session, { status: 'skipped', clientTs: now() });
+    return true;
   }
 
   async function completeSession(id) {

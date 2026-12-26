@@ -254,7 +254,10 @@ So (bd med-kbpf):
   deterministic `intake-<medId>-<slotUnix>` row (tombstoned → no-op), else the
   dose projection's row for that med at that very second — never a
   neighbouring dose. A med that resolves to nothing gets nothing; the message
-  becomes "This reminder is out of date — open the app to log it" and the app
+  becomes "Not recorded. This reminder no longer matches your schedule. Check
+  your log in the app." (a Snooze: "This reminder is out of date — open the app
+  to log it"; a dose already settled at the time it was moved to: "Nothing
+  added: this dose is already marked in the app", without the note) and the app
   queues the MT6 note (Meds → Timeline at that med with the reminder's time,
   nothing preselected) for the next Timeline open, offering it in a toast — a
   background drain never switches the section the user is on. A forecast dose
