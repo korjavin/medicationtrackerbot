@@ -37,6 +37,72 @@ function spySwitchTab() {
     return { spy: vi.fn(() => called.fire()), called };
 }
 
+// bd med-h3eh, seen once in CI: the settings switches were missing, app.js threw
+// at its first one, and the page stayed empty with no word about it.
+describe('a start-up that breaks', () => {
+    const NOTE = "The app didn't start. Reload to try again. If it happens again, don't delete the app or its data: your records may be only on this device.";
+    const start = async (window) => {
+        const logged = signal();
+        const error = vi.spyOn(console, 'error').mockImplementation((...args) => {
+            if (args[0] === '[bootstrap] start-up failed') logged.fire();
+        });
+        window.eval(fs.readFileSync(BOOTSTRAP_JS, 'utf8'));
+        await logged.wait;
+        return error.mock.calls.filter((c) => c[0] === '[bootstrap] start-up failed');
+    };
+
+    it.each([['with', true], ['without', false]])('app.js stopped at its first switch: Today says so and offers Reload, %s the icon script', async (_, icons) => {
+        allowConsoleNoise();
+        const { window, document, appError, cleanup } = loadFrontendEnv({ withoutElements: true });
+        try {
+            expect(appError.message).toMatch(/null.*addEventListener/);
+            if (!icons) delete window.WGIcons;
+            stubFetch(window, { features: { bp: true, weight: true, medication: true } });
+            const lines = await start(window);
+
+            const note = document.querySelector('#today-content > .wg-note--warn[role="alert"]');
+            expect(note.querySelector('span').textContent).toBe(NOTE);
+            expect(!!note.querySelector('.wg-ico svg')).toBe(icons);
+            expect([...note.querySelectorAll('button')].map((b) => b.textContent)).toEqual(['Reload']);
+            expect(lines).toHaveLength(1);
+            if (icons) { // as in CI; without them the tab bar already fails, one step earlier
+                expect(lines[0][1]).toBe('ReferenceError');
+                expect(lines[0][2]).toMatch(/^\/static\/js\/app\.js:\d+/);
+            }
+        } finally {
+            cleanup();
+        }
+    });
+
+    it('app.js never loaded: the note still shows', async () => {
+        allowConsoleNoise();
+        const { window, document, cleanup } = loadFrontendEnv();
+        try {
+            window.checkAuth = undefined;
+            await start(window);
+            expect(document.getElementById('startup-failed-note')).not.toBeNull();
+        } finally {
+            cleanup();
+        }
+    });
+
+    it('a failure after a section opened is logged only, without the error\'s own text', async () => {
+        allowConsoleNoise();
+        const { window, document, cleanup } = loadFrontendEnv();
+        try {
+            stubFetch(window, { features: { bp: true, weight: true, medication: true } });
+            window.handleDeepLinks = () => { throw new Error('Metformin at https://acct.example.test/'); };
+            const lines = await start(window);
+            expect(window.AppStore.get('currentTab')).toBe('today');
+            expect(document.getElementById('startup-failed-note')).toBeNull();
+            expect(lines).toHaveLength(1);
+            expect(lines[0].join(' ')).not.toMatch(/Metformin|acct/);
+        } finally {
+            cleanup();
+        }
+    });
+});
+
 describe('bootstrap.js initial-section restore', () => {
     it('calls switchTab("today") for a fresh user (no saved active tab)', async () => {
         allowConsoleNoise();

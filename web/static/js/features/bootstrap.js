@@ -161,7 +161,48 @@ function rebuildCanonicalBottomNav() {
 }
 window.rebuildCanonicalBottomNav = rebuildCanonicalBottomNav;
 
-checkAuth().then(async authorized => {
+// The one guard for a start-up that breaks (bd med-h3eh): a script that failed
+// part way (app.js) left the person on an empty page with no word about it.
+// Uses only the DOM and static CSS: nothing another script sets up can be
+// trusted here. The console line has the error's name and script positions
+// only: a message can quote record content, a URL names the account host.
+// Nothing reloads by itself, so a lasting failure cannot loop.
+let sectionOpened = false;
+function startupFailed(e) {
+    const at = String(e?.stack || '').match(/\/(?:static|js|domain)\/[\w./-]+\.js(?:\?[\w=.-]*)?:\d+/g) || [];
+    console.error('[bootstrap] start-up failed', e?.name || 'Error', at.join(' '));
+    // switchTab sets currentTab as it opens a section. The static markup marks
+    // Today active from the start, so the class proves nothing.
+    if (sectionOpened || window.AppStore?.get('currentTab')) return;
+    const note = document.createElement('div');
+    note.id = 'startup-failed-note';
+    note.className = 'wg-note wg-note--warn';
+    note.setAttribute('role', 'alert');
+    try {
+        const ico = document.createElement('i');
+        ico.className = 'wg-ico';
+        ico.append(window.WGIcons.iconSvg('alert'));
+        note.append(ico);
+    } catch (_) { /* no icon script: the words stand alone */ }
+    const lead = document.createElement('b');
+    lead.textContent = "The app didn't start.";
+    const text = document.createElement('span');
+    text.append(lead, " Reload to try again. If it happens again, don't delete the app or its data: your records may be only on this device.");
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'wg-btn wg-btn--primary wg-btn--sm';
+    btn.textContent = 'Reload';
+    btn.addEventListener('click', () => window.location.reload());
+    const body = document.createElement('div');
+    body.className = 'wg-note__body';
+    body.append(text, btn);
+    note.append(body);
+    // Under Today's title, the view the static markup shows.
+    (document.getElementById('today-content') || document.body).prepend(note);
+}
+
+// async: a missing checkAuth (app.js never loaded) lands in the catch too.
+(async () => checkAuth())().then(async authorized => {
     if (authorized) {
         // Initialize SyncManager for offline support
         if (window.SyncManager) {
@@ -186,6 +227,7 @@ checkAuth().then(async authorized => {
 
         // Restore the last section the user was on (Today by default; deep links below override)
         switchTab(readSavedActiveTab());
+        sectionOpened = true;
 
         // Detect timezone after the visible shell has mounted. Fire-and-forget
         // so the confirm dialog never blocks first paint — in a plain browser
@@ -214,4 +256,4 @@ checkAuth().then(async authorized => {
             if (window.AppBack) window.AppBack.ready();
         }
     }
-});
+}).catch(startupFailed);

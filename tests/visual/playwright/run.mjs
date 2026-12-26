@@ -219,12 +219,15 @@ for (const [device, [engine, desc]] of Object.entries(DEVICES)) {
   let page = null;
   let crashed = false;
   let errors = [];
+  let failedRequests = []; // kept apart: leaving a page aborts its open requests
   const openPage = async () => {
     page = await context.newPage();
     crashed = false;
     page.on('crash', () => { crashed = true; });
     page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
-    page.on('pageerror', (e) => errors.push(String(e && e.message || e)));
+    // With the stack: the message alone never named the line (bd med-h3eh).
+    page.on('pageerror', (e) => errors.push([e && e.message || e, e && e.stack].filter(Boolean).join('\n')));
+    page.on('requestfailed', (r) => failedRequests.push(`${r.failure()?.errorText} ${new URL(r.url()).pathname}`));
     page.on('response', (r) => { if (r.status() >= 400) errors.push(`${r.status()} ${new URL(r.url()).pathname}`); });
   };
   await openPage();
@@ -262,6 +265,7 @@ for (const [device, [engine, desc]] of Object.entries(DEVICES)) {
     // page goes with context.close().
     if (crashed) await openPage();
     errors = [];
+    failedRequests = [];
     const row = { device, scene: scene.name };
     let report = null;
     try {
@@ -293,7 +297,7 @@ for (const [device, [engine, desc]] of Object.entries(DEVICES)) {
         row.note = `${row.note || ''} screenshot failed: ${e.message}`.trim();
       }
     }
-    await writeFile(join(out, device, `${scene.name}.json`), JSON.stringify({ ...report, consoleErrors: errors.slice(0, pre), screenshotErrors: errors.slice(pre) }, null, 2));
+    await writeFile(join(out, device, `${scene.name}.json`), JSON.stringify({ ...report, consoleErrors: errors.slice(0, pre), screenshotErrors: errors.slice(pre), failedRequests }, null, 2));
     if (pre) row.note = `${row.note ? row.note + '; ' : ''}${pre} console error(s)`;
     rows.push(row);
     console.log(`${device} ${scene.name}: ${row.status} ${row.note || ''}`);

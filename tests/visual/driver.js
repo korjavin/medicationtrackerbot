@@ -50,6 +50,14 @@
         ? bridge.postMessage({ op: 'invite.pending', args: {} }).catch(() => null) : null;
     qa.done = run(scene).catch((e) => publish({ scene, ok: false, error: String((e && e.message) || e) }));
 
+    // The start-up that broke in CI (bd med-h3eh): the settings switches are
+    // never built, so app.js throws at its first one. By name: the scene list
+    // loads too late, the app scripts come next.
+    if (scene === 'start-failed') {
+        const define = window.customElements.define.bind(window.customElements);
+        window.customElements.define = (name, ...rest) => { if (name !== 'mt-setting-toggle') define(name, ...rest); };
+    }
+
     // Time-dependent text ("Now 05:28", "in 3h 25m", past/future readings)
     // must not depend on when the job runs: every Date the page makes reads
     // the seed's day at 23:00 local, after all of the fixture's (shifted) entries, and
@@ -94,6 +102,11 @@
         const nativeOnly = def && (def.nativeOnly !== undefined ? def.nativeOnly : def.name.startsWith('native-'));
         if (!def || nativeOnly) throw new Error(`no in-page scene "${name}"`);
         if (await leftInvite && !(def.args || []).includes('-wgQACapture')) throw new Error('an invite link from an earlier scene is still in the shell\'s slot');
+        if (name === 'start-failed') { // no section ever opens here
+            for (const sel of def.ready) await until(() => firstVisible(sel), BOOT_MS, `ready ${sel}`);
+            publish(report(def));
+            return;
+        }
         // checkAuth (bootstrap.js) awaits the local boot, then the first
         // switchTab sets currentTab and the same sync callback runs the deep
         // links: once currentTab is set and a task has passed, the app owns no

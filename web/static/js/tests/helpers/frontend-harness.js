@@ -238,7 +238,9 @@ export function setPageClock(window, at, { skippedHour } = {}) {
 // withSync loads sync.js, i.e. the real SyncManager toast surface (safeToast
 // actions, deleteWithUndo's Undo toast, the food AI summary toast). Without it
 // safeToast falls back to safeAlert, which most suites rely on.
-export function loadFrontendEnv({ withWorkout = false, withSync = false, url = 'https://example.test/' } = {}) {
+// withoutElements: mt-elements.js never ran, so app.js throws at its first
+// settings switch and, as in a browser, the scripts after it still load.
+export function loadFrontendEnv({ withWorkout = false, withSync = false, withoutElements = false, url = 'https://example.test/' } = {}) {
   const html = readCached(INDEX_HTML);
   const dom = new JSDOM(html, {
     url,
@@ -281,7 +283,7 @@ export function loadFrontendEnv({ withWorkout = false, withSync = false, url = '
   // wg-toggle.js must load before mt-elements.js so <mt-setting-toggle>
   // upgrades can pick up window.WGToggle in its connectedCallback.
   evalFileCached(window, WG_TOGGLE_JS);
-  evalFileCached(window, MT_ELEMENTS_JS);
+  if (!withoutElements) evalFileCached(window, MT_ELEMENTS_JS);
   evalFileCached(window, EMPTY_STATE_JS);
   evalFileCached(window, WG_ROW_ACTIONS_JS);
   evalFileCached(window, WG_SNAP_STRIP_JS);
@@ -354,7 +356,13 @@ export function loadFrontendEnv({ withWorkout = false, withSync = false, url = '
   evalFileCached(window, INVITE_JS);
 
   const appSource = disableAutoBootstrap(readCached(APP_JS));
-  evalWithSourceURL(window, appSource, APP_JS);
+  let appError = null;
+  try {
+    evalWithSourceURL(window, appSource, APP_JS);
+  } catch (e) {
+    if (!withoutElements) throw e;
+    appError = e;
+  }
   // app-nav.js: nav chrome around the tab bar (Health segments, app-bar
   // actions, previousTab, Meds badge). Production loads it right after app.js.
   evalFileCached(window, APP_NAV_JS);
@@ -530,6 +538,7 @@ export function loadFrontendEnv({ withWorkout = false, withSync = false, url = '
   return {
     window,
     document: window.document,
+    appError,
     cleanup: () => {
       closed = true;
       dom.window.close();
