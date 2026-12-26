@@ -1693,8 +1693,7 @@ func TestStaleTelegramAccounts(t *testing.T) {
 	upload(id, 365*day, DeliveryBoth, -358*day, -357*day)
 	want[id] = true
 
-	// The unlink blanks the text and keeps the channel: linked again without
-	// opening the app, the reminders have ended all the same.
+	// Linking again alone revives nothing; the app's next upload does.
 	id = linked("unlinked and linked again")
 	upload(id, 30*day, DeliveryTelegram, -23*day)
 	if err := r.DeleteBot(ctx, id); err != nil {
@@ -1704,7 +1703,6 @@ func TestStaleTelegramAccounts(t *testing.T) {
 	if err := r.LinkChat(ctx, id, "s", 7, now); err != nil {
 		t.Fatalf("LinkChat: %v", err)
 	}
-	want[id] = true
 
 	id = linked("only dose due an hour before its plan arrived")
 	upload(id, 6*day, DeliveryTelegram, -6*day-time.Hour)

@@ -402,10 +402,24 @@ func TestRelay_StaleSyncSweep_TelegramFirstWeek(t *testing.T) {
 	}
 }
 
+// relink unlinks the account's chat, runs between, and links the chat again.
+func relink(t *testing.T, store *cloudstore.Repo, account string, between func()) {
+	t.Helper()
+	if err := store.DeleteBot(t.Context(), account); err != nil {
+		t.Fatalf("DeleteBot: %v", err)
+	}
+	between()
+	addBotRow(t, store, account)
+	if err := store.LinkChat(t.Context(), account, "secret", 100, time.Now()); err != nil {
+		t.Fatalf("LinkChat: %v", err)
+	}
+}
+
 // With the last plan empty, push only or unlinked, the push keeps the old rule
 // and nothing goes to Telegram (bd med-xpso). A plan whose only reminder was
-// cancelled keeps its own hour, never an older plan's, and so does a workout. A relay without a Telegram sender is the old
-// rule, so it says what each account got before.
+// cancelled keeps its own hour, never an older plan's, and so does a workout. A
+// relay without a Telegram sender is the old rule, so it says what each account
+// got before.
 func TestRelay_StaleSyncSweep_PushWithoutMedReminders(t *testing.T) {
 	lastOpen := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
 	end := lastOpen.Add(20 * 24 * time.Hour)
@@ -461,6 +475,20 @@ func TestRelay_StaleSyncSweep_PushWithoutMedReminders(t *testing.T) {
 				t.Fatalf("DeleteBot: %v", err)
 			}
 		}, "15 from 01-06 12:00", "15 from 01-06 12:00"},
+		{"unlinked, a late upload from another device, linked again", func(t *testing.T, store *cloudstore.Repo, account string) {
+			upload(t, store, account, lastOpen, reminder(8*time.Hour, slot))
+			relink(t, store, account, func() { upload(t, store, account, lastOpen, reminder(8*time.Hour, slot)) })
+		}, "15 from 01-06 12:00", "15 from 01-06 12:00"},
+		{"push only an hour after the last Telegram reminder", func(t *testing.T, store *cloudstore.Repo, account string) {
+			last := reminder(9*time.Hour, "")
+			last.Delivery = cloudstore.DeliveryWebPush
+			upload(t, store, account, lastOpen, reminder(8*time.Hour, slot), last)
+		}, "15 from 01-06 12:00", "15 from 01-06 12:00"},
+		{"Telegram and push only at the last time", func(t *testing.T, store *cloudstore.Repo, account string) {
+			last := reminder(8*time.Hour, "")
+			last.Delivery = cloudstore.DeliveryWebPush
+			upload(t, store, account, lastOpen, last, reminder(8*time.Hour, slot))
+		}, "15 from 01-06 12:00", "15 from 01-06 20:00"},
 		{"switched to push only", func(t *testing.T, store *cloudstore.Repo, account string) {
 			upload(t, store, account, lastOpen.Add(-48*time.Hour), reminder(-24*time.Hour, slot))
 			plan := reminder(8*time.Hour, "")
@@ -682,7 +710,7 @@ func TestRelay_StaleSyncSweep_PlanArrivesMeanwhile(t *testing.T) {
 		go NewRelay(store, push, tg, 0).StaleSyncSweep(t.Context())
 		time.Sleep(5 * time.Second) // the second account's Telegram send hangs
 		upload(accounts[2].AccountID)
-		upload(accounts[3].AccountID, pushOnly)
+		relink(t, store, accounts[3].AccountID, func() {})
 		time.Sleep(5 * time.Minute)
 		synctest.Wait()
 

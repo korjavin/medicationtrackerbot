@@ -32,8 +32,8 @@ func telegramPlan(t *testing.T, d *storedb.DB, id string) string {
 }
 
 // Migration 041 on a database at 040 with old rows (bd med-xpso): the time
-// comes from the last upload's own rows or stays empty, never from an older
-// plan. Down and up again gives the same.
+// comes from the last upload's own rows, for a chat linked by then, or stays
+// empty. Down and up again gives the same.
 func TestMigration041_FillsFromTheLastPlanOnly(t *testing.T) {
 	d, err := storedb.Open(":memory:")
 	if err != nil {
@@ -58,21 +58,31 @@ func TestMigration041_FillsFromTheLastPlanOnly(t *testing.T) {
 		upload, empty any
 		rows          []row
 		want          string
+		linked        any // chat linked at; no bot row when nil
 	}{
-		{"telegram", upload, 0, []row{{9_000, "telegram", "client"}, {11_000, "telegram", "client"}, {12_000, "telegram", "client"}}, "12000/10000"},
-		{"both", upload, 0, []row{{12_000, "both", "client"}}, "12000/10000"},
-		{"push only, Telegram before", upload, 0, []row{{9_000, "telegram", "client"}, {12_000, "webpush", "client"}}, "NULL/NULL"},
-		{"empty plan, Telegram before", upload, 1, []row{{9_000, "telegram", "client"}}, "NULL/NULL"},
-		{"only reminder cancelled, an older plan's row left", upload, 0, []row{{9_999, "telegram", "client"}}, "NULL/NULL"},
-		{"only reminder cancelled, no row left", upload, 0, nil, "NULL/NULL"},
-		{"only reminder due when the plan arrived", upload, 0, []row{{upload, "telegram", "client"}}, "NULL/NULL"},
-		{"only a relay repeat after the upload", upload, 0, []row{{12_000, "telegram", "relay_refire"}}, "NULL/NULL"},
-		{"no upload on record, old rows", nil, nil, []row{{12_000, "telegram", "client"}}, "NULL/NULL"},
-		{"never uploaded", nil, nil, nil, "NULL/NULL"},
+		{"telegram", upload, 0, []row{{9_000, "telegram", "client"}, {11_000, "telegram", "client"}, {12_000, "telegram", "client"}}, "12000/10000", upload},
+		{"both", upload, 0, []row{{12_000, "both", "client"}}, "12000/10000", upload},
+		{"push only, Telegram before", upload, 0, []row{{9_000, "telegram", "client"}, {12_000, "webpush", "client"}}, "NULL/NULL", upload},
+		{"empty plan, Telegram before", upload, 1, []row{{9_000, "telegram", "client"}}, "NULL/NULL", upload},
+		{"only reminder cancelled, an older plan's row left", upload, 0, []row{{9_999, "telegram", "client"}}, "NULL/NULL", upload},
+		{"only reminder cancelled, no row left", upload, 0, nil, "NULL/NULL", upload},
+		{"only reminder due when the plan arrived", upload, 0, []row{{upload, "telegram", "client"}}, "NULL/NULL", upload},
+		{"only a relay repeat after the upload", upload, 0, []row{{12_000, "telegram", "relay_refire"}}, "NULL/NULL", upload},
+		{"no upload on record, old rows", nil, nil, []row{{12_000, "telegram", "client"}}, "NULL/NULL", upload},
+		{"Telegram and push at the last time", upload, 0, []row{{12_000, "telegram", "client"}, {12_000, "webpush", "client"}}, "12000/10000", upload},
+		{"push only after the last Telegram reminder", upload, 0, []row{{11_000, "telegram", "client"}, {12_000, "webpush", "client"}}, "NULL/NULL", upload},
+		{"not linked", upload, 0, []row{{12_000, "telegram", "client"}}, "NULL/NULL", nil},
+		{"linked again after the upload", upload, 0, []row{{12_000, "telegram", "client"}}, "NULL/NULL", upload + 1},
+		{"never uploaded", nil, nil, nil, "NULL/NULL", upload},
 	}
 	for _, tc := range cases {
 		if _, err := d.ExecContext(t.Context(), `INSERT INTO sync_state (account_id, last_schedule_unix, last_schedule_empty) VALUES (?, ?, ?)`, tc.name, tc.upload, tc.empty); err != nil {
 			t.Fatal(err)
+		}
+		if tc.linked != nil {
+			if _, err := d.ExecContext(t.Context(), `INSERT INTO tg_bots (account_id, bot_id, bot_username, token_ct, token_nonce, kind, webhook_secret, created_at_unix, chat_id, linked_at_unix) VALUES (?, 1, 'b', X'', X'', 'byo', 's', 1, 7, ?)`, tc.name, tc.linked); err != nil {
+				t.Fatal(err)
+			}
 		}
 		for _, r := range tc.rows {
 			if _, err := d.ExecContext(t.Context(), `INSERT INTO scheduled_pushes (account_id, fire_at_unix, ct, delivery, origin, sent_at_unix) VALUES (?, ?, X'', ?, ?, ?)`, tc.name, r.fire, r.delivery, r.origin, r.fire); err != nil {
@@ -131,6 +141,20 @@ func TestReplaceSchedule_TelegramPlan(t *testing.T) {
 			{FireAt: now.Add(time.Hour), Delivery: delivery, TGText: "X", CT: []byte("ct")},
 		}
 	}
+	link := func(id string) {
+		t.Helper()
+		linkTestBot(t, r, id)
+		if err := r.LinkChat(t.Context(), id, "s", 7, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mixed := func(last ...string) []ScheduledPushInput {
+		out := []ScheduledPushInput{{FireAt: now.Add(time.Hour), Delivery: DeliveryTelegram}}
+		for _, d := range last {
+			out = append(out, ScheduledPushInput{FireAt: now.Add(2 * time.Hour), Delivery: d})
+		}
+		return out
+	}
 	const set, none = "1800007200/1800000000", "NULL/NULL"
 	fence := &ScheduleFence{Generation: 1}
 	for name, upload := range map[string]func(id string, e []ScheduledPushInput) error{
@@ -143,11 +167,13 @@ func TestReplaceSchedule_TelegramPlan(t *testing.T) {
 			return err
 		},
 	} {
+		link(name)
 		for _, step := range []struct {
 			entries []ScheduledPushInput
 			want    string
 		}{
-			{plan(DeliveryTelegram), set}, {plan(DeliveryWebPush), none}, {plan(DeliveryBoth), set}, {nil, none}, {plan(DeliveryTelegram), set},
+			{plan(DeliveryTelegram), set}, {plan(DeliveryWebPush), none}, {plan(DeliveryBoth), set}, {nil, none},
+			{mixed(DeliveryWebPush, DeliveryTelegram), set}, {mixed(DeliveryWebPush), none}, {mixed(DeliveryBoth, DeliveryWebPush), set},
 		} {
 			if err := upload(name, step.entries); err != nil {
 				t.Fatalf("%s: %v", name, err)
@@ -178,5 +204,64 @@ func TestReplaceSchedule_TelegramPlan(t *testing.T) {
 		if got := telegramPlan(t, r.db, "plain"); got != step.want {
 			t.Errorf("forget up to %v: %s, want %s", step.cutoff, got, step.want)
 		}
+	}
+}
+
+// Every way a chat link ends clears the plan's Telegram time, an upload without
+// a linked chat keeps none, and linking again brings nothing back (bd med-xpso).
+func TestTelegramPlan_EndsWithTheLink(t *testing.T) {
+	r := setupRepo(t)
+	now := time.Unix(1_800_000_000, 0).UTC()
+	const set, none = "1800007200/1800000000", "NULL/NULL"
+	bot := TGBot{BotID: 2, BotUsername: "b2", TokenCT: []byte("x"), TokenNonce: []byte("y"), Kind: "managed", WebhookSecret: "s", CreatedAt: now}
+	for name, unlink := range map[string]func(id string) error{
+		"unlink": func(id string) error { return r.DeleteBot(t.Context(), id) },
+		"new BYO bot": func(id string) error {
+			b := bot
+			b.AccountID = id
+			return r.UpsertBot(t.Context(), b)
+		},
+		"new managed bot": func(id string) error {
+			if err := r.CreatePending(t.Context(), "suggested", id, now, now.Add(time.Hour)); err != nil {
+				return err
+			}
+			b := bot
+			b.AccountID = id
+			written, err := r.UpsertManagedBotIfPending(t.Context(), b, "suggested", now)
+			if err == nil && !written {
+				err = errors.New("not written")
+			}
+			return err
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			id := name
+			step := func(what, want string, err error) {
+				t.Helper()
+				if err != nil {
+					t.Fatalf("%s: %v", what, err)
+				}
+				if got := telegramPlan(t, r.db, id); got != want {
+					t.Errorf("%s: %s, want %s", what, got, want)
+				}
+			}
+			upload := func() error {
+				return r.ReplaceSchedule(t.Context(), id, []ScheduledPushInput{{FireAt: now.Add(2 * time.Hour), Delivery: DeliveryTelegram, TGText: "X"}}, now)
+			}
+			link := func() error { return r.LinkChat(t.Context(), id, "s", 7, now) }
+			linkTestBot(t, r, id)
+			if err := link(); err != nil {
+				t.Fatal(err)
+			}
+			step("upload", set, upload())
+			step("Start pressed again in the same chat", set, link())
+			step("the link ends", none, unlink(id))
+			step("late upload from another device", none, upload())
+			if name == "unlink" {
+				linkTestBot(t, r, id)
+			}
+			step("linked again", none, link())
+			step("fresh plan", set, upload())
+		})
 	}
 }

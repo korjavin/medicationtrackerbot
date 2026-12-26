@@ -457,8 +457,8 @@ type StaleTelegramAccount struct {
 // and Telegram reminders on, and that meets the dry-queue conditions of
 // AccountsNeedingStaleSyncWarning's exact branch: last upload not empty and
 // older than dryQueueWithin, queue dry within it. No cooldown: the caller
-// decides when to warn. Telegram is on when the last upload's last reminder
-// goes there, whether or not its row was cancelled since. An account whose last
+// decides when to warn. Telegram is on when a reminder at the last upload's
+// last scheduled time goes there, whether or not its row was cancelled since. An account whose last
 // plan is unknown (no last_schedule_tg_fire_unix, or one from another upload)
 // is left out.
 //
@@ -509,11 +509,11 @@ func (r *Repo) ForgetTelegramPlans(ctx context.Context, cutoff time.Time) error 
 	return err
 }
 
-// LastScheduleAt is the time of the account's last schedule upload, for an
-// account StaleTelegramAccounts returned (so it has one).
-func (r *Repo) LastScheduleAt(ctx context.Context, accountID string) (time.Time, error) {
+// TelegramPlanAt is the upload time of the account's current Telegram plan, or
+// the Unix epoch when it has none (any more).
+func (r *Repo) TelegramPlanAt(ctx context.Context, accountID string) (time.Time, error) {
 	var unix int64
-	err := r.db.QueryRowContext(ctx, `SELECT last_schedule_unix FROM sync_state WHERE account_id = ?`, accountID).Scan(&unix)
+	err := r.db.QueryRowContext(ctx, `SELECT COALESCE(last_schedule_tg_upload_unix, 0) FROM sync_state WHERE account_id = ?`, accountID).Scan(&unix)
 	return storedb.UnixToTime(unix), err
 }
 

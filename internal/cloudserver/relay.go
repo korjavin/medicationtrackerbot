@@ -169,7 +169,7 @@ type relayStore interface {
 	Disable(ctx context.Context, endpoint string) error
 	AccountsNeedingStaleSyncWarning(ctx context.Context, now time.Time, dryQueueWithin, warnCooldown time.Duration) ([]string, error)
 	StaleTelegramAccounts(ctx context.Context, now time.Time, dryQueueWithin time.Duration) ([]cloudstore.StaleTelegramAccount, error)
-	LastScheduleAt(ctx context.Context, accountID string) (time.Time, error)
+	TelegramPlanAt(ctx context.Context, accountID string) (time.Time, error)
 	ForgetTelegramPlans(ctx context.Context, cutoff time.Time) error
 	MarkStaleSyncWarned(ctx context.Context, accountID string, now time.Time) error
 	AccountVAPIDKeysByID(ctx context.Context, accountID string) (cloudstore.AccountVAPIDKeys, error)
@@ -604,13 +604,13 @@ func (rl *Relay) StaleSyncSweep(ctx context.Context) {
 	}
 }
 
-// samePlan reports whether the account has sent no plan since the sweep listed
-// it. The sends before it can take minutes, and the new plan may have Telegram
-// or all reminders off.
+// samePlan reports whether the Telegram plan the sweep listed still stands. The
+// sends before it can take minutes; meanwhile a new plan may have Telegram or
+// all reminders off, or the chat may be unlinked.
 func (rl *Relay) samePlan(ctx context.Context, a cloudstore.StaleTelegramAccount) bool {
-	last, err := rl.store.LastScheduleAt(ctx, a.AccountID)
+	last, err := rl.store.TelegramPlanAt(ctx, a.AccountID)
 	if err != nil {
-		slog.Error("push relay: re-read last schedule for stale-sync warning", "accountID", a.AccountID, "error", err)
+		slog.Error("push relay: re-read telegram plan for stale-sync warning", "accountID", a.AccountID, "error", err)
 		return false
 	}
 	return last.Equal(a.LastSchedule)

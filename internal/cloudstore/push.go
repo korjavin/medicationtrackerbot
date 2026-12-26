@@ -292,13 +292,30 @@ func (r *Repo) ReplaceScheduleChains(ctx context.Context, accountID string, entr
 		if len(entries) == 0 {
 			empty = 1
 		}
-		// The last reminder's time when it goes to Telegram, else NULL twice
-		// (med-xpso): the dry-queue notice needs it after the row is cancelled.
+		// The plan's last scheduled time when a reminder at that time goes to
+		// Telegram, else NULL twice (med-xpso): the dry-queue notice needs it after
+		// the row is cancelled. Nothing is kept without a linked chat, so linking
+		// again never revives a plan from before.
+		var last int64
+		onTelegram := false
+		for _, e := range entries {
+			fire := storedb.TimeToUnix(e.FireAt)
+			if fire > last {
+				last, onTelegram = fire, false
+			}
+			if fire == last && (e.Delivery == DeliveryTelegram || e.Delivery == DeliveryBoth) {
+				onTelegram = true
+			}
+		}
 		var tgFire, tgUpload any
-		if len(entries) > 0 {
-			last := slices.MaxFunc(entries, func(a, b ScheduledPushInput) int { return a.FireAt.Compare(b.FireAt) })
-			if last.Delivery == DeliveryTelegram || last.Delivery == DeliveryBoth {
-				tgFire, tgUpload = storedb.TimeToUnix(last.FireAt), storedb.TimeToUnix(now)
+		if onTelegram {
+			var linked bool
+			if err := tx.QueryRowContext(ctx,
+				`SELECT EXISTS (SELECT 1 FROM tg_bots WHERE account_id = ? AND chat_id IS NOT NULL)`, accountID).Scan(&linked); err != nil {
+				return err
+			}
+			if linked {
+				tgFire, tgUpload = last, storedb.TimeToUnix(now)
 			}
 		}
 		if fence == nil {
