@@ -1706,6 +1706,13 @@ func TestStaleTelegramAccounts(t *testing.T) {
 	}
 	want[id] = true
 
+	id = linked("only dose due a second before its plan arrived")
+	upload(id, 6*day, DeliveryTelegram, -6*day-time.Second)
+	want[id] = true
+
+	// Past the allowance the row counts as an older plan's.
+	upload(linked("only dose due 10 minutes before the plan arrived"), 6*day, DeliveryTelegram, -6*day-lastPlanGrace)
+
 	id = linked("switched to push since, a repeat still in Telegram")
 	upload(id, 30*day, DeliveryTelegram, -29*day)
 	upload(id, 10*day, DeliveryWebPush, -3*day)

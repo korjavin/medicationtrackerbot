@@ -218,6 +218,8 @@ type Relay struct {
 	// absent, and its tokens are skipped.
 	native map[string]NativePushSender
 
+	staleSweepMu sync.Mutex // held for a whole StaleSyncSweep
+
 	// now/after are time.Now/time.AfterFunc, injectable so trailing-wake
 	// timing tests don't sleep through the real 10s cooldown.
 	now   func() time.Time
@@ -263,19 +265,15 @@ func (rl *Relay) Run(ctx context.Context) {
 	defer staleTicker.Stop()
 	rl.RetentionSweep(ctx) // at startup: a restart must not wait an hour
 	// The stale sweep too: restarts less than an hour apart would mean none at
-	// all, and a notice past staleNoticeWindow is lost (med-xpso). It goes after
-	// the first tick, so slow sends don't hold up the reminders already due.
-	swept := false
+	// all, and a notice past staleNoticeWindow is lost (med-xpso). On its own
+	// goroutine, so slow sends don't hold up due reminders after a restart.
+	go rl.StaleSyncSweep(ctx)
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
 			rl.Tick(ctx)
-			if !swept {
-				swept = true
-				rl.StaleSyncSweep(ctx)
-			}
 		case <-staleTicker.C:
 			rl.RetentionSweep(ctx)
 			rl.StaleSyncSweep(ctx)
@@ -548,7 +546,14 @@ func staleNoticeDue(a cloudstore.StaleTelegramAccount, now time.Time) (due, tele
 // account's own hour (staleNoticeDue); every other account gets the push at
 // most once per warnCooldown. Exported so tests can drive it without waiting on
 // the hourly ticker.
+//
+// One sweep at a time: a second one would not see the notices the first has
+// yet to mark. It is skipped; the next hour catches up.
 func (rl *Relay) StaleSyncSweep(ctx context.Context) {
+	if !rl.staleSweepMu.TryLock() {
+		return
+	}
+	defer rl.staleSweepMu.Unlock()
 	now := rl.now().UTC()
 	// Piggy-backed on the same hourly tick: expire the tap addressing left on
 	// sent rows (med-kbpf). Nothing here depends on it, so a failure only logs.

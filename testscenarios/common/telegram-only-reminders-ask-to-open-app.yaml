@@ -4,7 +4,7 @@ platforms: [web, android, ios]
 preconditions:
   - Telegram is linked, reminder delivery is "Telegram" or "Both", and a daily medicine is planned
 steps:
-  - Open the app once, then leave it closed on every device for 5 days, only press Confirm in Telegram, and look at the chat around the time of the day's last reminder on days 5 and 6
+  - Open the app once, then leave it closed on every device for 5 days, only press Confirm in Telegram, leave one dose on day 5 unconfirmed, and look at the chat around the time of the day's last reminder on days 5 and 6
   - Open the app again and look at the chat for one more day
   - Block the bot in Telegram, unblock it the next day, and wait for the next reminder
   - The longer rhythm, 90 days, switched off, unlinked and "Push only" need no waiting; the server tests cover them

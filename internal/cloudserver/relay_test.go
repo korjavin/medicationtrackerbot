@@ -510,8 +510,8 @@ func notices(push *fakeSender, tg *fakeTGSender) (pushes, messages int) {
 	return pushes, messages
 }
 
-// Restarts less than an hour apart never reach the hourly sweep. The one after
-// the first tick still sends the day's notice, once (bd med-xpso). synctest's clock
+// Restarts less than an hour apart never reach the hourly sweep. The one at
+// startup still sends the day's notice, once (bd med-xpso). synctest's clock
 // runs the real tickers.
 func TestRelay_Run_StaleNoticeAcrossRestarts(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -546,22 +546,35 @@ func (s *slowNoticeSender) SendReminder(ctx context.Context, accountID, text, ca
 		s.reminders = append(s.reminders, time.Now())
 		return 1, nil
 	}
-	time.Sleep(15 * time.Second)
 	_, _ = s.fakeTGSender.SendReminder(ctx, accountID, text, callbackStem)
-	return 0, context.DeadlineExceeded
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	<-ctx.Done()
+	return 0, ctx.Err()
 }
 
-// A reminder already due at startup goes out with the first tick, however many
-// silent accounts the first stale sweep then has to wait for (bd med-xpso).
-func TestRelay_Run_DueReminderBeforeStaleSweep(t *testing.T) {
+// silentAtNoticeTime is a store with five silent accounts whose notice is due
+// now. Call it in a synctest bubble.
+func silentAtNoticeTime(t *testing.T) *cloudstore.Repo {
+	t.Helper()
+	store := setupStore(t)
+	for range 5 {
+		linkedDryAccount(t, store, time.Now(), time.Hour, cloudstore.DeliveryTelegram)
+	}
+	time.Sleep(5*24*time.Hour + time.Hour)
+	// Their own reminders so far.
+	NewRelay(store, &fakeSender{}, &fakeTGSender{}, 0).Tick(t.Context())
+	return store
+}
+
+// However many silent accounts the stale sweep at startup has to wait for, due
+// reminders go out with the next tick, also one that falls due while it runs
+// (bd med-xpso).
+func TestRelay_Run_DueRemindersDuringStartSweep(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		store := setupStore(t)
-		for range 5 {
-			linkedDryAccount(t, store, time.Now(), time.Hour, cloudstore.DeliveryTelegram)
-		}
-		time.Sleep(5*24*time.Hour + time.Hour)                               // their notice time
-		NewRelay(store, &fakeSender{}, &fakeTGSender{}, 0).Tick(t.Context()) // their own reminders so far
-		waiting := linkedDryAccount(t, store, time.Now(), time.Second, cloudstore.DeliveryTelegram)
+		store := silentAtNoticeTime(t)
+		linkedDryAccount(t, store, time.Now(), time.Second, cloudstore.DeliveryTelegram)
+		linkedDryAccount(t, store, time.Now(), 46*time.Second, cloudstore.DeliveryTelegram)
 		time.Sleep(time.Second)
 
 		tg := &slowNoticeSender{}
@@ -571,11 +584,43 @@ func TestRelay_Run_DueReminderBeforeStaleSweep(t *testing.T) {
 		time.Sleep(3*time.Minute + 10*time.Second)
 		cancel()
 		synctest.Wait()
-		if len(tg.reminders) != 1 || tg.reminders[0].Sub(start) != 30*time.Second {
-			t.Errorf("reminder of %s sent at %v, want once, 30s after the start %s", waiting, tg.reminders, start)
+		if len(tg.reminders) != 2 || tg.reminders[0].Sub(start) != 30*time.Second || tg.reminders[1].Sub(start) != time.Minute {
+			t.Errorf("reminders due at 0s and 45s sent at %v, want 30s and 60s after the start %s", tg.reminders, start)
 		}
 		if len(tg.sent) != 5 {
 			t.Errorf("%d notices tried, want 5", len(tg.sent))
+		}
+	})
+}
+
+// The start sweep ends with the server's context, on the account it is at.
+func TestRelay_Run_StartSweepStopsWithContext(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store, tg := silentAtNoticeTime(t), &slowNoticeSender{}
+		ctx, cancel := context.WithCancel(t.Context())
+		go NewRelay(store, &fakeSender{}, tg, 0).Run(ctx)
+		time.Sleep(5 * time.Second)
+		cancel()
+		time.Sleep(5 * time.Minute)
+		synctest.Wait()
+		if len(tg.sent) != 1 {
+			t.Errorf("%d notices tried, want only the one under way", len(tg.sent))
+		}
+	})
+}
+
+// A sweep that starts while another runs is skipped: nobody gets a notice twice.
+func TestRelay_StaleSyncSweep_OneAtATime(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store, push, tg := silentAtNoticeTime(t), &fakeSender{}, &slowNoticeSender{}
+		relay := NewRelay(store, push, tg, 0)
+		go relay.StaleSyncSweep(t.Context())
+		time.Sleep(20 * time.Second) // at the second account
+		relay.StaleSyncSweep(t.Context())
+		time.Sleep(5 * time.Minute)
+		synctest.Wait()
+		if p, m := notices(push, &tg.fakeTGSender); p != 5 || m != 5 {
+			t.Errorf("%d pushes and %d Telegram messages to 5 accounts, want one of each", p, m)
 		}
 	})
 }
