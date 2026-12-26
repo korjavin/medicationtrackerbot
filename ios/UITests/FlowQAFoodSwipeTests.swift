@@ -93,8 +93,9 @@ final class FlowQAFoodSwipeTests: XCTestCase {
             let s = day(3, "d. left-edge Back, Food opened again")
             let opened = trace(s)["opened"] as? [[Any]] ?? []
             note("d. \(speed.rawValue): where the strip stood, Food opened again", opened)
-            // The app centres the strip within the first frame, before it is painted.
-            XCTAssertEqual(opened.filter { $0[1] as? String == "frame" }.last?[2] as? Double, 1, "d. Food was drawn on another box: \(opened)")
+            // The app centres the strip within the first frame: the second must start on the day.
+            let frames = opened.filter { $0[1] as? String == "frame" }
+            XCTAssertTrue(frames.count == 2 && frames[1][2] as? Double == 1, "d. not on the day at the second frame: \(opened)")
         }
 
         // g. A swipe that starts on a food row opens its actions.
@@ -207,7 +208,7 @@ final class FlowQAFoodSwipeTests: XCTestCase {
         let s = settled()
         let n = orStays != nil && s?["date"] as? Int == orStays ? orStays! : want
         let ok = s?["shown"] as? Bool == true && s?["date"] as? Int == n && s?["list"] as? Int == (n < 15 || n == 16 ? n : nil)
-            && s?["pos"] as? Double == 1 && s?["boxes"] as? Int == (n > 0 ? 3 : 2) && trace(s)["logs"] as? String == logs
+            && trace(s)["frames"] as? Int == 2 && s?["pos"] as? Double == 1 && s?["boxes"] as? Int == (n > 0 ? 3 : 2) && trace(s)["logs"] as? String == logs
         let row: [String: Any] = ["what": what, "want": n, "data": s?["date"] ?? "", "shown": s?["list"] ?? "", "pos": s?["pos"] ?? "", "logs": trace(s)["logs"] ?? "", "ok": ok]
         table.append(row)
         XCTContext.runActivity(named: "\(what): \(QA.json(row))") { _ in }

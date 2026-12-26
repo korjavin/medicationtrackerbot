@@ -2059,9 +2059,8 @@
     // `logs`: every stored food log of the 15 days, read again each second.
     // `changes`: each day change, [from, to, ms the middle box then stood in view
     // with the rows of the day before, ms with none].
-    // `frames`: frames since Food was last shown, up to 2. Before the second nothing of
-    // it is on the screen and the app hasn't centred the strip yet, so a read is too
-    // early: a busy Simulator drew none for seconds (bd med-xmt0).
+    // `frames`: frames since Food was last shown, up to 2. The app centres the strip
+    // within the first, so a read before the second can be too early (bd med-xmt0).
     // `opened`: where the strip stood since then, [ms, 'shown' | 'frame' | 'scroll', widths].
     async function traceFood() {
         const strip = document.getElementById('food-days');
