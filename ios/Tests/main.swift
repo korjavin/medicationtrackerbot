@@ -468,11 +468,13 @@ precondition(ReminderTag.row(["tag": "s:1", "slotUnix": 1e300, "medIds": [7]]) =
 precondition(ReminderTag.row(["tag": "s:1", "actions": ["snooze", "take", "snooze", "delete"]]).actions == ["snooze", "take"],
              "actions filtered to take/snooze, as Android")
 precondition(ReminderTag.row(["tag": "s:1", "medIds": [String]()]).medIds == [], "as Android: an empty list is kept")
-// Request identifiers: unique per row, also for one tag and one second.
-let ids = [ReminderTag.identifier("s:1", at: 100, index: 0), ReminderTag.identifier("s:1", at: 100, index: 1),
-           ReminderTag.identifier("s:1", at: 100.5, index: 2), ReminderTag.identifier(nil, at: 100, index: 3),
-           ReminderTag.identifier("s:1", at: 1e300, index: 4)]
-precondition(Set(ids).count == ids.count && ids[3] == "wg-3", "\(ids)")
+// Request identifiers: unique per row, also for one tag and one second, and never a pending request's (bd med-lc8d).
+var usedIDs: Set<String> = ["wg-s:1-100.0-0-local", "wg-3-local"] // as an older build named them
+for (tag, at) in [("s:1", 100), ("s:1", 100), ("s:1", 100.5), (nil, 100), (nil, 100), ("s:1", 1e300)] as [(String?, Double)] {
+    let id = ReminderTag.identifier(tag, at: at, vault: "local", used: usedIDs)
+    precondition(usedIDs.insert(id).inserted, id)
+}
+precondition(usedIDs.contains("wg-s:1-100.0-2-local") && usedIDs.contains("wg--100.0-1-local"), "\(usedIDs)")
 precondition(ReminderTag.openTags(nil) == nil && ReminderTag.openTags("s:1") == nil, "no openTags: no cleanup")
 precondition(ReminderTag.openTags([String]()) == [] && ReminderTag.openTags(["s:1", "bad tag", 3, "s:1", "nocolon"] as [Any]) == ["s:1"])
 precondition(ReminderTag.row(["tag": "s1", "slotUnix": 1]) == ReminderTag.Row(), "a colon-less tag keeps the row plain")
@@ -641,6 +643,31 @@ precondition(same(cutAfter(fullPage, [heldA], openTags: ["s:900"], now: 2800), f
 let crowded = cutAfter([med(5000, tag: "s:1"), lapseRow], [heldA, heldB], openTags: ["s:900", "s:901"], cap: 2)
 precondition(same(crowded, [lapseRow, med(2800, tag: "s:900")]), "\(crowded)")
 print("ReminderTag cap: ok")
+
+// Replacing the list (bd med-lc8d): what stays, what may still ring, what a press takes.
+func shown(_ item: [String: Any], body: String = "b") -> [String: Any] { item.merging(["vault": "local", "title": "T", "body": body]) { $1 } }
+let had = [shown(med(100)), shown(med(200)), shown(med(300)), shown(["fireAtUnix": 400.0])]
+let asked = [shown(med(50)), shown(med(300)), shown(med(200), body: "new"), shown(med(100)), shown(["fireAtUnix": 400])]
+precondition(ReminderTag.kept(asked, had) == [1: 2, 3: 0, 4: 3], "same instant and content, at any place in the list")
+precondition(ReminderTag.kept([had[0], had[0]], [had[0]]) == [0: 0], "one request serves one row")
+precondition(ReminderTag.kept([had[0]], [had[0], had[0]]).count == 1, "a double goes")
+precondition(ReminderTag.kept([shown(med(100, meds: ["a"]))], had).isEmpty, "other meds: another row")
+precondition(ReminderTag.kept([had[3]], [had[3].filter { $0.key != "fireAtUnix" }]).isEmpty, "an older build's untagged row is made anew once")
+func ringing(_ info: [String: Any], live: Set<String>? = ["s:100"], _ queue: [[String: Any]] = [], now: Double = 101) -> Bool {
+    ReminderTag.ringing(info, vault: "local", live: live, queue: queue, now: now)
+}
+precondition(ringing(had[0]) && ringing(had[0], live: nil) && ringing(had[3], now: 400), "just due: it stays")
+precondition(!ringing(had[0], now: 99) && !ringing(had[0], now: 111), "not due yet, or long past: the page's list decides")
+precondition(!ringing(had[0], live: ["s:200"]), "logged in the app: quiet")
+precondition(!ringing(had[0], [pressed("take", 90)]) && !ringing(had[0], [pressed("snooze", 90)]), "pressed: quiet")
+precondition(!ringing(had[0].merging(["vault": "abc.app.example.com"]) { $1 }) && !ringing(had[0].filter { $0.key != "fireAtUnix" }))
+precondition(ReminderTag.pressed(had[0], [pressed("take", 90)]) && !ReminderTag.pressed(had[0], [pressed("take", 90, meds: ["a"])]))
+precondition(!ReminderTag.pressed(had[0], [pressed("take", 90, tag: "s:200")]) && !ReminderTag.pressed(had[3], [pressed("take", 90)]))
+let snoozeBack = shown(med(2800)) // a snooze's own +30 min copy is not taken by its press
+precondition(!ReminderTag.pressed(snoozeBack, [pressed("snooze", 1000)]))
+let rings = [had[0], had[1], shown(med(100, tag: "s:200")), had[3]].map { ReminderTag.ring($0, body: "b") }
+precondition(Set(rings).count == 4 && !rings.contains(nil) && ReminderTag.ring(["vault": "local"], body: "b") == nil)
+print("ReminderTag replace: ok")
 // A dose snooze copy still carries its medIds; a dose press carries its tag.
 precondition(((snoozeEntry?["row"] as? [String: Any])?["medIds"] as? [String]) == ["a"] && snoozeEntry?["tag"] as? String == "s:100")
 // notifications.actions answers the tag, and medIds [] for a measure press.

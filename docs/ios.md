@@ -130,7 +130,8 @@ this is a **gate**: a flow is a contract, and a failed step fails the job.
   Stash), **update** (UpdateBanner), **degraded** (DegradedBoot), **eu**
   (EURegister), **move** (MoveAccount), **held** (HeldRefresh; also waits for healthd), **reminders**
   (grant and cold notification tap), **reminders-denied** (refusal and iOS
-  Settings handoff), **ios-settings** (the app's page in iOS Settings, the one
+  Settings handoff), **reminders-replace** (reminders due while the list is
+  replaced, bd med-lc8d), **ios-settings** (the app's page in iOS Settings, the one
   part built in Release), **pull-delete** (account pull and deletion),
   **swipe** (between a workout session's exercises, bd med-gvp5),
   **local-state** (the lost database, bd med-4kmt.6), **join-erase** (an
@@ -1521,14 +1522,24 @@ WKWebView has no Web Push. Whenever the web app computes the reminder horizon
 to the app (the page stays alive across app switches), every
 reminder-affecting edit, every inbox drain — `recomputeAndPush`
 (`web/cloud/js/reminders.js`) also hands it to `window.LocalNotifications`,
-which `ios/App/Notifications.swift` schedules with `UNUserNotificationCenter`,
-replace-all. iOS keeps at most 64 pending: the earliest 63 reminders plus an
+which `ios/App/Notifications.swift` schedules with `UNUserNotificationCenter`.
+The page sends the whole list each time; the shell applies only the
+difference (see *Replacing the list* below). iOS keeps at most 64 pending: the earliest 63 reminders plus an
 "Open the app to keep reminders running" notice a minute after the last, the
 device-side twin of the relay's dry-queue warning. No server change, no APNs;
 it works offline. The relay upload is unchanged (Telegram, other devices);
 Telegram-only delivery schedules nothing on the phone, and the app never makes
 a Web Push subscription.
 
+- **Replacing the list** (bd med-lc8d): 64 adds take about 2 s, and on the
+  Simulator iOS sometimes loses a reminder whose time comes while requests are
+  being added. So a pending request whose instant and content the new list still
+  has stays untouched (matched by content, never by identifier: an older
+  build's requests count too), only the others are removed and only new rows
+  added. A row that fell due since the page built the list and neither showed
+  nor was tapped or pressed rings about 1.5 s after the last add. If the
+  phone's clock was set by hand (or the phone restarted), every request is made
+  anew, because a request counts seconds. Flow QA part **reminders-replace**.
 - **Permission:** Settings → Notifications → Enable asks iOS (once); Disable
   points to iOS Settings, since an app cannot revoke its own permission.
   Send test posts a local notification a second later.
@@ -1611,8 +1622,8 @@ Android's FCM (med-erq1.5, [android.md](android.md#native-push-fcm-bd-med-erq15)
    notification arrives within seconds, also with the app open.
 9. Add a med due in ~3 minutes, kill the app, airplane mode → the reminder
    fires; tapping it opens the take sheet for that dose.
-10. Edit that med's time → only the new time fires (pending notifications are
-    replaced).
+10. Edit that med's time → only the new time fires (the old pending
+    notification is removed).
 
 ## Local mode: the bundled app on `wgapp://local/` (bd med-o7zq.4)
 

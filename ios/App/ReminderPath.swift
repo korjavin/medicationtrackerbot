@@ -76,13 +76,59 @@ enum ReminderTag {
             actions: actions.isEmpty ? nil : actions)
     }
 
-    /// A row's request identifier (before the "-<vault>" suffix). Untagged:
-    /// "wg-<index>", as before. Tagged: unique per row (tag + instant + index),
-    /// never the tag alone — a reused one would replace the tag's earlier
-    /// pending row; the instant keeps it apart from a delivered row of an
-    /// earlier schedule, which it would otherwise replace once it fires.
-    static func identifier(_ tag: String?, at: Double, index: Int) -> String {
-        tag.map { "wg-\($0)-\(at)-\(index)" } ?? "wg-\(index)"
+    /// A new row's request identifier: tag + instant + the first number that
+    /// `used` (every pending identifier) does not have. Never the row's place in
+    /// the list: requests stay over several schedules (bd med-lc8d), and one
+    /// added under a kept request's identifier would replace it. The instant
+    /// keeps it apart from a delivered row, which it would otherwise replace too.
+    static func identifier(_ tag: String?, at: Double, vault: String, used: Set<String>) -> String {
+        var n = 0
+        while true {
+            let id = "wg-\(tag ?? "")-\(at)-\(n)-\(vault)"
+            if !used.contains(id) { return id }
+            n += 1
+        }
+    }
+
+    // MARK: Replacing the list (bd med-lc8d)
+
+    /// A row due this many seconds ago or less may still have to ring: the page
+    /// gives a schedule call 10 s, and a request rings up to 1 s late (`max(1, …)`).
+    static let grace = 10.0
+
+    private static func instant(_ info: [AnyHashable: Any]) -> Double? { (info["fireAtUnix"] as? NSNumber)?.doubleValue }
+
+    /// Which pending request each row already has (row index → pending index):
+    /// the same instant and content, each request for one row. Never by
+    /// identifier, so requests an older build made count as well.
+    static func kept(_ rows: [[String: Any]], _ pending: [[String: Any]]) -> [Int: Int] {
+        let pool = pending.map { NSDictionary(dictionary: $0) }
+        var free = Array(pool.indices), out: [Int: Int] = [:]
+        for (i, row) in rows.enumerated() {
+            let row = NSDictionary(dictionary: row)
+            guard let n = free.firstIndex(where: { pool[$0] == row }) else { continue }
+            out[i] = free.remove(at: n)
+        }
+        return out
+    }
+
+    /// A pending request just due and about to ring: the page's list has no
+    /// row for it any more. It stays, unless its tag is closed or a press took it.
+    static func ringing(_ info: [String: Any], vault: String, live: Set<String>?, queue: [[String: Any]], now: Double) -> Bool {
+        guard info["vault"] as? String == vault, let at = instant(info), at <= now, at > now - grace else { return false }
+        if let live, let tag = info["tag"] as? String, !live.contains(tag) { return false }
+        return !pressed(info, queue)
+    }
+
+    /// An un-acked press takes this row away.
+    static func pressed(_ info: [String: Any], _ queue: [[String: Any]]) -> Bool {
+        !queue.reduce([info], edit).contains { $0["tag"] as? String == info["tag"] as? String && instant($0) == instant(info) }
+    }
+
+    /// One ring: vault, reminder (its tag, else its text) and instant. nil for
+    /// a notification without an instant (a push, an older build's untagged row).
+    static func ring(_ info: [AnyHashable: Any], body: String) -> String? {
+        instant(info).map { "\(info["vault"] as? String ?? "")|\(info["tag"] as? String ?? body)|\($0)" }
     }
 
     /// The schedule's top-level openTags; nil when absent (a page from before
