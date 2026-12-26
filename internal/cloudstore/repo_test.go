@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -1639,5 +1640,124 @@ func TestScheduledPushMedIDs(t *testing.T) {
 	}
 	if ids, err := r.MedIDsForCallback(ctx, acc.ID, "s:1767225600"); err != nil || ids != "" {
 		t.Fatalf("MedIDsForCallback after the retention sweep = %q, %v; want \"\", nil", ids, err)
+	}
+}
+
+// TestStaleTelegramAccounts pins who gets the dry-queue notice in Telegram (bd
+// med-xpso): a linked chat, a last upload that was not empty and is older than
+// the threshold, its reminders going to Telegram, and a queue about to run dry.
+func TestStaleTelegramAccounts(t *testing.T) {
+	r := setupRepo(t)
+	ctx := t.Context()
+	now := time.Now().UTC().Truncate(time.Second)
+	const dryWithin = 120 * time.Hour
+	const day = 24 * time.Hour
+
+	n := 0
+	account := func(name string) string {
+		t.Helper()
+		n++
+		acc, err := r.CreateAccount(ctx, name, fmt.Sprintf("keen-heron-tg%04d", n), []byte("hash"), now.Add(time.Hour), now, "", "", "")
+		if err != nil {
+			t.Fatalf("CreateAccount(%s): %v", name, err)
+		}
+		return acc.ID
+	}
+	linked := func(name string) string {
+		t.Helper()
+		id := account(name)
+		linkTestBot(t, r, id)
+		if err := r.LinkChat(ctx, id, "s", 7, now); err != nil {
+			t.Fatalf("LinkChat(%s): %v", name, err)
+		}
+		return id
+	}
+	upload := func(id string, ago time.Duration, delivery string, fires ...time.Duration) {
+		t.Helper()
+		var entries []ScheduledPushInput
+		for _, f := range fires {
+			entries = append(entries, ScheduledPushInput{FireAt: now.Add(f), Delivery: delivery, TGText: "Time to take: X", TGCallback: "s:1"})
+		}
+		if err := r.ReplaceSchedule(ctx, id, entries, now.Add(-ago)); err != nil {
+			t.Fatalf("ReplaceSchedule: %v", err)
+		}
+	}
+	want := map[string]bool{}
+
+	id := linked("telegram")
+	upload(id, 6*day, DeliveryTelegram, day, 2*day)
+	want[id] = true
+	first := id
+
+	id = linked("both, ended a year ago")
+	upload(id, 365*day, DeliveryBoth, -358*day, -357*day)
+	want[id] = true
+
+	// The unlink blanks the text and keeps the channel: linked again without
+	// opening the app, the reminders have ended all the same.
+	id = linked("unlinked and linked again")
+	upload(id, 30*day, DeliveryTelegram, -23*day)
+	if err := r.DeleteBot(ctx, id); err != nil {
+		t.Fatalf("DeleteBot: %v", err)
+	}
+	linkTestBot(t, r, id)
+	if err := r.LinkChat(ctx, id, "s", 7, now); err != nil {
+		t.Fatalf("LinkChat: %v", err)
+	}
+	want[id] = true
+
+	id = linked("switched to push since, a repeat still in Telegram")
+	upload(id, 30*day, DeliveryTelegram, -29*day)
+	upload(id, 10*day, DeliveryWebPush, -3*day)
+	if err := r.RescheduleRelayRefire(ctx, id, now.Add(time.Hour), "Time to take: X", "s:1", "1", 0); err != nil {
+		t.Fatalf("RescheduleRelayRefire: %v", err)
+	}
+
+	id = linked("unlinked")
+	upload(id, 30*day, DeliveryTelegram, -23*day)
+	if err := r.DeleteBot(ctx, id); err != nil {
+		t.Fatalf("DeleteBot: %v", err)
+	}
+
+	id = account("bot without a chat")
+	linkTestBot(t, r, id)
+	upload(id, 30*day, DeliveryTelegram, -23*day)
+
+	id = linked("reminders switched off")
+	upload(id, 30*day, DeliveryTelegram, -23*day)
+	upload(id, 20*day, DeliveryTelegram)
+
+	upload(linked("app open 4 days ago"), 4*day, DeliveryTelegram, 3*day)
+	upload(linked("queue still long"), 6*day, DeliveryTelegram, 6*day)
+	linked("never had a reminder")
+
+	id = linked("no upload since the stamp exists")
+	upload(id, 30*day, DeliveryTelegram, -day)
+	if _, err := r.db.ExecContext(ctx, `UPDATE sync_state SET last_schedule_unix = NULL, last_schedule_empty = NULL WHERE account_id = ?`, id); err != nil {
+		t.Fatalf("scrub stamp: %v", err)
+	}
+
+	if err := r.MarkStaleSyncWarned(ctx, first, now); err != nil {
+		t.Fatalf("MarkStaleSyncWarned: %v", err)
+	}
+	accounts, err := r.StaleTelegramAccounts(ctx, now, dryWithin)
+	if err != nil {
+		t.Fatalf("StaleTelegramAccounts: %v", err)
+	}
+	for _, a := range accounts {
+		if !want[a.AccountID] {
+			t.Errorf("%q must not get a Telegram notice", a.AccountID)
+		}
+		delete(want, a.AccountID)
+		if a.AccountID == first {
+			if exp := (StaleTelegramAccount{AccountID: first, LastSchedule: now.Add(-6 * day), LastReminder: now.Add(2 * day), LastWarned: now}); a != exp {
+				t.Errorf("got %+v, want %+v", a, exp)
+			}
+		} else if !a.LastWarned.IsZero() {
+			t.Errorf("%q: LastWarned = %v, want zero", a.AccountID, a.LastWarned)
+		}
+	}
+	for id := range want {
+		t.Errorf("%q gets no Telegram notice", id)
 	}
 }

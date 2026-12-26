@@ -1,0 +1,21 @@
+id: telegram-only-reminders-ask-to-open-app
+title: Telegram asks to open the app before its reminders run out
+platforms: [web, android, ios]
+preconditions:
+  - Telegram is linked, reminder delivery is "Telegram" or "Both", and a daily medicine is planned
+steps:
+  - Open the app once, then only press Confirm in Telegram for five weeks
+  - Open the app again
+  - Do the same with reminders switched off, with Telegram unlinked, with delivery "Push only", and with the bot blocked
+invariants:
+  - "From about the 5th day the chat gets \"Open Med Tracker to keep your reminders running. Taking doses here in Telegram doesn't plan new ones.\" once a day, after the 14th day once a week"
+  - It comes at about the time of the last reminder of the day (within an hour or so), without buttons
+  - After the app is opened it stops, and the reminders go on
+  - A dose not confirmed still repeats in Telegram as before
+  - Switched off, unlinked or "Push only", no such message comes to Telegram
+  - With the bot blocked, a device that allows notifications still gets the daily notice; after unblocking, the normal reminders come without linking again
+covered_by:
+  web: internal/cloudserver/relay_test.go#TestRelay_StaleSyncSweep_Telegram
+  android: internal/cloudserver/relay_test.go#TestRelay_StaleSyncSweep_Telegram  # the relay decides; the shell takes no part
+  ios: internal/cloudserver/relay_test.go#TestRelay_StaleSyncSweep_Telegram  # the relay decides; the shell takes no part
+source: [med-xpso]

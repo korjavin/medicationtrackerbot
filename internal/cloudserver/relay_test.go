@@ -231,6 +231,171 @@ func TestRelay_StaleSyncSweep(t *testing.T) {
 	}
 }
 
+// linkedDryAccount is an account with a linked chat and a push device whose app
+// was last open at lastOpen: one upload with a reminder a day, at the hour of
+// lastOpen+after, for 8 days (reminders.js MED_FORECAST_DAYS).
+func linkedDryAccount(t *testing.T, store *cloudstore.Repo, lastOpen time.Time, after time.Duration, delivery string) string {
+	t.Helper()
+	ctx := t.Context()
+	account, _ := setupInvite(t, store)
+	addBotRow(t, store, account.ID)
+	if err := store.LinkChat(ctx, account.ID, "secret", 100, lastOpen); err != nil {
+		t.Fatalf("LinkChat: %v", err)
+	}
+	if err := store.UpsertPushSubscription(ctx, account.ID, "https://push.example/"+account.ID, "p256dh", "auth", lastOpen); err != nil {
+		t.Fatalf("UpsertPushSubscription: %v", err)
+	}
+	var entries []cloudstore.ScheduledPushInput
+	for d := range 8 {
+		entries = append(entries, cloudstore.ScheduledPushInput{
+			FireAt: lastOpen.Add(after + time.Duration(d)*24*time.Hour), CT: []byte("ct"), Delivery: delivery, TGText: "Time to take: X",
+		})
+	}
+	if err := store.ReplaceSchedule(ctx, account.ID, entries, lastOpen); err != nil {
+		t.Fatalf("ReplaceSchedule: %v", err)
+	}
+	return account.ID
+}
+
+// TestRelay_StaleSyncSweep_Telegram pins bd med-xpso: with Telegram reminders
+// on, the dry-queue notice also goes to the chat, at the hour of the person's
+// own reminders: daily from day 5 to day 14 after the app was last open, then
+// every 7th day, until it is opened. The push goes daily at the same time,
+// whatever Telegram answers. Sweeps run twice an hour here, as after restarts.
+func TestRelay_StaleSyncSweep_Telegram(t *testing.T) {
+	lastOpen := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name     string
+		delivery string
+		err      error // *tgclient.apiError reads like this for a blocked bot; SendReminder returns it as is
+	}{
+		{"both", cloudstore.DeliveryBoth, nil},
+		{"telegram only", cloudstore.DeliveryTelegram, nil},
+		{"blocked bot", cloudstore.DeliveryBoth, errors.New("telegram api error 403: Forbidden: bot was blocked by the user")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			store := setupStore(t)
+			account := linkedDryAccount(t, store, lastOpen, 8*time.Hour, tc.delivery) // 20:00
+			push, tg := &fakeSender{}, &fakeTGSender{err: tc.err}
+			relay := NewRelay(store, push, tg, 0)
+			var tgDays, pushDays []int
+			sweep := func(now time.Time) {
+				relay.now = func() time.Time { return now }
+				p, m := len(push.sent), len(tg.sent)
+				relay.StaleSyncSweep(t.Context())
+				day := int(now.Sub(lastOpen.Truncate(24*time.Hour)) / (24 * time.Hour))
+				for range len(push.sent) - p {
+					pushDays = append(pushDays, day)
+				}
+				for range len(tg.sent) - m {
+					tgDays = append(tgDays, day)
+				}
+				if len(push.sent)+len(tg.sent) > p+m && now.Hour() != 20 {
+					t.Errorf("notice at %s, want the hour of the reminders (20:00)", now)
+				}
+			}
+			for now := lastOpen.Add(7 * time.Minute); now.Before(lastOpen.Add(36 * 24 * time.Hour)); now = now.Add(30 * time.Minute) {
+				sweep(now)
+			}
+			if got, want := fmt.Sprint(tgDays), "[5 6 7 8 9 10 11 12 13 14 21 28 35]"; got != want {
+				t.Errorf("telegram days = %s, want %s", got, want)
+			}
+			if len(pushDays) != 31 || pushDays[0] != 5 || pushDays[30] != 35 {
+				t.Errorf("push days = %v, want one on each of days 5 to 35", pushDays)
+			}
+			if tg.sent[0] != staleTelegramText || tg.callbacks[0] != "" {
+				t.Errorf("message = %q with callback %q, want the fixed text without buttons", tg.sent[0], tg.callbacks[0])
+			}
+
+			// The app is opened: a new upload, and silence.
+			opened := lastOpen.Add(36 * 24 * time.Hour)
+			if err := store.ReplaceSchedule(t.Context(), account, []cloudstore.ScheduledPushInput{
+				{FireAt: opened.Add(8 * time.Hour), CT: []byte("ct"), Delivery: tc.delivery, TGText: "Time to take: X"},
+			}, opened); err != nil {
+				t.Fatalf("ReplaceSchedule: %v", err)
+			}
+			tgDays, pushDays = nil, nil
+			for now := opened; now.Before(opened.Add(4 * 24 * time.Hour)); now = now.Add(time.Hour) {
+				sweep(now)
+			}
+			if len(tgDays)+len(pushDays) != 0 {
+				t.Errorf("after the app was opened: telegram %v, push %v, want none", tgDays, pushDays)
+			}
+		})
+	}
+}
+
+// The first sweeps after the deploy meet accounts that have been silent for a
+// year (bd med-xpso). Each gets one message within the week, at its own hour,
+// so they don't all go out at once. Without a Telegram sender the push rule
+// stays as it was.
+func TestRelay_StaleSyncSweep_TelegramFirstWeek(t *testing.T) {
+	store := setupStore(t)
+	deploy := time.Date(2026, 12, 26, 9, 30, 0, 0, time.UTC)
+	const accounts = 24
+	for i := range accounts {
+		linkedDryAccount(t, store, deploy.Add(-time.Duration(365+i%7)*24*time.Hour), time.Duration(i)*time.Hour, cloudstore.DeliveryTelegram)
+	}
+	push, tg := &fakeSender{}, &fakeTGSender{}
+	relay := NewRelay(store, push, tg, 0)
+	most := 0
+	for h := range 7 * 24 {
+		relay.now = func() time.Time { return deploy.Add(time.Duration(h) * time.Hour) }
+		before := len(tg.sent)
+		relay.StaleSyncSweep(t.Context())
+		most = max(most, len(tg.sent)-before)
+	}
+	got := map[string]int{}
+	for _, a := range tg.accounts {
+		got[a]++
+	}
+	if len(got) != accounts || len(tg.sent) != accounts {
+		t.Errorf("%d messages to %d accounts in the first week, want one to each of %d", len(tg.sent), len(got), accounts)
+	}
+	if most > 2 {
+		t.Errorf("one sweep sent %d messages, want them spread by hour", most)
+	}
+
+	noBot := &fakeSender{}
+	relay = NewRelay(store, noBot, nil, 0)
+	relay.now = func() time.Time { return deploy.Add(30 * 24 * time.Hour) }
+	relay.StaleSyncSweep(t.Context())
+	if len(noBot.sent) != accounts {
+		t.Errorf("without a telegram sender: %d pushes, want %d", len(noBot.sent), accounts)
+	}
+}
+
+func TestStaleNoticeDue(t *testing.T) {
+	at := time.Date(2026, 3, 10, 22, 30, 0, 0, time.UTC) // the notice time, day 9
+	base := cloudstore.StaleTelegramAccount{LastSchedule: at.Add(-9*24*time.Hour - time.Hour), LastReminder: at.Add(-48 * time.Hour)}
+	ahead := base
+	ahead.LastReminder = at.Add(48 * time.Hour)
+	for _, tc := range []struct {
+		name   string
+		a      cloudstore.StaleTelegramAccount
+		now    time.Time
+		warned time.Time
+		want   bool
+	}{
+		{"just before", base, at.Add(-time.Minute), time.Time{}, false},
+		{"at the time", base, at, time.Time{}, true},
+		{"last reminder still ahead", ahead, at, time.Time{}, true},
+		{"last reminder still ahead, too early", ahead, at.Add(-time.Minute), time.Time{}, false},
+		{"after a restart, past midnight", base, at.Add(119 * time.Minute), time.Time{}, true},
+		{"too late, into the night", base, at.Add(2 * time.Hour), time.Time{}, false},
+		{"this one already sent", base, at.Add(time.Hour), at.Add(time.Minute), false},
+		{"yesterday's sent late", base, at, at.Add(-22 * time.Hour), true},
+		{"pushed this morning by the old rule", base, at, at.Add(-20 * time.Hour), true},
+		{"pushed an hour ago by the old rule", base, at, at.Add(-time.Hour), false},
+	} {
+		tc.a.LastWarned = tc.warned
+		due, telegram := staleNoticeDue(tc.a, tc.now)
+		if due != tc.want || telegram != tc.want {
+			t.Errorf("%s: due %v, telegram %v, want %v", tc.name, due, telegram, tc.want)
+		}
+	}
+}
+
 // TestRelay_WakeInboxCoalescesABurst pins the coalescing half of the inbox wake
 // (bd med-5fo): repeated wakes inside the cooldown collapse to one push (a drain
 // is per-account, not per-message), and the window is per-account so one busy
@@ -470,6 +635,7 @@ func TestVAPIDSubjectFor(t *testing.T) {
 // fakeTGSender records every reminder the relay forwards to Telegram, and can
 // fail on demand so the "never wedge the queue" contract is observable.
 type fakeTGSender struct {
+	accounts  []string
 	sent      []string
 	callbacks []string
 	err       error
@@ -480,6 +646,7 @@ type fakeTGSender struct {
 }
 
 func (f *fakeTGSender) SendReminder(ctx context.Context, accountID, text, callbackStem string) (int64, error) {
+	f.accounts = append(f.accounts, accountID)
 	f.sent = append(f.sent, text)
 	f.callbacks = append(f.callbacks, callbackStem)
 	if f.err != nil {

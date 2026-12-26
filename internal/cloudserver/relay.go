@@ -168,6 +168,7 @@ type relayStore interface {
 	List(ctx context.Context, accountID string) ([]cloudstore.PushSubscription, error)
 	Disable(ctx context.Context, endpoint string) error
 	AccountsNeedingStaleSyncWarning(ctx context.Context, now time.Time, dryQueueWithin, warnCooldown time.Duration) ([]string, error)
+	StaleTelegramAccounts(ctx context.Context, now time.Time, dryQueueWithin time.Duration) ([]cloudstore.StaleTelegramAccount, error)
 	MarkStaleSyncWarned(ctx context.Context, accountID string, now time.Time) error
 	AccountVAPIDKeysByID(ctx context.Context, accountID string) (cloudstore.AccountVAPIDKeys, error)
 	BotByAccount(ctx context.Context, accountID string) (*cloudstore.TGBot, error)
@@ -497,12 +498,48 @@ func (rl *Relay) scheduleMedRefire(ctx context.Context, p cloudstore.ScheduledPu
 	}
 }
 
+// staleTelegramText is the dry-queue notice in Telegram (bd med-xpso): a fixed
+// sentence, never derived from account data.
+const staleTelegramText = "Open Med Tracker to keep your reminders running. Taking doses here in Telegram doesn't plan new ones."
+
+const (
+	// staleNoticeWindow is how long after the account's hour its notice may
+	// still go out: enough for the hourly sweep and a restart, too short to
+	// reach into the night. Missed, it waits for the next day.
+	staleNoticeWindow = 2 * time.Hour
+	// staleTelegramDailyDays: up to this day after the last upload Telegram
+	// gets the notice daily, then every 7th day until the app is opened.
+	staleTelegramDailyDays = 14
+)
+
+// staleNoticeDue decides one sweep for an account with Telegram reminders on.
+// Its notice time is once a day, at the time of day of its last planned
+// reminder. due: that time has just come and this day's notice has not gone out
+// (the 12 hours keep a warning from the hourly push rule off the same half
+// day). telegram: Telegram gets it too on this day. The days count from the
+// last upload to the notice time, so nothing but last_warned_unix is stored.
+func staleNoticeDue(a cloudstore.StaleTelegramAccount, now time.Time) (due, telegram bool) {
+	const day = 24 * time.Hour
+	since := now.Sub(a.LastReminder) % day
+	if since < 0 { // the last reminder is still ahead
+		since += day
+	}
+	at := now.Add(-since)
+	if since >= staleNoticeWindow || !a.LastWarned.Before(at.Add(-day/2)) {
+		return false, false
+	}
+	n := int(at.Sub(a.LastSchedule) / day)
+	return true, n <= staleTelegramDailyDays || n%7 == 0
+}
+
 // StaleSyncSweep sends the generic dry-queue warning to every account whose
-// scheduled-push queue is about to run dry — or already has — at most once per
-// warnCooldown per account. Exported so tests can drive it without waiting on
+// scheduled-push queue is about to run dry — or already has. With Telegram
+// reminders on, the notice goes to the devices and to Telegram together, at the
+// account's own hour (staleNoticeDue); every other account gets the push at
+// most once per warnCooldown. Exported so tests can drive it without waiting on
 // the hourly ticker.
 func (rl *Relay) StaleSyncSweep(ctx context.Context) {
-	now := time.Now().UTC()
+	now := rl.now().UTC()
 	// Piggy-backed on the same hourly tick: expire the tap addressing left on
 	// sent rows (med-kbpf). Nothing here depends on it, so a failure only logs.
 	if _, err := rl.store.ScrubSentPushIdentity(ctx, now.Add(-sentIdentityRetention)); err != nil {
@@ -514,16 +551,51 @@ func (rl *Relay) StaleSyncSweep(ctx context.Context) {
 		return
 	}
 
-	for _, accountID := range accountIDs {
-		subs, err := rl.store.List(ctx, accountID)
-		if err != nil {
-			slog.Error("push relay: list subscriptions for stale-sync warning", "accountID", accountID, "error", err)
+	// On an error (or with no sender) these accounts keep the push rule below.
+	var tgAccounts []cloudstore.StaleTelegramAccount
+	if rl.tg != nil {
+		if tgAccounts, err = rl.store.StaleTelegramAccounts(ctx, now, rl.dryQueueWarnWithin); err != nil {
+			slog.Error("push relay: list stale telegram accounts", "error", err)
+		}
+	}
+	onTelegram := make(map[string]bool, len(tgAccounts))
+	for _, a := range tgAccounts {
+		onTelegram[a.AccountID] = true
+		due, telegram := staleNoticeDue(a, now)
+		// The push goes first: a failed Telegram send must not cost it.
+		if !due || !rl.pushStaleWarning(ctx, a.AccountID) {
 			continue
 		}
+		if telegram {
+			// Logged and marked all the same: a blocked bot gets one try per
+			// notice, not one per sweep.
+			if _, err := rl.tg.SendReminder(ctx, a.AccountID, staleTelegramText, ""); err != nil {
+				slog.Error("push relay: telegram stale-sync warning", "accountID", a.AccountID, "error", err)
+			}
+		}
+		rl.markStaleWarned(ctx, a.AccountID, now)
+	}
+
+	for _, accountID := range accountIDs {
+		if !onTelegram[accountID] && rl.pushStaleWarning(ctx, accountID) {
+			rl.markStaleWarned(ctx, accountID, now)
+		}
+	}
+}
+
+// pushStaleWarning sends the dry-queue warning to every device of the account.
+// False: a lookup failed and nothing was sent; the next sweep tries again.
+func (rl *Relay) pushStaleWarning(ctx context.Context, accountID string) bool {
+	subs, err := rl.store.List(ctx, accountID)
+	if err != nil {
+		slog.Error("push relay: list subscriptions for stale-sync warning", "accountID", accountID, "error", err)
+		return false
+	}
+	if len(subs) > 0 {
 		keys, err := rl.store.AccountVAPIDKeysByID(ctx, accountID)
 		if err != nil {
 			slog.Error("push relay: load VAPID keys for stale-sync warning", "accountID", accountID, "error", err)
-			continue
+			return false
 		}
 		if keys.PublicKey == "" || keys.PrivateKey == "" {
 			slog.Warn("push relay: account has no VAPID keys, skipping stale-sync warning", "accountID", accountID)
@@ -532,10 +604,14 @@ func (rl *Relay) StaleSyncSweep(ctx context.Context) {
 				rl.send(ctx, sub, keys, staleSyncWarningPayload)
 			}
 		}
-		rl.sendNative(ctx, accountID, nativeKindDryQueue)
-		if err := rl.store.MarkStaleSyncWarned(ctx, accountID, now); err != nil {
-			slog.Error("push relay: mark stale-sync warned", "accountID", accountID, "error", err)
-		}
+	}
+	rl.sendNative(ctx, accountID, nativeKindDryQueue)
+	return true
+}
+
+func (rl *Relay) markStaleWarned(ctx context.Context, accountID string, now time.Time) {
+	if err := rl.store.MarkStaleSyncWarned(ctx, accountID, now); err != nil {
+		slog.Error("push relay: mark stale-sync warned", "accountID", accountID, "error", err)
 	}
 }
 
