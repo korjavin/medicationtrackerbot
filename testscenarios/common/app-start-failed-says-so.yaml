@@ -1,0 +1,18 @@
+id: app-start-failed-says-so
+title: An app that could not start says so and offers Reload, never an empty page
+platforms: [web, android, ios]
+preconditions:
+  - One of the app's scripts fails while the app starts
+steps:
+  - Open the app
+  - Tap Reload on the note
+invariants:
+  - 'Under the title Today a note says: "The app didn''t start. Reload to try again. If it happens again, don''t delete the app or its data: your records may be only on this device."'
+  - The note is the same with and without an account, online and offline, and has no close button
+  - The app never reloads by itself; only a tap on Reload does
+  - A failure after a section has opened shows no note over it
+covered_by:
+  web: web/static/js/tests/bootstrap.today-default.test.js#a start-up that breaks
+  android: manual
+  ios: manual
+source: [med-h3eh]

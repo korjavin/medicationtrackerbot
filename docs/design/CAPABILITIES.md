@@ -23,6 +23,7 @@ The code is the source of truth. File paths are relative to `web/`, and line num
   - **Offline banner** `#offline-banner` `.wg-banner--offline`: "Offline · showing saved data. New logs will sync." Code: `static/js/sync.js` `updateOfflineBanner`.
   - **Auth-expired banner** `.wg-banner--warn` with a "Re-authenticate" button. Code: `cloud/js/cloud-boot.js` `surfaceAuthExpired`.
   - **SW update banner** `.wg-banner--info`: "A new version is available. Later / Reload". Code: `cloud/js/update-check.js`.
+  - **Start-up failed note** (not a banner) `.wg-note--warn` under the Today title: "The app didn't start. …" with a primary Reload, only when no section ever opened. Code: `static/js/features/bootstrap.js` `startupFailed`.
   - **Toasts**: one `.wg-toast` stack above the tab bar (`SyncManager.showToast`, `safeToast(msg, type, { action })`). Row deletes go through `deleteWithUndo` (`core/utils.js`): optimistic remove + Undo toast, the delete runs when the toast closes.
   - **Legacy sync status bar and debug panel**. Code: `static/js/sync.js`.
 - **Dialogs** [NEW]: `safeAlert`, `safeConfirm`, `safePrompt`, `safeChoose` and `safeToast`.
