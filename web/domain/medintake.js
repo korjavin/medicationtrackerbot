@@ -528,7 +528,7 @@ export function adherencePct(counts, empty = null) {
 // `intakes` RAW with tombstones (recordsPort.listRaw). `forecast: false` skips
 // (c) — the history view. Rows sorted by (plannedAt, medId); stored rows keep
 // their stored ISO strings verbatim.
-const MAX_FORECAST_DAYS = 30;
+export const MAX_FORECAST_DAYS = 30;
 
 export function projectOccurrences({
   medications = [], intakes = [], tzPlan = null, timeZone, nowMs, fromMs = -Infinity, toMs = Infinity, forecast = true,
@@ -1506,8 +1506,7 @@ export function createIntakeDomain({ records, now, timeZone, via = 'app', onBoun
       const mins = Number(minutes);
       if (until == null && minutes != null && !(mins > 0)) throw badRequest('minutes must be positive');
       const endMs = until != null ? untilMs : nowMs + (minutes != null ? mins : DEFAULT_SNOOZE_MINUTES) * 60 * 1000;
-      // Within the reminder horizon (reminders.js MED_FORECAST_DAYS, 8 days for
-      // doses): an end beyond it would not fire.
+      // A snooze ends within a week, inside the reminder horizon (reminders.js).
       if (endMs > nowMs + 7 * DAY_MS) throw badRequest('a snooze ends within 7 days');
       snoozeIso = new Date(endMs).toISOString();
     }
