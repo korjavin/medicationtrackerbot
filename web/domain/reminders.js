@@ -62,6 +62,9 @@ export function isoWeekKey(day) {
 }
 
 const FORECAST_DAYS = 7;
+// One day more for doses (bd med-qlvo): the next weekly dose is over 7 x 24 h
+// away when this one is taken early or the clocks go back in between.
+const MED_FORECAST_DAYS = FORECAST_DAYS + 1;
 
 // trackerPeriodKey: the day/ISO-week/month a 'YYYY-MM-DD' falls in.
 function trackerPeriodKey(day, period) {
@@ -700,13 +703,13 @@ export function computeReminderHorizon({
   const entries = [];
 
   // The med rows are the open doses (openDoseRows) over the next
-  // FORECAST_DAYS. A snoozed dose (bd med-4j49) fires at its snooze end with its own slot's
+  // MED_FORECAST_DAYS. A snoozed dose (bd med-4j49) fires at its snooze end with its own slot's
   // callback, however long ago the slot was planned: the window reaches back
   // to the oldest slot whose snooze is still ahead.
   const fromMs = intakes.reduce((min, i) => (!i.deleted && Date.parse(i.snoozed_until) > now
     ? Math.min(min, Date.parse(i.scheduled_at)) : min), now);
   const targets = openDoseRows({
-    meds, medById, intakes, scheds, transitions, tzPlan, timeZone, cutMs, now, fromMs, toMs: now + FORECAST_DAYS * 86400000,
+    meds, medById, intakes, scheds, transitions, tzPlan, timeZone, cutMs, now, fromMs, toMs: now + MED_FORECAST_DAYS * 86400000,
   }).map((r) => ({
       medicationId: r.medId,
       medName: r.name,

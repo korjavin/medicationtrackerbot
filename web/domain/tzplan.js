@@ -88,11 +88,11 @@ function parseTimeStr(ts) {
 
 function formatLocal(ms, timeZone) {
   const parts = new Intl.DateTimeFormat('en-US', {
-    timeZone, hourCycle: 'h23', hour: '2-digit', minute: '2-digit', timeZoneName: 'short',
+    timeZone, weekday: 'short', month: 'short', day: 'numeric', hourCycle: 'h23', hour: '2-digit', minute: '2-digit', timeZoneName: 'short',
   }).formatToParts(new Date(ms));
   const map = {};
   for (const p of parts) map[p.type] = p.value;
-  return `${map.hour}:${map.minute} ${map.timeZoneName || ''}`.trim();
+  return `${map.weekday}, ${map.month} ${map.day}, ${map.hour}:${map.minute} ${map.timeZoneName || ''}`.trim();
 }
 
 // Ported from internal/domain/tzreschedule/engine.go:458 (buildNote).

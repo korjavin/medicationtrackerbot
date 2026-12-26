@@ -1,0 +1,20 @@
+id: reminder-clock-set-back
+title: Doses still ring after the phone's clock is set back
+platforms: [android]
+preconditions:
+  - Reminders are allowed and a dose has just rung
+  - The phone's automatic time is off
+steps:
+  - Set the clock back by 10 minutes, with another dose due before the time of the one that rang
+  - Do the same with 5 hours
+  - Close the app, set the clock 5 hours ahead until a dose rings, then set it right again
+  - Turn automatic time on again, so that the clock is corrected by a few seconds
+invariants:
+  - The next open dose rings at its new time, once, with the app open or closed
+  - A snoozed dose, an hourly repeat and an Undo on the Today widget ring as well
+  - A dose that has rung does not ring again within 30 minutes, also after a correction by seconds
+  - After the 5 hours, a dose that is still open rings again at its real time
+  - "Known limits: a dose due more than 5 s before Android tells the app of the change is missed; when the phone restarts after the change, or starts with a wrong clock that is corrected later, a dose that rang in the hour before can ring again; Snooze pressed in the shade before the change keeps its old time until the app has taken it over"
+covered_by:
+  android: manual  # partial: NotificationsTest aClockSetBackSilencesNoDoseAndRingsNoneTwiceWithinHalfAnHour covers the shell's rule; android/qa/scenarios/clock-set-back.mjs does the steps on an emulator; not covered: a real phone
+source: [med-wxc5]

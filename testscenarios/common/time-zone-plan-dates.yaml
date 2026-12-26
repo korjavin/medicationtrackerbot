@@ -1,0 +1,20 @@
+id: time-zone-plan-dates
+title: Every dose in a time zone plan shows its weekday and date
+platforms: [web, android, ios]
+preconditions:
+  - A medicine set to move to a new time zone in steps (strict or medium)
+steps:
+  - Move to a zone several hours away and accept the time zone change
+  - Read the steps on the time zone card on Today, before and after Apply
+invariants:
+  - Every step shows weekday and date beside its time, first on the clock of the new place, then on the old one
+  - When a step falls on different days in the two places, each time has its own day
+  - Before Apply, a step whose time has gone by says "already past"; after Apply it leaves the list and counts as done
+  - A plan made by an older app version shows the same
+  - The step note the assistant reads names weekday and date too, in plans made from this version on; older plans keep their note
+  - The planner's "review manually" remark stays on its step
+covered_by:
+  web: manual  # partial: web/static/js/tests/cloud.shim-contract.tz-plan.test.js pins the lines, web/static/js/tests/today.loader.test.js the mark on a page left open; missing: the whole way through Apply in a browser, a long plan scrolled to Apply
+  android: manual  # partial: same page code and tests as web; missing: a real phone moved to another zone
+  ios: manual  # partial: same as android
+source: [med-dyov]

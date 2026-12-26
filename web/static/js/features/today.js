@@ -3351,9 +3351,10 @@
             root.appendChild(callRow);
         }
 
-        // TZ-transition plan card (kit T2 tz card), actionable mode: first
-        // under the call row so Apply / Cancel is never below the fold
-        // (bd med-26gl). Mounts nothing when no plan awaits a decision.
+        // TZ-transition plan card (kit T2 tz card), actionable mode: always
+        // first under the call row (bd med-26gl). It lists every step, so a
+        // long plan can put Apply / Cancel below the fold: the page scrolls
+        // to them (bd med-dyov). Mounts nothing when no plan awaits a decision.
         const tzBanner = typeof window !== 'undefined' && window.TZPlanBanner
             && typeof window.TZPlanBanner.mountCard === 'function' ? window.TZPlanBanner : null;
         // While it awaits a decision its Apply is the view's one sun (bd

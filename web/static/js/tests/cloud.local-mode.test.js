@@ -2915,6 +2915,30 @@ describe('local-only mode anonymous trial opt-in (med-o7zq.16)', () => {
         expect(toBase()).toEqual([]);
     });
 
+    // bd med-vy29 — a full Android phone: this process has the list, the disk does not.
+    it('a host list the shell could not store is logged, still used now, and sent again at the next registration', async () => {
+        const { window } = env;
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        const sent = () => bridge.mock.calls.filter(([op]) => op === 'setEgressHosts').length;
+        const notStored = () => warn.mock.calls.filter(([text]) => String(text).includes('AI hosts not stored')).length;
+        try {
+            await window.apiCall('/api/settings/trial-consent', 'PATCH', { anon: true });
+            await window.CloudVault.trial.apply(); // an older shell and the iPhone answer without `saved`
+            expect(notStored()).toBe(0);
+            bridge.mockImplementation(async (op) => (op === 'setEgressHosts' ? { changed: false, saved: false } : null));
+            const before = sent();
+            await window.CloudVault.trial.apply();
+            expect(notStored()).toBe(1);
+            expect(await window.CloudVault.trial.status()).toMatchObject({ on: true });
+            bridge.mockImplementation(async (op) => (op === 'setEgressHosts' ? { changed: false, saved: true } : null));
+            await window.CloudVault.trial.apply();
+            expect(sent()).toBe(before + 2);
+            expect(notStored()).toBe(1);
+        } finally {
+            warn.mockRestore();
+        }
+    });
+
     // bd med-w6gx.48 — a changed consent text: the trial is off as if never
     // asked (no server of ours in the CSP), the offer shows the sheet again.
     it('after a consent text change the trial is off until Allow, which turns it back on', async () => {

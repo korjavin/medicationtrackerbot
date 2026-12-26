@@ -1,0 +1,21 @@
+id: settings-full-phone
+title: On a full phone the own AI service and the free trial are still there after a restart
+platforms: [android]
+preconditions:
+  - The app without an account, no free trial started yet
+  - The phone has no free space left
+steps:
+  - Enter the address and key of an own AI service in Settings, save, and end the app
+  - Open the app and check the key
+  - Start the free trial, end the app, open it and use the trial
+  - Erase the data on this phone
+invariants:
+  - The own AI service still works after the app was ended
+  - The free trial goes on after the app was ended; the app never says it was already used because of the full phone
+  - A trial that could not start on the full phone starts once there is room
+  - After the trial is switched off or a service is removed, the app no longer connects to it
+  - An erase that could not clear everything says it did not finish, and Try again with free space finishes it
+  - "Known limit: a phone that was already full when it got the version with the spare file can refuse to start the trial until there is room"
+covered_by:
+  android: manual  # partial: AttestFullPhoneTest; AppRestartTest theHostsOfAnOwnAiReachAFullPhonesDisk, aResetOnAFullPhoneIsDoneOnlyWhenTheSettingsAreGone; not covered: a real full phone, a real Play token, the page's half
+source: [med-vy29, med-ehnp]

@@ -1349,8 +1349,6 @@ svg.chart-svg {
 .wg-tz-plan-card__steps {
     margin: var(--space-sm) 0 0;
     padding-left: var(--space-lg);
-    max-height: 12em;
-    overflow-y: auto;
     font: 400 var(--wg-fs-xs)/1.5 var(--wg-font-ui);
     color: var(--wg-fg-2);
 }

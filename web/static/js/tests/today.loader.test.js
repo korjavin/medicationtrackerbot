@@ -26,6 +26,7 @@ const EMPTY_STATE_JS = path.join(REPO_ROOT, 'web/static/js/components/empty-stat
 const WG_ICONS_JS = path.join(REPO_ROOT, 'web/static/js/components/wg-icons.js');
 const WG_SPARKLINE_JS = path.join(REPO_ROOT, 'web/static/js/components/wg-sparkline.js');
 const TODAY_JS = path.join(REPO_ROOT, 'web/static/js/features/today.js');
+const TZ_PLAN_BANNER_JS = path.join(REPO_ROOT, 'web/static/js/features/tz-plan-banner.js');
 const TODAY_LOADER_JS = path.join(REPO_ROOT, 'web/static/js/features/today-loader.js');
 
 const FEATURES_MED_ONLY = {
@@ -710,6 +711,39 @@ describe('Today loader — features/today-loader.js', () => {
             await painted;
 
             expect(renderToday).toHaveBeenCalledTimes(1);
+        });
+
+        // bd med-dyov: a time zone plan waiting for Apply marks a step whose
+        // time went by while the page stayed open, without reading the plan again.
+        it.each(['minute tick', 'page visible again'])('a time zone plan left open marks the step that has passed: %s', async (way) => {
+            const at = (min) => new Date(Date.now() + min * 60_000).toISOString();
+            const step = (n, min) => ({ medication_id: 1, med_name: 'Metformin', step_number: n, scheduled_at: at(min), note: '' });
+            const plan = { id: 1, status: 'PENDING_APPROVAL', old_tz: 'America/New_York', new_tz: 'Asia/Tokyo', created_at: at(-60) };
+            window.apiCall = vi.fn(async (url) => (url === '/api/tz-plan/current' ? { plan, steps: [step(1, 30), step(2, 600)] } : null));
+            window.eval(fs.readFileSync(TZ_PLAN_BANNER_JS, 'utf8'));
+            await window.TZPlanBanner.refresh();
+            const { tick, renderToday, nextRender } = await loadAndCaptureTick();
+            const marks = () => [...env.document.querySelectorAll('#today-content .wg-tz-plan-card__steps li')].map((li) => li.textContent.endsWith('already past'));
+            const planReads = () => window.apiCall.mock.calls.filter(([url]) => url === '/api/tz-plan/current').length;
+            expect(marks()).toEqual([false, false]);
+
+            const realNow = window.Date.now;
+            window.Date.now = () => realNow() + 45 * 60_000;
+            if (way === 'page visible again') {
+                Object.defineProperty(env.document, 'hidden', { value: true, configurable: true });
+                tick();
+                await new Promise((r) => setTimeout(r, 0));
+                expect(renderToday).not.toHaveBeenCalled();
+                expect(marks()).toEqual([false, false]);
+                Object.defineProperty(env.document, 'hidden', { value: false, configurable: true });
+            }
+            const painted = nextRender();
+            if (way === 'minute tick') tick();
+            else env.document.dispatchEvent(new window.Event('visibilitychange'));
+            await painted;
+
+            expect(marks()).toEqual([true, false]);
+            expect(planReads()).toBe(1);
         });
     });
 
