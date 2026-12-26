@@ -12,8 +12,8 @@ ALTER TABLE sync_state ADD COLUMN last_schedule_tg_upload_unix INTEGER;
 -- Filled once from the rows still there, sent or not. Only a client row due
 -- after the last upload is surely that upload's: an upload deletes the older
 -- plan's later rows. If the plan's last reminder was cancelled before, its last
--- one still on file counts. A chat linked (or started again) after that upload may be a new link,
--- and linking alone must not revive an old plan. Where either is unknown the
+-- one still on file counts. A chat linked (or started again) after that upload, or in the same second,
+-- may be a new link, and linking alone must not revive an old plan. Where either is unknown the
 -- value stays NULL, and the push rule applies.
 -- The index is for this UPDATE only (without it every account reads the whole
 -- table before the server listens); kept, it slows the hourly stale query.
@@ -26,7 +26,7 @@ UPDATE sync_state SET last_schedule_tg_fire_unix = (
     ORDER BY p.fire_at_unix DESC, p.delivery IN ('telegram', 'both') DESC LIMIT 1)
 WHERE last_schedule_empty = 0
   AND EXISTS (SELECT 1 FROM tg_bots b WHERE b.account_id = sync_state.account_id
-              AND b.chat_id IS NOT NULL AND b.linked_at_unix <= sync_state.last_schedule_unix);
+              AND b.chat_id IS NOT NULL AND b.linked_at_unix < sync_state.last_schedule_unix);
 UPDATE sync_state SET last_schedule_tg_upload_unix = last_schedule_unix
 WHERE last_schedule_tg_fire_unix IS NOT NULL;
 DROP INDEX tmp_041_scheduled_pushes;

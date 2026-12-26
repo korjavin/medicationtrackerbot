@@ -63,22 +63,23 @@ func TestMigration041_FillsFromTheLastPlanOnly(t *testing.T) {
 		want          string
 		linked        any // chat linked at; no bot row when nil
 	}{
-		{"telegram", upload, 0, []row{{9_000, "telegram", "client"}, {11_000, "telegram", "client"}, {12_000, "telegram", "client"}}, "12000/10000", upload},
-		{"both", upload, 0, []row{{12_000, "both", "client"}}, "12000/10000", upload},
-		{"push only, Telegram before", upload, 0, []row{{9_000, "telegram", "client"}, {12_000, "webpush", "client"}}, "NULL/NULL", upload},
-		{"empty plan, Telegram before", upload, 1, []row{{9_000, "telegram", "client"}}, "NULL/NULL", upload},
-		{"only reminder cancelled, an older plan's row left", upload, 0, []row{{9_999, "telegram", "client"}}, "NULL/NULL", upload},
-		{"only reminder cancelled, no row left", upload, 0, nil, "NULL/NULL", upload},
-		{"only reminder due when the plan arrived", upload, 0, []row{{upload, "telegram", "client"}}, "NULL/NULL", upload},
-		{"only a relay repeat after the upload", upload, 0, []row{{12_000, "telegram", "relay_refire"}}, "NULL/NULL", upload},
-		{"no upload on record, old rows", nil, nil, []row{{12_000, "telegram", "client"}}, "NULL/NULL", upload},
-		{"Telegram and push at the last time", upload, 0, []row{{12_000, "telegram", "client"}, {12_000, "webpush", "client"}}, "12000/10000", upload},
-		{"push only after the last Telegram reminder", upload, 0, []row{{11_000, "telegram", "client"}, {12_000, "webpush", "client"}}, "NULL/NULL", upload},
-		{"last reminder cancelled, the one before it sent", upload, 0, []row{{11_000, "telegram", "client"}}, "11000/10000", upload},
-		{"last reminder cancelled, a push-only one left", upload, 0, []row{{10_500, "telegram", "client"}, {11_000, "webpush", "client"}}, "NULL/NULL", upload},
+		{"telegram", upload, 0, []row{{9_000, "telegram", "client"}, {11_000, "telegram", "client"}, {12_000, "telegram", "client"}}, "12000/10000", upload - 1},
+		{"both", upload, 0, []row{{12_000, "both", "client"}}, "12000/10000", upload - 1},
+		{"push only, Telegram before", upload, 0, []row{{9_000, "telegram", "client"}, {12_000, "webpush", "client"}}, "NULL/NULL", upload - 1},
+		{"empty plan, Telegram before", upload, 1, []row{{9_000, "telegram", "client"}}, "NULL/NULL", upload - 1},
+		{"only reminder cancelled, an older plan's row left", upload, 0, []row{{9_999, "telegram", "client"}}, "NULL/NULL", upload - 1},
+		{"only reminder cancelled, no row left", upload, 0, nil, "NULL/NULL", upload - 1},
+		{"only reminder due when the plan arrived", upload, 0, []row{{upload, "telegram", "client"}}, "NULL/NULL", upload - 1},
+		{"only a relay repeat after the upload", upload, 0, []row{{12_000, "telegram", "relay_refire"}}, "NULL/NULL", upload - 1},
+		{"no upload on record, old rows", nil, nil, []row{{12_000, "telegram", "client"}}, "NULL/NULL", upload - 1},
+		{"Telegram and push at the last time", upload, 0, []row{{12_000, "telegram", "client"}, {12_000, "webpush", "client"}}, "12000/10000", upload - 1},
+		{"push only after the last Telegram reminder", upload, 0, []row{{11_000, "telegram", "client"}, {12_000, "webpush", "client"}}, "NULL/NULL", upload - 1},
+		{"last reminder cancelled, the one before it sent", upload, 0, []row{{11_000, "telegram", "client"}}, "11000/10000", upload - 1},
+		{"last reminder cancelled, a push-only one left", upload, 0, []row{{10_500, "telegram", "client"}, {11_000, "webpush", "client"}}, "NULL/NULL", upload - 1},
 		{"not linked", upload, 0, []row{{12_000, "telegram", "client"}}, "NULL/NULL", nil},
 		{"linked again after the upload", upload, 0, []row{{12_000, "telegram", "client"}}, "NULL/NULL", upload + 1},
-		{"never uploaded", nil, nil, nil, "NULL/NULL", upload},
+		{"linked in the second of the upload", upload, 0, []row{{12_000, "telegram", "client"}}, "NULL/NULL", upload},
+		{"never uploaded", nil, nil, nil, "NULL/NULL", upload - 1},
 	}
 	for _, tc := range cases {
 		if _, err := d.ExecContext(t.Context(), `INSERT INTO sync_state (account_id, last_schedule_unix, last_schedule_empty) VALUES (?, ?, ?)`, tc.name, tc.upload, tc.empty); err != nil {
