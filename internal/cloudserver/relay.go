@@ -372,6 +372,16 @@ func (rl *Relay) Tick(ctx context.Context) {
 		if tgSent && marked {
 			rl.scheduleMedRefire(ctx, p, tgMessageID)
 		}
+
+		// Best-effort: delete the prior message in this chain so exactly one live
+		// reminder remains. A failed delete (already gone / >48h old) never aborts.
+		// Last, because it can take as long as the client's timeout: a tap on the
+		// new message counts only once its id is on file (med-f4qe).
+		if tgSent && p.SupersedesMessageID != 0 {
+			if err := rl.tg.DeleteReminder(ctx, p.AccountID, p.SupersedesMessageID); err != nil {
+				slog.Warn("push relay: delete superseded reminder", "accountID", p.AccountID, "error", err)
+			}
+		}
 	}
 }
 
@@ -468,13 +478,6 @@ func (rl *Relay) sendTelegram(ctx context.Context, p cloudstore.ScheduledPush) (
 	if err != nil {
 		slog.Error("push relay: telegram send", "accountID", p.AccountID, "error", err)
 		return 0, false
-	}
-	// Best-effort: delete the prior message in this chain so exactly one live
-	// reminder remains. A failed delete (already gone / >48h old) never aborts.
-	if p.SupersedesMessageID != 0 {
-		if err := rl.tg.DeleteReminder(ctx, p.AccountID, p.SupersedesMessageID); err != nil {
-			slog.Warn("push relay: delete superseded reminder", "accountID", p.AccountID, "error", err)
-		}
 	}
 	return newID, true
 }

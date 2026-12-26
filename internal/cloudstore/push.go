@@ -559,7 +559,7 @@ func applyChains(ctx context.Context, tx storedb.TX, accountID string, entries [
 func liveMessageID(ctx context.Context, tx storedb.TX, accountID, stem string) (int64, error) {
 	var id int64
 	err := tx.QueryRowContext(ctx,
-		`SELECT COALESCE(MAX(CASE WHEN sent_at_unix IS NULL THEN supersedes_message_id ELSE tg_message_id END), 0)
+		`SELECT MAX(0, COALESCE(MAX(CASE WHEN sent_at_unix IS NULL THEN supersedes_message_id ELSE tg_message_id END), 0))
 		 FROM scheduled_pushes WHERE account_id = ? AND tg_callback = ?`,
 		accountID, stem).Scan(&id)
 	return id, err
@@ -616,7 +616,7 @@ func (r *Repo) DueScheduledPushes(ctx context.Context, now time.Time) ([]Schedul
 // addressing, not its content — the callback is the slot instant already stored
 // in fire_at_unix, and the med ids are opaque numbers. A Confirm tapped on
 // yesterday evening's message this morning is answered from this sent row
-// (MedIDsForCallback), long after the re-fire chain ended; without them that tap
+// (MedIDsForMessage), long after the re-fire chain ended; without them that tap
 // would resolve to nothing (med-kbpf). ScrubSentPushIdentity drops them once
 // they are too old to be tapped. ct/tg_text are NOT NULL, so they clear to empty
 // rather than SQL NULL.
@@ -637,7 +637,8 @@ func (r *Repo) MarkPushSent(ctx context.Context, id int64, sentAt time.Time, tgM
 // (accountID, tgCallback) — the one live reminder message for that stem — or 0
 // when nothing is on file. It reads a PENDING re-fire's supersedes_message_id
 // (the message that re-fire would have deleted when it fired) and a SENT row's
-// own tg_message_id, and takes the max of both.
+// own tg_message_id, and takes the max of both. A receipt's negative id
+// (ForgetSentMessage) counts as nothing.
 //
 // Sent rows keep their addressing for sentIdentityRetention (MarkPushSent leaves
 // tg_callback alone), so this still resolves after the re-fire chain has ended.
@@ -648,7 +649,7 @@ func (r *Repo) MarkPushSent(ctx context.Context, id int64, sentAt time.Time, tgM
 func (r *Repo) LastReminderMessageID(ctx context.Context, accountID, tgCallback string) (int64, error) {
 	var id int64
 	err := r.db.QueryRowContext(ctx,
-		`SELECT COALESCE(MAX(CASE WHEN sent_at_unix IS NULL THEN supersedes_message_id ELSE tg_message_id END), 0)
+		`SELECT MAX(0, COALESCE(MAX(CASE WHEN sent_at_unix IS NULL THEN supersedes_message_id ELSE tg_message_id END), 0))
 		 FROM scheduled_pushes WHERE account_id = ? AND tg_callback = ?`,
 		accountID, tgCallback).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -657,16 +658,18 @@ func (r *Repo) LastReminderMessageID(ctx context.Context, accountID, tgCallback 
 	return id, err
 }
 
-// ForgetSentMessage zeroes tg_message_id on the sent row(s) that delivered
+// ForgetSentMessage negates tg_message_id on the sent row(s) that delivered
 // messageID for (accountID, tgCallback). A Confirm tap rewrites that message
 // into the static receipt and drops its buttons, so it is no longer a live
 // reminder: LastReminderMessageID must not hand it out for deletion (med-ru2e).
+// Negated, not zeroed: a repeated tap on it must still find the medicines it
+// named (MedIDsForMessage, med-f4qe).
 func (r *Repo) ForgetSentMessage(ctx context.Context, accountID, tgCallback string, messageID int64) error {
 	if messageID == 0 {
 		return nil
 	}
 	_, err := r.db.ExecContext(ctx,
-		`UPDATE scheduled_pushes SET tg_message_id = 0 WHERE account_id = ? AND tg_callback = ? AND tg_message_id = ? AND sent_at_unix IS NOT NULL`,
+		`UPDATE scheduled_pushes SET tg_message_id = -tg_message_id WHERE account_id = ? AND tg_callback = ? AND tg_message_id = ? AND sent_at_unix IS NOT NULL`,
 		accountID, tgCallback, messageID)
 	return err
 }
@@ -749,16 +752,17 @@ func (r *Repo) RescheduleRelayRefire(ctx context.Context, accountID string, fire
 }
 
 // MedIDsForMessage returns the medication ids of the SENT row that delivered
-// Telegram message messageID under tgCallback — the exact reminder tapped. A
+// Telegram message messageID under tgCallback — the exact reminder tapped, a
+// confirmed one too (its id is negative, see ForgetSentMessage). A
 // slot can hold several rows with different ids at once (a snooze-end reminder
 // beside a narrowed re-fire, med-4j49), so the message pins the identity; ""
-// (no error) when no sent row matches and the caller falls back to
-// MedIDsForCallback.
+// (no error) when no sent row matches: then the message is unknown, and any
+// guess from the slot's other rows could log another medicine's dose (med-f4qe).
 func (r *Repo) MedIDsForMessage(ctx context.Context, accountID, tgCallback string, messageID int64) (string, error) {
 	var ids string
 	err := r.db.QueryRowContext(ctx,
-		`SELECT tg_med_ids FROM scheduled_pushes WHERE account_id = ? AND tg_callback = ? AND tg_message_id = ? AND sent_at_unix IS NOT NULL AND tg_med_ids <> '' ORDER BY id DESC LIMIT 1`,
-		accountID, tgCallback, messageID).Scan(&ids)
+		`SELECT tg_med_ids FROM scheduled_pushes WHERE account_id = ? AND tg_callback = ? AND tg_message_id IN (?, -?) AND sent_at_unix IS NOT NULL AND tg_med_ids <> '' ORDER BY id DESC LIMIT 1`,
+		accountID, tgCallback, messageID, messageID).Scan(&ids)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
@@ -848,23 +852,6 @@ func (r *Repo) RetargetDueClientPush(ctx context.Context, accountID, tgCallback,
 			tgText, tgMedIDs, accountID, PushOriginClient, tgCallback, storedb.TimeToUnix(upTo))
 		return err
 	})
-}
-
-// MedIDsForCallback returns the comma-separated medication ids stored on the most
-// recent row for (accountID, tgCallback) — the reminder the user is tapping. That
-// is the pending re-fire the relay armed after the send while the chain is alive,
-// and the sent row itself once it has ended: MarkPushSent keeps the addressing,
-// and ScrubSentPushIdentity only drops it past the retention window. Empty string
-// (no error) when nothing is on file (med-kbpf).
-func (r *Repo) MedIDsForCallback(ctx context.Context, accountID, tgCallback string) (string, error) {
-	var ids string
-	err := r.db.QueryRowContext(ctx,
-		`SELECT tg_med_ids FROM scheduled_pushes WHERE account_id = ? AND tg_callback = ? AND tg_med_ids <> '' ORDER BY id DESC LIMIT 1`,
-		accountID, tgCallback).Scan(&ids)
-	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
-	}
-	return ids, err
 }
 
 // ClearRelayRefires drops ALL pending (unsent) relay re-fires for accountID.

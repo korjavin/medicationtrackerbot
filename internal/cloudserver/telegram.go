@@ -2048,7 +2048,7 @@ const (
 	callbackAckRetry   = "Couldn't save that just now — please tap again."
 	// Shown as an alert the user closes (at most 200 characters), for a med tap
 	// with no medication ids on file.
-	callbackAckOutOfDate = "This reminder is out of date, so nothing was saved. Open the app to check this dose."
+	callbackAckOutOfDate = "Nothing added by this tap. Check your log in the app."
 )
 
 // answerCallback acknowledges a tap: a toast, or with alert a window the user
@@ -2119,14 +2119,12 @@ func (t *TelegramAPI) handleCallbackQuery(w http.ResponseWriter, r *http.Request
 	// ref IS the account id (see BotByWebhookRef). Read the identity BEFORE any
 	// cancel below deletes the row that holds it.
 	// The tapped message's own sent row first (med-4j49): a slot can hold rows
-	// naming different doses at once.
+	// naming different doses at once. No row, no guess: the slot's other rows
+	// can be another medicine's (med-f4qe).
 	var medIDs string
 	var err error
 	if messageID != 0 {
 		medIDs, err = t.store.MedIDsForMessage(r.Context(), ref, stem, messageID)
-	}
-	if err == nil && medIDs == "" {
-		medIDs, err = t.store.MedIDsForCallback(r.Context(), ref, stem)
 	}
 	if err != nil {
 		// A store error is NOT "no row": sealing an id-less event would make the
@@ -2140,9 +2138,10 @@ func (t *TelegramAPI) handleCallbackQuery(w http.ResponseWriter, r *http.Request
 	}
 	if medIDs == "" {
 		// The lookup worked and no row names a dose (swept after 48 h, or cleared
-		// by an unlink): nothing can be recorded, so the repeats and the message
-		// stay as they are. No event either: the drain would apply nothing and
-		// only rewrite the message (med-w6gx.61).
+		// by an unlink), or no row has this message's id (med-f4qe): nothing can
+		// be recorded, so the repeats and the message stay as they are. No event
+		// either: the drain would apply nothing and only rewrite the message
+		// (med-w6gx.61).
 		slog.Info("telegram callback: no medication ids on file, nothing saved", "ref", ref)
 		t.answerCallback(r.Context(), ref, bot, cq, callbackAckOutOfDate, true)
 		w.WriteHeader(http.StatusOK)

@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -1255,11 +1256,11 @@ func linkedBotTap(t *testing.T, tg *recordingTG) tapFixture {
 }
 
 // seedSent files the sent row a med tap on slot 1767225600 resolves its
-// medication ids from. No message id: the tap falls back to the stem.
+// medication ids from: message 9, the one callbackUpdate taps.
 func (f tapFixture) seedSent(t *testing.T, medIDs string) {
 	t.Helper()
 	if _, err := f.db.ExecContext(t.Context(),
-		`INSERT INTO scheduled_pushes (account_id, fire_at_unix, ct, delivery, tg_callback, tg_med_ids, sent_at_unix) VALUES (?, ?, X'', 'telegram', 's:1767225600', ?, ?)`,
+		`INSERT INTO scheduled_pushes (account_id, fire_at_unix, ct, delivery, tg_callback, tg_med_ids, tg_message_id, sent_at_unix) VALUES (?, ?, X'', 'telegram', 's:1767225600', ?, 9, ?)`,
 		f.accountID, time.Now().Unix(), medIDs, time.Now().Unix()); err != nil {
 		t.Fatalf("seed sent reminder: %v", err)
 	}
@@ -1348,53 +1349,30 @@ func TestChildWebhook_CallbackQuerySealsEventToMailbox(t *testing.T) {
 	}
 }
 
-// Telegram omits the Message object on a callback_query for a message too old to
-// edit. The handler must not nil-panic on cq.Message and must seal the event with
-// message_id 0 — the confirm still records; the drain-time edit is a safe no-op.
+// The Message object is optional on a callback_query. Without it nothing says
+// which reminder was tapped: no nil-panic, nothing queued, and the person is told
+// (med-f4qe).
 func TestChildWebhook_CallbackQueryWithoutMessage(t *testing.T) {
 	tg := newRecordingTG(t)
 	f := linkedBotTap(t, tg)
 	f.seedSent(t, "1")
-	privRaw := publishInboxKey(t, f.store, f.accountID)
+	publishInboxKey(t, f.store, f.accountID)
 
-	// callback_query with NO "message" field (cq.Message == nil). In a private
-	// chat the user's id (Bot API CallbackQuery.from) is the chat's id.
+	// In a private chat the user's id (Bot API CallbackQuery.from) is the chat's id.
 	update := `{"update_id":3,"callback_query":{"id":"cbq-nomsg","data":"s:1767225600:confirm","from":{"id":12345}}}`
-	rec := postWebhook(t, f.top, f.childPath, f.secret, update)
-	if rec.Code != http.StatusOK {
+	if rec := postWebhook(t, f.top, f.childPath, f.secret, update); rec.Code != http.StatusOK {
 		t.Fatalf("callback webhook status = %d, body %q", rec.Code, rec.Body.String())
 	}
-
-	events, err := f.store.ListInboxEvents(t.Context(), f.accountID, 10)
-	if err != nil {
-		t.Fatalf("ListInboxEvents: %v", err)
+	if n := inboxCount(t, f.store, f.accountID); n != 0 {
+		t.Errorf("queued %d events, want 0", n)
 	}
-	if len(events) != 1 {
-		t.Fatalf("queued %d events, want 1", len(events))
-	}
-	opened, err := openInbox(privRaw, f.accountID, events[0].CT)
-	if err != nil {
-		t.Fatalf("openInbox: %v", err)
-	}
-	var got intakeSlotEvent
-	if err := json.Unmarshal(opened, &got); err != nil {
-		t.Fatalf("unmarshal sealed event: %v", err)
-	}
-	if got.MessageID != 0 {
-		t.Errorf("message_id = %d, want 0 (cq.Message absent)", got.MessageID)
-	}
-	if got.SlotUnix != 1767225600 || got.Action != tgclient.CallbackActionConfirm {
-		t.Errorf("sealed event = %+v", got)
-	}
-	// messageID 0 → no immediate message edit (there is no message to rewrite),
-	// but the event is still sealed and the tap answered.
 	tg.mu.Lock()
 	defer tg.mu.Unlock()
 	if len(tg.mu.edits) != 0 {
-		t.Errorf("editMessageText calls = %d, want 0 when cq.Message absent: %v", len(tg.mu.edits), tg.mu.edits)
+		t.Errorf("edits = %v, want none", tg.mu.edits)
 	}
-	if len(tg.mu.answered) != 1 {
-		t.Errorf("answered %d taps, want 1 (toast-only fallback)", len(tg.mu.answered))
+	if len(tg.mu.answered) != 1 || !strings.Contains(tg.mu.answered[0], callbackAckOutOfDate) {
+		t.Errorf("answered = %v, want the nothing-added alert", tg.mu.answered)
 	}
 }
 
@@ -1461,8 +1439,8 @@ func TestChildWebhook_MedSnoozeSchedulesRelayRefire(t *testing.T) {
 	publishInboxKey(t, f.store, f.accountID)
 
 	before := time.Now().UTC()
-	// The live chain (the re-fire the relay armed after the send) is where the tap
-	// reads the reminder's med identity from.
+	// The sent reminder, and the repeat the relay armed after it.
+	f.seedSent(t, "2,9")
 	if err := f.store.RescheduleRelayRefire(t.Context(), f.accountID, before.Add(time.Hour), "Time to take (2)", "s:1767225600", "2,9", 0); err != nil {
 		t.Fatalf("seed pending re-fire: %v", err)
 	}
@@ -1491,7 +1469,7 @@ func TestChildWebhook_MedSnoozeSchedulesRelayRefire(t *testing.T) {
 	}
 	// med-kbpf: the snooze re-fire keeps the identity, so a Confirm on it resolves.
 	if rf.TGMedIDs != "2,9" {
-		t.Errorf("re-fire tg_med_ids = %q, want \"2,9\" carried from the live chain", rf.TGMedIDs)
+		t.Errorf("re-fire tg_med_ids = %q, want \"2,9\" carried from the tapped reminder", rf.TGMedIDs)
 	}
 	if len(rf.CT) != 0 {
 		t.Errorf("re-fire must carry no ciphertext (relay stays blind), got %d bytes", len(rf.CT))
@@ -1876,7 +1854,8 @@ func TestChildWebhook_ListensOnlyToLinkedChat(t *testing.T) {
 		{"edited message", message("edited_message", `"text":"/bp 128 84"`), 0, 0, 0},
 		{"channel post", message("channel_post", `"text":"/bp 128 84"`), 0, 0, 0},
 		{"med tap", tap("s:1767225600:confirm"), 0, 1, 1},
-		{"med tap without message", oldTap("s:1767225600:confirm"), 0, 1, 1},
+		// Nothing says which reminder it was (med-f4qe).
+		{"med tap without message", oldTap("s:1767225600:confirm"), 0, 1, 0},
 		{"workout tap", tap("w:6:20260720:snooze1h"), 0, 1, 1},
 		{"workout tap without message", oldTap("w:6:20260720:snooze1h"), 0, 1, 1},
 		{"measure tap", tap("bp:1767225600:skip"), 0, 1, 1},
@@ -1946,6 +1925,7 @@ func TestChildWebhook_ListensOnlyToLinkedChat(t *testing.T) {
 			if err := f.store.LinkChat(t.Context(), f.accountID, f.secret, 12345, time.Now().UTC()); err != nil {
 				t.Fatalf("LinkChat: %v", err)
 			}
+			f.seedSent(t, "1") // sent since: linking forgets earlier message ids
 			if rec := postWebhook(t, f.top, f.childPath, f.secret, k.update(linked)); rec.Code != http.StatusOK {
 				t.Fatalf("linked chat: status = %d", rec.Code)
 			}
@@ -1962,7 +1942,6 @@ func TestChildWebhook_ListensOnlyToLinkedChat(t *testing.T) {
 	t.Run("linked group", func(t *testing.T) {
 		tg := newRecordingTG(t)
 		f := linkedBotTap(t, tg)
-		f.seedSent(t, "1")
 		publishInboxKey(t, f.store, f.accountID)
 		if _, err := f.db.ExecContext(t.Context(), `UPDATE tg_bots SET chat_id = NULL, linked_at_unix = NULL`); err != nil {
 			t.Fatalf("clear link: %v", err)
@@ -1975,6 +1954,9 @@ func TestChildWebhook_ListensOnlyToLinkedChat(t *testing.T) {
 		} {
 			if rec := postWebhook(t, f.top, f.childPath, f.secret, u); rec.Code != http.StatusOK {
 				t.Fatalf("update %d: status = %d", i, rec.Code)
+			}
+			if i == 0 {
+				f.seedSent(t, "1") // sent since the /start linked the group
 			}
 		}
 		if n := inboxCount(t, f.store, f.accountID); n != 2 {
@@ -3481,9 +3463,7 @@ func TestChildWebhook_MedTapSealsMedicationIdentity(t *testing.T) {
 	f := linkedBotTap(t, tg)
 	privRaw := publishInboxKey(t, f.store, f.accountID)
 
-	if err := f.store.RescheduleRelayRefire(t.Context(), f.accountID, time.Now().UTC().Add(time.Hour), "Time to take (2)", "s:1767225600", "2,9", 0); err != nil {
-		t.Fatalf("seed pending re-fire: %v", err)
-	}
+	f.seedSent(t, "2,9")
 	if rec := postWebhook(t, f.top, f.childPath, f.secret, callbackUpdate("s:1767225600:confirm", 12345)); rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body %q", rec.Code, rec.Body.String())
 	}
@@ -3588,7 +3568,7 @@ func TestChildWebhook_MedTapWithoutIdentitySavesNothing(t *testing.T) {
 				if err := json.Unmarshal([]byte(tg.mu.answered[0]), &got); err != nil {
 					t.Fatalf("decode answer: %v", err)
 				}
-				if got.Text != "This reminder is out of date, so nothing was saved. Open the app to check this dose." || !got.Alert {
+				if got.Text != "Nothing added by this tap. Check your log in the app." || !got.Alert {
 					t.Errorf("answer = %+v, want the out-of-date text as an alert", got)
 				}
 			})
@@ -3831,5 +3811,213 @@ func TestChildWebhook_MedConfirmForgetsSentMessage(t *testing.T) {
 	}
 	if id, err := f.store.LastReminderMessageID(ctx, f.accountID, stem); err != nil || id != 0 {
 		t.Fatalf("LastReminderMessageID after confirm = %d, %v; want 0", id, err)
+	}
+}
+
+// med-f4qe: two reminders of one slot name different medicines. A repeated tap on
+// the older one, or Telegram delivering the tap again, still means the older
+// one's medicine: the slot's newest row must not lend it another.
+func TestChildWebhook_RepeatedTapKeepsItsOwnMedicine(t *testing.T) {
+	for _, action := range []string{"confirm", "snooze"} {
+		t.Run(action, func(t *testing.T) {
+			f := linkedBotTap(t, newRecordingTG(t))
+			priv := publishInboxKey(t, f.store, f.accountID)
+			for _, row := range []struct {
+				medID     string
+				messageID int64
+			}{{"1", 9}, {"2", 10}} {
+				if _, err := f.db.ExecContext(t.Context(),
+					`INSERT INTO scheduled_pushes (account_id, fire_at_unix, ct, delivery, tg_callback, tg_med_ids, tg_message_id, sent_at_unix) VALUES (?, ?, X'', 'telegram', 's:1767225600', ?, ?, ?)`,
+					f.accountID, time.Now().Unix(), row.medID, row.messageID, time.Now().Unix()); err != nil {
+					t.Fatalf("seed sent reminder: %v", err)
+				}
+			}
+			// The tap is always on message 9, which named medicine 1.
+			first := callbackUpdate("s:1767225600:confirm", 12345)
+			again := callbackUpdate("s:1767225600:"+action, 12345)
+			second := strings.Replace(again, "cbq-1", "cbq-2", 1)
+			for _, body := range []string{first, again, second} {
+				if rec := postWebhook(t, f.top, f.childPath, f.secret, body); rec.Code != http.StatusOK {
+					t.Fatalf("status = %d", rec.Code)
+				}
+			}
+			events, err := f.store.ListInboxEvents(t.Context(), f.accountID, 100)
+			if err != nil || len(events) != 3 {
+				t.Fatalf("events = %d, %v; want 3", len(events), err)
+			}
+			for i, e := range events {
+				opened, err := openInbox(priv, f.accountID, e.CT)
+				if err != nil {
+					t.Fatalf("openInbox: %v", err)
+				}
+				var got intakeSlotEvent
+				if err := json.Unmarshal(opened, &got); err != nil {
+					t.Fatalf("unmarshal sealed event: %v", err)
+				}
+				if !slices.Equal(got.MedicationIDs, []int64{1}) {
+					t.Errorf("tap %d queued medicines %v, want only the tapped message's [1]", i+1, got.MedicationIDs)
+				}
+			}
+		})
+	}
+}
+
+// med-f4qe: no row has the tapped message's id (9), and the slot holds another
+// medicine's reminder: nothing is queued, that reminder's repeat stays, and the
+// person is told. First and second delivery, and a second tap.
+func TestChildWebhook_UncertainTapSavesNothing(t *testing.T) {
+	const stem = "s:1767225600"
+	sent := func(t *testing.T, f tapFixture, medIDs string, messageID int64, at time.Time) {
+		t.Helper()
+		if _, err := f.db.ExecContext(t.Context(),
+			`INSERT INTO scheduled_pushes (account_id, fire_at_unix, ct, delivery, tg_callback, tg_med_ids, tg_message_id, sent_at_unix) VALUES (?, ?, X'', 'telegram', ?, ?, ?, ?)`,
+			f.accountID, at.Unix(), stem, medIDs, messageID, at.Unix()); err != nil {
+			t.Fatalf("seed sent reminder: %v", err)
+		}
+	}
+	now := time.Now()
+	for _, tc := range []struct {
+		name string
+		seed func(t *testing.T, f tapFixture)
+	}{
+		{"row swept after 48 h", func(t *testing.T, f tapFixture) {
+			sent(t, f, "1", -9, now.Add(-49*time.Hour))
+			if n, err := f.store.ScrubSentPushIdentity(t.Context(), now.Add(-48*time.Hour)); err != nil || n != 1 {
+				t.Fatalf("ScrubSentPushIdentity = %d, %v; want 1", n, err)
+			}
+			sent(t, f, "2", 10, now)
+		}},
+		{"row gone", func(t *testing.T, f tapFixture) { sent(t, f, "2", 10, now) }},
+		{"row gone, the other's send answer lost", func(t *testing.T, f tapFixture) { sent(t, f, "2", 0, now) }},
+		{"confirmed on the older server", func(t *testing.T, f tapFixture) {
+			sent(t, f, "1", 0, now)
+			sent(t, f, "2", 10, now)
+		}},
+		{"new chat linked", func(t *testing.T, f tapFixture) {
+			sent(t, f, "1", 9, now)
+			sent(t, f, "2", 10, now)
+			if err := f.store.ClearRelayRefires(t.Context(), f.accountID); err != nil {
+				t.Fatalf("ClearRelayRefires: %v", err)
+			}
+		}},
+	} {
+		for _, action := range []string{"confirm", "snooze"} {
+			t.Run(tc.name+" "+action, func(t *testing.T) {
+				tg := newRecordingTG(t)
+				f := linkedBotTap(t, tg)
+				publishInboxKey(t, f.store, f.accountID)
+				tc.seed(t, f)
+				if err := f.store.RescheduleRelayRefire(t.Context(), f.accountID, time.Now().Add(time.Hour), "B", stem, "2", 10); err != nil {
+					t.Fatalf("RescheduleRelayRefire: %v", err)
+				}
+				pending := func() []cloudstore.ScheduledPush {
+					due, err := f.store.DueScheduledPushes(t.Context(), time.Now().Add(3*time.Hour))
+					if err != nil || len(due) != 1 {
+						t.Fatalf("DueScheduledPushes = %+v, %v; want the one repeat", due, err)
+					}
+					return due
+				}
+				before := pending()
+
+				tap := callbackUpdate(stem+":"+action, 12345)
+				for _, body := range []string{tap, tap, strings.Replace(tap, "cbq-1", "cbq-2", 1)} {
+					if rec := postWebhook(t, f.top, f.childPath, f.secret, body); rec.Code != http.StatusOK {
+						t.Fatalf("status = %d", rec.Code)
+					}
+				}
+
+				if n := inboxCount(t, f.store, f.accountID); n != 0 {
+					t.Errorf("queued %d events, want 0", n)
+				}
+				if after := pending(); !reflect.DeepEqual(after, before) {
+					t.Errorf("repeat = %+v, want it unchanged: %+v", after, before)
+				}
+				tg.mu.Lock()
+				defer tg.mu.Unlock()
+				if len(tg.mu.edits) != 0 || len(tg.mu.deletes) != 0 {
+					t.Errorf("edits = %v, deletes = %v; want no message touched", tg.mu.edits, tg.mu.deletes)
+				}
+				if len(tg.mu.answered) != 3 {
+					t.Fatalf("answered = %v, want 3", tg.mu.answered)
+				}
+				for _, a := range tg.mu.answered {
+					if !strings.Contains(a, callbackAckOutOfDate) {
+						t.Errorf("answer = %v, want the nothing-added alert", a)
+					}
+				}
+			})
+		}
+	}
+}
+
+// tapDuringDelete runs tap while the relay waits for Telegram to delete the
+// previous reminder.
+type tapDuringDelete struct {
+	*TelegramAPI
+	tap func()
+}
+
+func (s tapDuringDelete) DeleteReminder(ctx context.Context, accountID string, messageID int64) error {
+	s.tap()
+	return s.TelegramAPI.DeleteReminder(ctx, accountID, messageID)
+}
+
+// med-f4qe: deleting the previous reminder can take 15 s. A Confirm on the new one
+// in that time counts, for its own medicine, and no repeat follows it.
+func TestRelay_TapWhilePreviousReminderIsDeleted(t *testing.T) {
+	tg := newRecordingTG(t)
+	f := linkedBotTap(t, tg)
+	priv := publishInboxKey(t, f.store, f.accountID)
+	now := time.Now().UTC()
+	stem := "s:" + strconv.FormatInt(now.Add(-time.Hour).Unix(), 10)
+	if _, err := f.db.ExecContext(t.Context(),
+		`INSERT INTO scheduled_pushes (account_id, fire_at_unix, ct, delivery, tg_callback, tg_med_ids, tg_message_id, sent_at_unix) VALUES (?, ?, X'', 'telegram', ?, '1', 10, ?)`,
+		f.accountID, now.Add(-time.Hour).Unix(), stem, now.Add(-time.Hour).Unix()); err != nil {
+		t.Fatalf("seed previous reminder: %v", err)
+	}
+	if err := f.store.ReplaceSchedule(t.Context(), f.accountID, []cloudstore.ScheduledPushInput{
+		{FireAt: now.Add(-time.Minute), Delivery: cloudstore.DeliveryTelegram, TGText: "Time to take", TGCallback: stem, TGMedIDs: "2"},
+	}, now); err != nil {
+		t.Fatalf("ReplaceSchedule: %v", err)
+	}
+
+	taps := 0
+	NewRelay(f.store, &fakeSender{}, tapDuringDelete{f.api, func() {
+		taps++
+		// 1001 is the id recordingTG gives the first message it sends.
+		body := strings.Replace(callbackUpdate(stem+":confirm", 12345), `"message_id":9,`, `"message_id":1001,`, 1)
+		if rec := postWebhook(t, f.top, f.childPath, f.secret, body); rec.Code != http.StatusOK {
+			t.Errorf("tap status = %d", rec.Code)
+		}
+	}}, 0).Tick(t.Context())
+
+	if taps != 1 {
+		t.Fatalf("previous reminder deleted %d times, want 1", taps)
+	}
+	events, err := f.store.ListInboxEvents(t.Context(), f.accountID, 10)
+	if err != nil || len(events) != 1 {
+		t.Fatalf("events = %d, %v; want 1", len(events), err)
+	}
+	opened, err := openInbox(priv, f.accountID, events[0].CT)
+	if err != nil {
+		t.Fatalf("openInbox: %v", err)
+	}
+	var got intakeSlotEvent
+	if err := json.Unmarshal(opened, &got); err != nil {
+		t.Fatalf("unmarshal sealed event: %v", err)
+	}
+	if !slices.Equal(got.MedicationIDs, []int64{2}) {
+		t.Errorf("medicines = %v, want [2]", got.MedicationIDs)
+	}
+	var pending int
+	if err := f.db.QueryRowContext(t.Context(),
+		`SELECT COUNT(*) FROM scheduled_pushes WHERE account_id = ? AND tg_callback = ? AND sent_at_unix IS NULL`,
+		f.accountID, stem).Scan(&pending); err != nil || pending != 0 {
+		t.Errorf("pending repeats = %d, %v; want 0", pending, err)
+	}
+	tg.mu.Lock()
+	defer tg.mu.Unlock()
+	if len(tg.mu.deletes) != 1 || !strings.Contains(tg.mu.deletes[0], `"message_id":10`) {
+		t.Errorf("deletes = %v, want only the previous reminder", tg.mu.deletes)
 	}
 }

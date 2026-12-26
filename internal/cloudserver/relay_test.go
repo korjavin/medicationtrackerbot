@@ -1520,10 +1520,10 @@ func TestRelay_SweepScrubsAgedSentIdentity(t *testing.T) {
 
 	NewRelay(store, &fakeSender{goneFor: map[string]bool{}}, nil, 0).StaleSyncSweep(ctx)
 
-	if ids, err := store.MedIDsForCallback(ctx, account.ID, "s:1000000001"); err != nil || ids != "" {
+	if ids, err := store.MedIDsForMessage(ctx, account.ID, "s:1000000001", 41); err != nil || ids != "" {
 		t.Errorf("aged row = %q, %v; want its identity scrubbed", ids, err)
 	}
-	if ids, err := store.MedIDsForCallback(ctx, account.ID, "s:1000000002"); err != nil || ids != "3,7" {
+	if ids, err := store.MedIDsForMessage(ctx, account.ID, "s:1000000002", 42); err != nil || ids != "3,7" {
 		t.Errorf("recent row = %q, %v; want \"3,7\" still tappable", ids, err)
 	}
 	// med-r3dm: tg_message_id rides the same retention. The aged row's id is gone

@@ -1,0 +1,18 @@
+id: telegram-repeated-tap-keeps-its-medicine
+title: A repeated tap on one Telegram reminder never records another medicine
+platforms: [web, android, ios]
+preconditions:
+  - Telegram is linked and medicines A and B are due at the same time
+  - The chat holds two reminders for that time, an older one that names only A and a newer one that names only B
+steps:
+  - Tap Confirm on the older reminder twice in quick succession
+  - Open the app
+invariants:
+  - A is recorded as taken once, and its stock goes down once
+  - B is still open, and its stock is unchanged
+  - A tap whose reminder can't be identified records nothing and opens a window with "Nothing added by this tap. Check your log in the app."
+covered_by:
+  web: internal/cloudserver/telegram_test.go#TestChildWebhook_RepeatedTapKeepsItsOwnMedicine
+  android: internal/cloudserver/telegram_test.go#TestChildWebhook_RepeatedTapKeepsItsOwnMedicine  # the relay decides; the shell takes no part
+  ios: internal/cloudserver/telegram_test.go#TestChildWebhook_RepeatedTapKeepsItsOwnMedicine  # the relay decides; the shell takes no part
+source: [med-f4qe]
