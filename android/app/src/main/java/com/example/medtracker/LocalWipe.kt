@@ -128,7 +128,7 @@ object LocalWipe {
 
     private fun unmark(c: Context) {
         // What this erase did reaches the disk no later than the mark's end.
-        runCatching { File(c.dataDir, LogCut.DIR).parentFile?.takeIf { it.exists() }?.let(LogFile.SYNC) }
+        runCatching { File(c.dataDir, LogCut.SQLITE_DIR).parentFile?.takeIf { it.exists() }?.let(LogFile.SYNC) }
         runCatching { LogFile.SYNC(c.noBackupFilesDir) }
         for (n in 1..LAST) mark(c, n).delete()
         runCatching { LogFile.SYNC(c.noBackupFilesDir) }

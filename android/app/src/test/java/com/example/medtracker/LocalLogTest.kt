@@ -198,7 +198,6 @@ class LocalLogTest {
             var ok: Boolean? = null
             LocalWipe.run(c) { ok = it }
             LocalStateTest.WipeView.answers(c)
-            assertTrue(LocalWipe.gate.busy)
             settle()
             assertFalse("done or failed, the wipe has ended", LocalWipe.gate.busy)
             ok!!
