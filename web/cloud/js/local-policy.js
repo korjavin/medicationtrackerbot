@@ -678,6 +678,9 @@ async function registerLocalEgressNow({ settings, win }) {
   }
   const reply = await native.call('setEgressHosts', { hosts });
   const changed = !!(reply && reply.changed);
+  // A full Android phone (bd med-vy29; the iPhone and older shells don't say): this process has the list,
+  // the next one the older list until this runs again, as at every start. So nothing for the person to do.
+  if (reply?.saved === false) console.warn('[local] AI hosts not stored, sent again at the next start');
   if (!changed) {
     // The call bar's "turn on the free trial" hint, where the trial exists.
     win.document.documentElement.classList.toggle('wg-local-trial-off', !!attest && !trialOn && !askAgain);

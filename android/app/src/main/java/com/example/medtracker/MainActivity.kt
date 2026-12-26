@@ -1069,11 +1069,12 @@ class MainActivity : Activity() {
                     ?: return answer(null, "invalid hosts")
                 val changed = LocalOrigin.decodeHosts(prefs.getString(LocalOrigin.HOSTS_KEY, null)) != hosts
                 prefs.edit().putString(LocalOrigin.HOSTS_KEY, LocalOrigin.encodeHosts(hosts)).apply()
-                // Also to a full phone's disk (bd med-vy29), off this thread. Refused even so is no error: the next document
-                // gets this list all the same, and an error would keep the page on the old, maybe wider one. The page sends
-                // its list at every start.
-                LocalLog.worker.execute { save(prefs.edit()) }
-                answer(JSONObject().put("changed", changed))
+                // Also to a full phone's disk (bd med-vy29), off this thread. Refused even so is `saved: false`, no error: the
+                // next document gets this list all the same, and an error would keep the page on the old, maybe wider one.
+                LocalLog.worker.execute {
+                    val saved = save(prefs.edit())
+                    runOnUiThread { runCatching { answer(JSONObject().put("changed", changed).put("saved", saved)) } }
+                }
             }
             // The page erased its own storage (local-policy.js); the shell's share is the host mirror and reminders.
             "local.reset" -> {
