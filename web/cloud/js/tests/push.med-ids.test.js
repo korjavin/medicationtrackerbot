@@ -707,4 +707,29 @@ describe('a weekly dose taken: the next one is planned without opening the app a
     // The phone says "Open the app" after the last reminder it holds.
     expect(phone.at(-1).body).toBe('Open the app to keep reminders running');
   });
+
+  // bd med-37tf: taken two days early, the next dose is past the plan.
+  const NOTICE = 'Open the app to keep reminders running';
+  it.each([
+    ['notice alone', {}, 1],
+    ['beside a daily weigh-in', { weightreminderpref: [{ recordId: 'weightreminderpref', deleted: false, enabled: true, cadence: 'daily', preferred_reminder_hour: 9 }] }, 7],
+    ['medicine reminders off', { medreminderpref: [{ recordId: 'medreminderpref', deleted: false, enabled: false }] }, 0],
+  ])('taken two days early (%s): one notice on the 7th day, on every channel', async (_name, extra, rows) => {
+    const records = createInMemoryRecordsPort({
+      medication: [{ recordId: 2, deleted: false, name: 'Weekly', dosage: '1mg', schedule: '{"type":"weekly","days":[3],"times":["09:00"]}' }],
+      reminderdeliverypref: [{ recordId: 'reminderdeliverypref', deleted: false, delivery: 'both', verbosity: 'generic' }],
+      ...extra,
+    });
+    vi.setSystemTime(JUNE - 2 * 1440 * MIN);
+    await createApiRouter(ctx, { records, timeZone: 'UTC' })('/api/medications/confirm-schedule', 'POST', { scheduled_at: new Date(JUNE).toISOString(), medication_ids: [2] });
+    await recomputeAndPush(ctx, { records, timeZone: 'UTC' });
+    const at = rows ? [Date.UTC(2026, 5, 8, 10) / 1000] : [];
+    expect(phone).toHaveLength(rows);
+    expect(entries).toHaveLength(rows);
+    // The phone adds no second one of its own.
+    expect(phone.filter((i) => i.body === NOTICE).map((i) => i.fireAtUnix)).toEqual(at);
+    expect(entries.filter((e) => e.tg_text === NOTICE).map((e) => e.fire_at_unix)).toEqual(at);
+    const sealed = entries.map((e) => JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(e.ct), (c) => c.charCodeAt(0)))));
+    expect(sealed.filter((b) => b.body === NOTICE)).toHaveLength(at.length);
+  });
 });

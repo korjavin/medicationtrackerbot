@@ -2360,6 +2360,14 @@ describe('localNotificationItems', () => {
     expect(items.slice(0, 2).map((i) => i.tag)).toEqual(['w:adhoc:a', 'w:adhoc:b']);
   });
 
+  it('a full phone that has no room for the notice of med-37tf adds its own after the last reminder', () => {
+    const near = Array.from({ length: 63 }, (_, i) => ({ fireAtUnix: NOW_UNIX + (i + 1) * 3600, kind: 'bp', text: `p${i}` }));
+    const notice = { fireAtUnix: NOW_UNIX + DAY7 + 36000, kind: 'open_app', text: 'Open the app to keep reminders running' };
+    const at = (n) => localNotificationItems([...near.slice(0, n), notice], {}, NOW_UNIX).filter((i) => i.body === notice.text).map((i) => i.fireAtUnix);
+    expect(at(62)).toEqual([notice.fireAtUnix]);
+    expect(at(63)).toEqual([NOW_UNIX + 63 * 3600 + 60]);
+  });
+
   it('nothing due: nothing scheduled, no lapse notice', () => {
     expect(localNotificationItems([{ fireAtUnix: NOW_UNIX - 1, kind: 'bp', text: 'x' }], {}, NOW_UNIX)).toEqual([]);
   });

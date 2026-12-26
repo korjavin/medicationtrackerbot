@@ -1,0 +1,21 @@
+id: open-app-notice-nothing-planned
+title: A medicine whose next dose is too far off to be planned asks to open the app
+platforms: [web, android, ios]
+preconditions:
+  - One medicine, once a week, and nothing else that reminds
+  - Reminders are allowed; on the web an account with Web Push or the Telegram bot
+steps:
+  - Take the weekly dose two days early, then don't open the app for a week
+  - Do the same with a new medicine that starts in three weeks
+  - Do the same with an as-needed medicine only, with an archived or ended one, and with medicine reminders switched off
+invariants:
+  - "On the 7th day at 10:00 local time \"Open the app to keep reminders running\" comes, before the next dose is due"
+  - The phone shows it once, not twice
+  - Opening the app plans the next dose, or the notice a week later when the dose is still too far off
+  - As needed, archived, ended or switched off, no such notice comes
+  - "Known limit: where the server can send a push, it also sends its own warning with the same words, once a day from about the 5th day until the app is opened"
+covered_by:
+  web: manual  # partial: web/cloud/js/tests/push.med-ids.test.js pins the Web Push and Telegram upload, web/static/js/tests/reminders.domain.test.js who gets it and when; missing: a real push and a real Telegram message a week later
+  android: manual  # partial: web/cloud/js/tests/push.med-ids.test.js pins the list handed to the shell (stand-in bridge); missing: a real phone a week later
+  ios: manual  # partial: same as android
+source: [med-37tf]

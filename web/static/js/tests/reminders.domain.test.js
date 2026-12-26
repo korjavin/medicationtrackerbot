@@ -667,6 +667,62 @@ describe('domain/reminders.js — snoozed doses', () => {
 });
 
 // bd med-inf4.1 — device repeat rows: computed beside the horizon, never in it.
+// bd med-37tf: an active medicine whose next dose is past the horizon.
+describe('computeReminderHorizon — no dose planned, one still to come', () => {
+    const NOW = Date.UTC(2026, 5, 3, 12); // a Wednesday
+    const DAY = 86400000;
+    const iso = (days) => new Date(NOW + days * DAY).toISOString();
+    const med = (type, extra = {}) => ({ recordId: 1, name: 'Pill', schedule: JSON.stringify({ type, days: [5], times: ['09:00'] }), ...extra });
+    // Friday's dose taken today, two days early: the next one is 9 days away.
+    const friday = Date.UTC(2026, 5, 5, 9);
+    const early = [{ recordId: `intake-1-${friday / 1000}`, deleted: false, medication_id: 1, scheduled_at: new Date(friday).toISOString(), taken_at: iso(0), status: 'TAKEN' }];
+    const run = (m, rest = {}) => computeReminderHorizon({ medications: [].concat(m), timeZone: 'UTC', now: NOW, ...rest });
+    const kinds = (list) => list.map((e) => e.kind);
+
+    it.each([
+        ['a weekly dose taken two days early', med('weekly'), { intakes: early }],
+        ['a daily medicine that starts in three weeks', med('daily', { start_date: iso(21) }), {}],
+        ['a weekly one that starts in three weeks', med('weekly', { start_date: iso(21) }), {}],
+        ['a start in two years', med('weekly', { start_date: iso(730) }), {}],
+        ['a single dose at the very start, in three weeks', med('daily', { start_date: iso(20.875), end_date: iso(21) }), {}],
+        ['one that ends after its next dose', med('weekly', { end_date: iso(10) }), { intakes: early }],
+    ])('%s: one notice, 10:00 on the 7th day', (_name, m, rest) => {
+        expect(run(m, rest)).toEqual([{
+            fireAtUnix: Date.UTC(2026, 5, 10, 10) / 1000, kind: 'open_app',
+            text: 'Open the app to keep reminders running', genericText: 'Open the app to keep reminders running',
+        }]);
+    });
+
+    it.each([
+        ['no medicine', [], {}],
+        ['as needed', med('as_needed'), {}],
+        ['no times', { ...med('daily'), schedule: '{"type":"daily","times":[]}' }, {}],
+        ['archived', med('daily', { archived: true, start_date: iso(21) }), {}],
+        ['deleted', med('daily', { deleted: true, start_date: iso(21) }), {}],
+        ['ended', med('daily', { end_date: iso(-1) }), {}],
+        ['ends before the next dose', med('weekly', { end_date: iso(8.5) }), { intakes: early }],
+        ['over before it starts', med('daily', { start_date: iso(21), end_date: iso(20) }), {}],
+    ])('%s: nothing', (_name, m, rest) => {
+        expect(run(m, rest)).toEqual([]);
+    });
+
+    it('a dose in the plan: no notice, also for another medicine that starts later', () => {
+        const list = run([med('daily'), med('daily', { recordId: 2, start_date: iso(21) })]);
+        expect(new Set(kinds(list))).toEqual(new Set(['medication']));
+    });
+
+    it('other reminders do not hide it', () => {
+        const list = run(med('weekly'), { intakes: early, bpStatus: { enabled: true, preferred_reminder_hour: 20 } });
+        expect(kinds(list)).toEqual([...Array(7).fill('bp'), 'open_app']);
+    });
+
+    it('10:00 on the wall clock of the vault, across a clock change', () => {
+        const now = Date.UTC(2026, 9, 20, 12); // Berlin leaves summer time on the 25th
+        const [notice] = computeReminderHorizon({ medications: [med('daily', { start_date: new Date(now + 21 * DAY).toISOString() })], timeZone: 'Europe/Berlin', now });
+        expect(notice.fireAtUnix).toBe(Date.UTC(2026, 9, 27, 9) / 1000);
+    });
+});
+
 describe('computeReminderRepeats — device repeat rows', () => {
     const H = 3600_000;
     const M = 60_000;
