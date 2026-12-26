@@ -169,8 +169,12 @@ window.rebuildCanonicalBottomNav = rebuildCanonicalBottomNav;
 // Nothing reloads by itself, so a lasting failure cannot loop.
 let sectionOpened = false;
 function startupFailed(e) {
-    const at = String(e?.stack || '').match(/\/(?:static|js|domain)\/[\w./-]+\.js(?:\?[\w=.-]*)?:\d+/g) || [];
-    console.error('[bootstrap] start-up failed', e?.name || 'Error', at.join(' '));
+    const name = String(e?.name);
+    // Chromium's stack opens with the name and the message.
+    let stack = String(e?.stack || '');
+    for (const own of [e?.message, e?.name]) if (own) stack = stack.split(String(own)).join('');
+    const at = stack.match(/\/(?:static|js|domain)\/[\w./-]+\.js(?:\?[\w=.-]*)?:\d+/g) || [];
+    console.error('[bootstrap] start-up failed', /^[A-Z]\w*Error$/.test(name) ? name : 'Error', at.join(' '));
     // switchTab sets currentTab before it draws, so Today counts as open only
     // with something in it. The static markup marks Today active from the
     // start: the class proves nothing.

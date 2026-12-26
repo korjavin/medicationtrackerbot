@@ -50,8 +50,9 @@
         ? bridge.postMessage({ op: 'invite.pending', args: {} }).catch(() => null) : null;
     qa.done = run(scene).catch((e) => publish({ scene, ok: false, error: String((e && e.message) || e) }));
 
-    // The start-up that broke in CI (bd med-h3eh): the settings switches are
-    // never built, so app.js throws at its first one. By name: the scene list
+    // A start-up that breaks as one did in CI (bd med-h3eh; which element was
+    // missing there is unknown, the switches are a guess): the settings switches
+    // are never built, so app.js throws at its first one. By name: the scene list
     // loads too late, the app scripts come next.
     if (scene === 'start-failed') {
         const define = window.customElements.define.bind(window.customElements);

@@ -219,7 +219,8 @@ for (const [device, [engine, desc]] of Object.entries(DEVICES)) {
   let page = null;
   let crashed = false;
   let errors = [];
-  let failedRequests = []; // kept apart: leaving a page aborts its open requests
+  let failedRequests = []; // kept apart: leaving a page aborts its open requests,
+  const startedIn = new WeakMap(); // and those belong to the scene that made them
   const openPage = async () => {
     page = await context.newPage();
     crashed = false;
@@ -227,7 +228,8 @@ for (const [device, [engine, desc]] of Object.entries(DEVICES)) {
     page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
     // With the stack: the message alone never named the line (bd med-h3eh).
     page.on('pageerror', (e) => errors.push([e && e.message || e, e && e.stack].filter(Boolean).join('\n')));
-    page.on('requestfailed', (r) => failedRequests.push(`${r.failure()?.errorText} ${new URL(r.url()).pathname}`));
+    page.on('request', (r) => startedIn.set(r, failedRequests));
+    page.on('requestfailed', (r) => startedIn.get(r)?.push(`${r.failure()?.errorText} ${new URL(r.url()).pathname}`));
     page.on('response', (r) => { if (r.status() >= 400) errors.push(`${r.status()} ${new URL(r.url()).pathname}`); });
   };
   await openPage();

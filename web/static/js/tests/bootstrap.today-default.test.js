@@ -37,8 +37,9 @@ function spySwitchTab() {
     return { spy: vi.fn(() => called.fire()), called };
 }
 
-// bd med-h3eh, seen once in CI: the settings switches were missing, app.js threw
-// at its first one, and the page stayed empty with no word about it.
+// bd med-h3eh, seen once in CI: app.js threw at an unguarded lookup and the page
+// stayed empty with no word about it. Which element was missing is unknown; the
+// settings switches here are a guess that takes the same path.
 describe('a start-up that breaks', () => {
     const NOTE = "The app didn't start. Reload to try again. If it happens again, don't delete the app or its data: your records may be only on this device.";
     const start = async (window) => {
@@ -125,17 +126,25 @@ describe('a start-up that breaks', () => {
         }
     });
 
-    it('a failure after a section opened is logged only, without the error\'s own text', async () => {
+    it.each([
+        ['Error', 'Error'],
+        ['RangeError', 'RangeError'],
+        ['Ramipril /js/ramipril.js:8', 'Error'],
+    ])('a failure after a section opened is logged only, without the error\'s own text (name %s)', async (name, loggedName) => {
         allowConsoleNoise();
         const { window, document, cleanup } = loadFrontendEnv();
         try {
             stubFetch(window, { features: { bp: true, weight: true, medication: true } });
-            window.handleDeepLinks = () => { throw new Error('Metformin at https://acct.example.test/'); };
+            const message = 'Metformin\n    at https://acct.example.test/js/metformin.js:7';
+            // The stack as Chromium writes it, name and message first.
+            window.handleDeepLinks = () => {
+                throw Object.assign(new Error(message), { name, stack: `${name}: ${message}\n    at f (https://acct.example.test/static/js/app.js:12:3)` });
+            };
             const lines = await start(window);
             expect(window.AppStore.get('currentTab')).toBe('today');
             expect(document.getElementById('startup-failed-note')).toBeNull();
             expect(lines).toHaveLength(1);
-            expect(lines[0].join(' ')).not.toMatch(/Metformin|acct/);
+            expect(lines[0].slice(1)).toEqual([loggedName, '/static/js/app.js:12']);
         } finally {
             cleanup();
         }
