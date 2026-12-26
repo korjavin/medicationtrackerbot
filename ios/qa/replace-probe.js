@@ -51,8 +51,8 @@
         const list = (items) => items.sort((a, b) => a.fireAtUnix - b.fireAtUnix);
         const schedule = (items) => raw('schedule', { items: list(items), openTags: [] });
 
-        // The set-up takes up to 2 s itself; nothing is due before `at` - 1 s.
-        const at = now() + 6;
+        // The set-up takes up to 4.5 s itself; nothing is due before `at` - 1 s.
+        const at = now() + 9;
         const due = (text) => OFFSETS.map((ms) => row(`qa:${name}-${ms}`, at + ms / 1000, text));
         // A repeat: its first ring is over by the call, its second falls due in it.
         const again = [row(`qa:${name}-rep`, at - 1, 'QA first'), row(`qa:${name}-rep`, at + 0.6, 'QA repeat')];

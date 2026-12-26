@@ -19,8 +19,16 @@ final class FlowQAReplaceTests: XCTestCase {
         launch("settings-backup") // the golden fake vault
         XCTAssertTrue(QA.readyNode(app).waitForExistence(timeout: 120), "the fake vault was not imported")
         launch("replace-\(Self.rounds)")
-        let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow"]
-        if allow.waitForExistence(timeout: 60) { allow.tap() }
+        // Settled first: tapped while the alert comes in, XCTest's own handler
+        // closes it and the tap then finds no button (run 51867468059).
+        let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow"].firstMatch
+        if allow.waitForExistence(timeout: 60) {
+            let screen = app.frame
+            for _ in 0..<20 {
+                if HealthDiagnosticTests.tapIfSettled(allow, within: screen) { break }
+                Thread.sleep(forTimeInterval: 0.5)
+            }
+        }
 
         let end = Date().addingTimeInterval(1500)
         var page: [String: Any] = [:]
