@@ -470,8 +470,14 @@ section, url}`, the last one the "Open the app to keep reminders running" notice
   a dose taken within about 2 s before the late ring rings briefly and clears itself
   (med-ldz3); a page that gets no `shell.ops` answer within 3 s sends no `openTags`:
   the due dose is dropped and nothing is cleared, so the reminder of a taken dose stays
-  until the next complete list (med-409x); after the clock is set back, reminders stay silent
-  until the time of the last ring is reached again (med-wxc5). A list that names a dose only
+  until the next complete list (med-409x). After the clock is set back, the "has rung" mark is lowered
+  to the new time, so later doses ring at theirs; a dose that rang less than 30 minutes before the
+  clock reaches its time again stays quiet, any other rings again (bd med-wxc5). Limits: a dose that comes
+  due more than 5 s before Android tells the shell of the change is missed; when the phone restarts
+  after the clock was set back, or starts with a wrong clock that is corrected later, a dose that rang in the
+  hour before can ring again. An automatic correction by more than 5 s counts as "set back" too.
+  A ring under a version without this rule is not known: updated and set back within the 30 minutes, the dose can ring again.
+  Set back in the seconds between a widget Undo and its ring, it can ring twice. A list that names a dose only
   as a passed item was built before its time: a reminder that has rung by then stays in the
   shade (bd med-yrpo). So a dose taken in the app while such a list waits keeps its reminder
   until the list built after the take arrives, however long the busy app holds it; if the app
@@ -1487,6 +1493,11 @@ for a list before the ring, the script holds the open page's list back and hands
 at a fixed time, so a slow emulator meets them too. Each try is one line of events from the shell's log in clock order, and
 `ORDERS` in the script says which order a case needs; a try in another order is made
 again (`results.reminderDueStart.tries`).
+
+**`clock-set-back`** (bd med-wxc5; dispatch alone): a dose rings, then the clock goes back by 10
+minutes, by 5 hours, or by 3 seconds. The next open dose rings at its new time, with the app open or
+closed, or killed before the change was on the disk; the first one rings again only after the 5 hours. A snooze, an hourly repeat and an Undo on
+the widget ring too. `results.clockSetBack.cases[].gap`: seconds until the shell knew of the change.
 
 **`update-reminders`** (bd med-7o4h; dispatch alone): real updates with a dose reminder in the
 shade and the app not opened. The workflow builds 1.0 twice from its own source and this tree twice.
