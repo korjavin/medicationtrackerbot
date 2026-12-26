@@ -372,6 +372,7 @@ async function rebootLocked(ctx, page, out) {
   const user = async () => ((await adbShell('dumpsys user')).match(/State: (\w+)/) || [])[1] || 'unknown';
   await adbShell('locksettings set-pin 1234');
   try {
+    await ctx.keepHangs(); // the reboot empties the log
     await adb(['reboot']);
     await sleep(20_000);
     for (const stop = Date.now() + 240_000; ; await sleep(3000)) {

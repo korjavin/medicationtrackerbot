@@ -75,10 +75,10 @@ export default async function ownLog(ctx) {
       }
     }
   }
-  // run.mjs hides the system's dialogs, and Android then ends an app that stopped responding: ours is looked for here.
-  await ctx.step('our app never crashed or stopped responding', async () => {
-    const own = (await ctx.shell('logcat -d -b all -s ActivityManager:E AndroidRuntime:E')).split('\n')
-      .filter((l) => l.includes(`ANR in ${ctx.pkg}`) || l.includes(`Process: ${ctx.pkg}`));
+  // A hang of ours: run.mjs, after every scenario.
+  await ctx.step('our app never crashed', async () => {
+    const own = (await ctx.shell('logcat -d -b all -s AndroidRuntime:E')).split('\n')
+      .filter((l) => l.includes(`Process: ${ctx.pkg}`));
     expect(!own.length, own.join('; ').slice(0, 900));
   }).catch((e) => failed.push(e));
   if (failed.length) throw failed[0];

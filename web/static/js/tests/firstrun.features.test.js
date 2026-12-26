@@ -120,7 +120,10 @@ describe('firstrun W1 module picker', () => {
             expect(row(document, 'health').textContent).not.toContain('by hand');
             for (const r of rows) {
                 expect(r.classList.contains('wg-choice--check')).toBe(true);
-                expect(r.getAttribute('aria-pressed')).toBe('false');
+                // A checkbox, never an aria-pressed button: TalkBack says its state (med-mgbv).
+                expect(r.getAttribute('role')).toBe('checkbox');
+                expect(r.getAttribute('aria-checked')).toBe('false');
+                expect(r.hasAttribute('aria-pressed')).toBe(false);
             }
             // Brand row instead of the step bars.
             expect(document.getElementById('wg-firstrun-brand').hidden).toBe(false);
@@ -149,7 +152,8 @@ describe('firstrun W1 module picker', () => {
             expect(cont.classList.contains('wg-btn--primary')).toBe(true);
             expect(cont.textContent).toBe('Continue');
             pick(document, 'medication', 'food', 'diary');
-            expect(row(document, 'food').getAttribute('aria-pressed')).toBe('true');
+            expect(row(document, 'food').getAttribute('aria-checked')).toBe('true');
+            expect(row(document, 'food').hasAttribute('aria-pressed')).toBe(false);
             expect(cont.textContent).toBe('Continue with 3');
             pick(document, 'food');
             expect(cont.textContent).toBe('Continue with 2');
