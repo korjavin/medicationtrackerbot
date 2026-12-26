@@ -2059,9 +2059,23 @@
     // `logs`: every stored food log of the 15 days, read again each second.
     // `changes`: each day change, [from, to, ms the middle box then stood in view
     // with the rows of the day before, ms with none].
+    // `frames`: frames since Food was last shown, up to 2. The app centres the strip
+    // within the first, so a read before the second can be too early (bd med-xmt0).
+    // `opened`: where the strip stood since then, [ms, 'shown' | 'frame' | 'scroll', widths].
     async function traceFood() {
         const strip = document.getElementById('food-days');
-        const t = qa.memo.food = { scrollend: 'onscrollend' in window, logs: null, changes: [], gesture: null };
+        const t = qa.memo.food = { scrollend: 'onscrollend' in window, logs: null, changes: [], gesture: null, frames: 2, opened: [] };
+        let shownAt = strip.clientWidth ? 0 : null;
+        const stood = (what) => { if (t.opened.length < 12) t.opened.push([Math.round(window.performance.now() - shownAt), what, foodDayState().pos]); };
+        new window.MutationObserver(() => {
+            if (!strip.clientWidth) shownAt = null;
+            else if (shownAt === null) {
+                shownAt = window.performance.now();
+                Object.assign(t, { frames: 0, opened: [] });
+                stood('shown');
+            }
+        }).observe(document.getElementById('food-view'), { attributes: true, attributeFilter: ['class'] });
+        strip.addEventListener('scroll', () => { if (shownAt !== null) stood('scroll'); });
         qa.foodLogs = async () => {
             const groups = await window.apiCall(`/api/food/log?date=${localDate(new Date())}&days=15`, 'GET') || [];
             return groups.flatMap((g) => g.logs || []).map((l) => [l.id, l.name, l.weight, l.calories, l.eaten_at].join(' ')).sort().join('\n');
@@ -2112,6 +2126,11 @@
         const frame = () => {
             const now = window.performance.now();
             const s = foodDayState();
+            if (shownAt !== null && t.frames < 2) {
+                t.frames += 1;
+                stood('frame');
+                if (t.frames === 2) qa.again?.();
+            }
             if (was) t.changes.at(-1)[was] += Math.round(now - last);
             if (s.date !== date) {
                 t.changes = [...t.changes.slice(-59), [date, s.date, 0, 0]];
