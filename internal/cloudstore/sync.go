@@ -459,7 +459,9 @@ type StaleTelegramAccount struct {
 // older than dryQueueWithin, queue dry within it. No cooldown: the caller
 // decides when to warn. Telegram is on when the newest client row (highest id:
 // an upload inserts in order of time) goes there. Relay re-fires don't count,
-// and rows blanked by an unlink still name their channel. An account with no
+// nor does a row due before the last upload: it is an older plan's, left when a
+// cancel took the last one's only row. Rows blanked by an unlink still name
+// their channel. An account with no
 // last_schedule_unix is left out: there is no day to count from.
 //
 // ponytail: scans scheduled_pushes per account, see the note above.
@@ -471,6 +473,7 @@ func (r *Repo) StaleTelegramAccounts(ctx context.Context, now time.Time, dryQueu
 		 JOIN scheduled_pushes p ON p.id = (SELECT MAX(id) FROM scheduled_pushes
 		                                    WHERE account_id = ss.account_id AND origin = ?)
 		 WHERE p.delivery IN (?, ?)
+		   AND p.fire_at_unix > ss.last_schedule_unix
 		   AND ss.last_schedule_unix <= ?
 		   AND ss.last_schedule_empty = 0
 		   AND COALESCE((SELECT MAX(fire_at_unix) FROM scheduled_pushes

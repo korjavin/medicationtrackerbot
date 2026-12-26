@@ -4,9 +4,10 @@ platforms: [web, android, ios]
 preconditions:
   - Telegram is linked, reminder delivery is "Telegram" or "Both", and a daily medicine is planned
 steps:
-  - Open the app once, then only press Confirm in Telegram for five weeks
-  - Open the app again
-  - Do the same with reminders switched off, with Telegram unlinked, with delivery "Push only", and with the bot blocked
+  - Open the app once, then leave it closed on every device for 5 days, only press Confirm in Telegram, and look at the chat around the time of the day's last reminder on days 5 and 6
+  - Open the app again and look at the chat for one more day
+  - Block the bot in Telegram, unblock it the next day, and wait for the next reminder
+  - The longer rhythm, 90 days, switched off, unlinked and "Push only" need no waiting; the server tests cover them
 invariants:
   - "From about the 5th day the chat gets \"Open Med Tracker to keep your reminders running. Taking doses here in Telegram doesn't plan new ones.\" once a day, after the 14th day once a week"
   - When the app has not been open for 90 days, no more such messages come to Telegram; a device that allows notifications still gets its daily notice
@@ -16,7 +17,8 @@ invariants:
   - Switched off, unlinked or "Push only", no such message comes to Telegram
   - With the bot blocked, a device that allows notifications still gets the daily notice; after unblocking, the normal reminders come without linking again
 covered_by:
-  web: internal/cloudserver/relay_test.go#TestRelay_StaleSyncSweep_Telegram
-  android: internal/cloudserver/relay_test.go#TestRelay_StaleSyncSweep_Telegram  # the relay decides; the shell takes no part
-  ios: internal/cloudserver/relay_test.go#TestRelay_StaleSyncSweep_Telegram  # the relay decides; the shell takes no part
+  # One device check is enough for all three platforms: the server decides, the shells take no part.
+  web: manual  # partial: internal/cloudserver/relay_test.go#TestRelay_StaleSyncSweep_Telegram (first notice, rhythm, hour, no push device, blocked bot, app opened), #TestStaleNoticeDue (90 days) and internal/cloudstore/repo_test.go#TestStaleTelegramAccounts (switched off, unlinked, "Push only") use a fake bot. Missing: a real bot delivering the notice, untaken-dose repeats beside it, and reminders after unblocking
+  android: manual  # partial: as web, one check covers it
+  ios: manual  # partial: as web, one check covers it
 source: [med-xpso]
