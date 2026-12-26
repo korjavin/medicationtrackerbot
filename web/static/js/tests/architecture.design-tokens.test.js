@@ -1309,6 +1309,19 @@ describe('Architecture – design tokens', () => {
 });
 
 describe('Architecture – Wandergeek tokens', () => {
+    it('the bare page has the colour of the Android launch screen, so a start never flashes white (med-pw3b)', () => {
+        const css = fs.readFileSync(CSS_PATH, 'utf8');
+        const body = /^body \{([^}]*)\}/m.exec(css)[1];
+        const token = /background-color:\s*var\((--[\w-]+)\)/.exec(body)[1];
+        const colour = new RegExp(`${token}:\\s*(#[0-9a-f]{3,6});`, 'i').exec(css)[1];
+        const launch = fs.readFileSync(path.join(REPO_ROOT, 'android/app/src/main/res/values/colors.xml'), 'utf8')
+            .match(/name="wg_screen">(#\w+)</)[1];
+        expect(colour.toLowerCase()).toBe(launch.toLowerCase());
+        // The installed web app's splash.
+        const manifest = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, 'web/static/manifest.json'), 'utf8'));
+        expect(manifest.background_color.toLowerCase()).toBe(launch.toLowerCase());
+    });
+
     it(':root block contains all Wandergeek (--wg-*) tokens', () => {
         const css = fs.readFileSync(CSS_PATH, 'utf8');
         const rootBlock = extractRootBlock(css);
