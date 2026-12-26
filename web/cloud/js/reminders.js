@@ -443,10 +443,10 @@ export const MEASURE_TAG_RE = /^(bp|wt):([0-9]{1,12})$/;
 // today's list exactly. Otherwise { repeats, adhocTags, cap } from the domain's
 // computeReminderRepeats and the shell: every row carries `tag` (the callback
 // stem; an ad-hoc workout's from adhocTags; none for low stock, digest, lapse),
-// primaries still fill first up to cap − 1 exactly as without repeats, and the
-// repeats take the room left, nearest first — so a heavy schedule never loses
-// a first reminder to a repeat. A dose planned more than 7 days ahead (the 8th day,
-// bd med-qlvo) comes after the repeats: it takes no room from them.
+// primaries fill first up to cap − 1, the repeats take the room left, nearest
+// first. Only a dose whose slot is more than 7 days ahead (the 8th day, bd
+// med-qlvo) comes after the repeats — so a heavy schedule never loses any other
+// first reminder to a repeat, and the 8th day takes no room from the repeats.
 export function localNotificationItems(entries, pref = {}, nowUnix = Math.floor(Date.now() / 1000), { generic = false, device = null } = {}) {
   if (pref.delivery === 'telegram') return [];
   const cap = device ? device.cap : LOCAL_NOTIFICATION_CAP;
