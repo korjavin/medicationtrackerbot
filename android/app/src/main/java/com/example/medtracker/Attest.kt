@@ -1,6 +1,7 @@
 package com.example.medtracker
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import com.google.android.gms.common.ConnectionResult
@@ -96,8 +97,11 @@ class Attest(private val context: Context) {
         val ks = runCatching { keyStore() }.getOrNull()
         setOfNotNull(prefs.getString(ALIAS, null), prefs.getString(ATTESTED, null))
             .forEach { alias -> runCatching { ks?.deleteEntry(alias) } }
-        prefs.edit().apply { DROP_KEYS.forEach { remove(it) } }.commit()
+        save(prefs.edit().apply { DROP_KEYS.forEach { remove(it) } }) // refused: only names of deleted keys stay
     }
+
+    /** Also to a full phone's disk (bd med-vy29). False: only this process has the new values. */
+    private fun save(e: SharedPreferences.Editor) = FullDisk.save(context, prefs, e)
 
     private val projectNumber get() = BuildConfig.PLAY_CLOUD_PROJECT_NUMBER.toLongOrNull()
 
@@ -115,7 +119,7 @@ class Attest(private val context: Context) {
         "attest.setPass" -> {
             val pass = args.opt("pass") as? String ?: throw Failure("invalid pass")
             withContext(Dispatchers.IO) {
-                prefs.edit().apply { if (pass.isEmpty()) remove(PASS) else putString(PASS, pass) }.commit()
+                if (!save(prefs.edit().apply { if (pass.isEmpty()) remove(PASS) else putString(PASS, pass) })) throw Failure("prefs")
             }
             null
         }
@@ -126,7 +130,7 @@ class Attest(private val context: Context) {
     private suspend fun enroll(args: JSONObject): JSONObject {
         if (!supported) throw Failure("unsupported")
         val challenge = AttestWire.bytes(args.opt("challenge")) ?: throw Failure("invalid base64")
-        val alias = withContext(Dispatchers.IO) { usableAlias() ?: newKey() }
+        val alias = withContext(Dispatchers.IO) { key() }
         val spki = withContext(Dispatchers.IO) { keyStore().getCertificate(alias).publicKey.encoded }
         val keyId = AttestWire.keyId(spki)
         val hash = AttestWire.requestHash(challenge, keyId, spki)
@@ -138,7 +142,7 @@ class Attest(private val context: Context) {
             provider = null
             integrityToken(hash)
         }
-        withContext(Dispatchers.IO) { prefs.edit().putString(ATTESTED, alias).commit() }
+        withContext(Dispatchers.IO) { attested(alias) }
         val std = Base64.getEncoder()
         return JSONObject().put("kind", "android").put("keyId", keyId)
             .put("publicKey", std.encodeToString(spki)).put("integrityToken", token)
@@ -154,13 +158,7 @@ class Attest(private val context: Context) {
             val ks = keyStore()
             val key = ks.getKey(alias, null) as? PrivateKey ?: throw Failure("no_key")
             val spki = ks.getCertificate(alias).publicKey.encoded
-            // Stored before signing: a crash after it costs one number, never a reused one. Locked:
-            // overlapping requests (food search while typing) each get their own number.
-            val counter = synchronized(counterLock) {
-                val next = AttestWire.nextCounter(prefs.getLong(COUNTER, 0)) ?: throw Failure("no_key")
-                if (!prefs.edit().putLong(COUNTER, next).commit()) throw Failure("prefs")
-                next
-            }
+            val counter = counter()
             val sig = Signature.getInstance("SHA256withECDSA").run {
                 initSign(key)
                 update(AttestWire.signedMessage(AttestWire.clientDataHash(challenge, digest), counter))
@@ -169,6 +167,16 @@ class Attest(private val context: Context) {
             JSONObject().put("keyId", AttestWire.keyId(spki))
                 .put("assertion", Base64.getEncoder().encodeToString(AttestWire.assertion(counter, sig)))
         }
+    }
+
+    /**
+     * Stored before signing: a crash after it costs one number, never a reused one. Locked:
+     * overlapping requests (food search while typing) each get their own number.
+     */
+    internal fun counter(): Long = synchronized(counterLock) {
+        val next = AttestWire.nextCounter(prefs.getLong(COUNTER, 0)) ?: throw Failure("no_key")
+        if (!save(prefs.edit().putLong(COUNTER, next))) throw Failure("prefs")
+        next
     }
 
     private suspend fun integrityToken(requestHash: String): String {
@@ -183,7 +191,21 @@ class Attest(private val context: Context) {
     /** The stored alias while the Keystore still holds its key (it is gone after a restore). */
     private fun usableAlias(): String? = prefs.getString(ALIAS, null)?.takeIf { keyStore().containsAlias(it) }
 
-    /** A fresh P-256 signing key under the next alias; the previous one is dropped. */
+    /**
+     * The key an enroll uses, its name on the disk before Play or our server hears of it: a key the next process can't
+     * find is made anew, and a new key costs the person's trial. The empty edit stores a name refused at an earlier try.
+     */
+    internal fun key(): String = (usableAlias() ?: newKey()).also { if (!save(prefs.edit())) throw Failure("prefs") }
+
+    /** The page gets this key now. Refused: it does not, and nothing here says it did; the next try takes the same key. */
+    internal fun attested(alias: String) {
+        val old = prefs.getString(ATTESTED, null)
+        if (save(prefs.edit().putString(ATTESTED, alias))) return
+        prefs.edit().putString(ATTESTED, old).apply() // a refused write still changed the memory
+        throw Failure("prefs")
+    }
+
+    /** A fresh P-256 signing key under the next alias; the previous one is dropped. [key] stores the name. */
     private fun newKey(): String {
         val n = prefs.getInt(KEY_N, 0) + 1
         val alias = "wg-attest-$n"
@@ -198,7 +220,7 @@ class Attest(private val context: Context) {
                     .build()
             )
         }.generateKeyPair()
-        prefs.edit().putInt(KEY_N, n).putString(ALIAS, alias).remove(ATTESTED).commit()
+        prefs.edit().putInt(KEY_N, n).putString(ALIAS, alias).remove(ATTESTED).apply()
         return alias
     }
 

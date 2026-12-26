@@ -5,6 +5,7 @@
 import { _android as android } from 'playwright';
 import { mkdirSync, writeFileSync, appendFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { hangWatch } from './own-hangs.mjs';
 
 // smoke last: it claims the run's one invite (bd med-nt9p.25). local-smoke (bd med-nt9p.32.6) is the
 // passkey-free full-app run; local-visual (one shot per scene) and the other local-* run on their own
@@ -37,7 +38,11 @@ const [device] = await android.devices();
 if (!device) throw new Error('no adb device');
 log('device', device.model(), device.serial());
 
-const shell = async (cmd) => (await device.shell(cmd)).toString().trim();
+const hangs = hangWatch(pkg);
+const shell = async (cmd) => {
+  if (/\blogcat\b.*\s-c\b/.test(cmd)) await hangs.look();
+  return (await device.shell(cmd)).toString().trim();
+};
 
 // The dispatch inputs; scenarios that need another value set and restore it themselves.
 async function applyInputs() {
@@ -60,7 +65,8 @@ const ctx = {
   expiredClaimUrl: process.env.QA_EXPIRED_CLAIM_URL, // smoke/all only: a second invite, backdated in the DB
   results,
   applyInputs,
-  sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
+  keepHangs: hangs.look, // before a reboot; a `logcat -c` through ctx.shell does it by itself
+  sleep:(ms) => new Promise((r) => setTimeout(r, ms)),
   /** Full-screen device screenshot (system bars, keyboard) → screenshots/<scenario>-<name>.png. */
   async shot(name) {
     const file = `${ctx.scenario}-${name}.png`;
@@ -341,7 +347,8 @@ const ctx = {
 
 let failed = false;
 try {
-  await shell('settings put global hide_error_dialogs 1'); // no new ones over the app; Android then ends the app instead
+  await shell('settings put global hide_error_dialogs 1'); // no new ones over the app; Android then ends the app instead (own-hangs.mjs)
+  await shell('logcat -b events -G 16M'); // a long scenario's hang must still be in it at the end
   await applyInputs();
   // A freshly booted emulator keeps restarting Play services for a while, which can kill the app.
   log('settling'); await ctx.sleep(45_000);
@@ -369,6 +376,8 @@ try {
         else for (const s of steps.slice(from)) s.retried = true;
       } finally {
         await applyInputs().catch(() => {});
+        // Its own step, so the scenario's error stays; a hang fails the run also when the retry passes.
+        await ctx.step('our app never stopped responding', () => hangs.check(name, results)).catch((e) => { log(name, e.message); failed = true; });
       }
     }
   }

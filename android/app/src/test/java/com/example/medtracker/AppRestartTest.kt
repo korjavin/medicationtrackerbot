@@ -32,6 +32,7 @@ import org.robolectric.shadows.ShadowProcess
 import org.robolectric.shadows.ShadowSystemClock
 import org.robolectric.shadows.ShadowToast
 import org.robolectric.shadows.ShadowWebView
+import org.robolectric.util.ReflectionHelpers
 import java.io.File
 import java.time.Duration
 
@@ -65,7 +66,7 @@ class AppRestartTest {
         val reply = { s: String -> replies += s; Unit }
         MainActivity::class.java.declaredMethods.single { it.name == "onBridge" }.apply { isAccessible = true }
             .invoke(a, JSONObject().put("op", op).put("id", 1).put("args", args).toString(), Uri.parse(origin), main, reply)
-        if (op == "local.reset" || op == "local.erase") afterTheLog()
+        if (op == "local.reset" || op == "local.erase" || op == "setEgressHosts") afterTheLog()
         assertTrue("$op answered ${replies.size} times: $replies", replies.size <= 1)
         return replies.firstOrNull()?.let { JSONObject(it) }
     }
@@ -655,6 +656,59 @@ class AppRestartTest {
             val want = if (spare) h else null
             assertEquals("the account, spare=$spare", want, shell.getString("accountHost", null))
             assertEquals("its erase, spare=$spare", want, shell.getString(Invite.ERASE_HOST_KEY, null))
+        }
+    }
+
+    /** bd med-vy29: the page's list, never a wider one in this process, and on the disk with the spare's room. */
+    @Test
+    fun theHostsOfAnOwnAiReachAFullPhonesDisk() {
+        fun changed(vararg hosts: String, saved: Boolean = true): Boolean {
+            val r = bridge(activity(), "setEgressHosts", JSONObject().put("hosts", JSONArray(hosts.toList())))!!.getJSONObject("result")
+            assertEquals("the page is told whether it is on the disk", saved, r.opt("saved"))
+            return r.getBoolean("changed")
+        }
+        fun written() = ReflectionHelpers.callStaticMethod<Unit>(Class.forName("android.app.QueuedWork"), "waitToFinish")
+        fun full(spare: Boolean, body: () -> Unit) {
+            written()
+            FullDisk.save(c, shell, shell.edit()) // makes the spare
+            val phone = FullPhone(File(dir, "shell.xml"), spare)
+            try { body(); written() } finally { phone.end() }
+        }
+        val key = LocalOrigin.HOSTS_KEY
+        assertTrue(changed("a.test", "b.test"))
+        assertFalse("nothing new", changed("a.test", "b.test"))
+        full(false) {} // a new process
+        assertEquals("a normal write, its form unchanged", "a.test b.test", shell.getString(key, null))
+        full(false) {
+            assertTrue("the page loads again with the new list", changed("a.test", saved = false))
+            assertEquals("a.test", shell.getString(key, null))
+            assertFalse("once", changed("a.test", saved = false))
+        }
+        assertEquals("refused: the old list until the page sends its own", "a.test b.test", shell.getString(key, null))
+        for (hosts in listOf(arrayOf("a.test"), arrayOf("a.test", "c.test"))) {
+            full(true) { assertTrue(changed(*hosts)) }
+            assertEquals(hosts.joinToString(" "), shell.getString(key, null))
+        }
+    }
+
+    /** bd med-vy29: an invite link or a host left on the disk is no finished erase; the page then says so. */
+    @Test
+    fun aResetOnAFullPhoneIsDoneOnlyWhenTheSettingsAreGone() {
+        val left = listOf(LocalOrigin.HOSTS_KEY, Invite.URL_KEY, Invite.AT_KEY, "leaveHost")
+        for (spare in listOf(true, false)) {
+            LocalState.set(c, LocalState.NONE) // its own file
+            shell.edit().putString(LocalOrigin.HOSTS_KEY, "a.test").putString(Invite.URL_KEY, "https://me.example.org/#claim=x")
+                .putLong(Invite.AT_KEY, 1).putString("leaveHost", "old.example.com").commit()
+            FullDisk.save(c, shell, shell.edit()) // makes the spare
+            val phone = FullPhone(File(dir, "shell.xml"), spare)
+            try {
+                val r = bridge(activity(), "local.reset")!!
+                assertEquals("spare=$spare", if (spare) "" else "write failed", r.optString("error"))
+            } finally {
+                phone.end()
+            }
+            if (!spare) assertTrue("with room again", bridge(activity(), "local.reset")!!.getBoolean("result"))
+            assertEquals("spare=$spare", emptyList<String>(), left.filter { shell.contains(it) })
         }
     }
 

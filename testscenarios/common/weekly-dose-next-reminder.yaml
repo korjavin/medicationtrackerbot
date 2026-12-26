@@ -1,0 +1,22 @@
+id: weekly-dose-next-reminder
+title: After a weekly dose is taken, the reminder for the next one is planned
+platforms: [web, android, ios]
+preconditions:
+  - One medicine, once a week, and nothing else that reminds
+  - Reminders are allowed; on the web an account with Web Push or the Telegram bot
+steps:
+  - Take the weekly dose 5 minutes before its time, then don't open the app again until the next one
+  - Do the same with a dose taken 12 hours early
+  - Do the same with a dose taken on time in the week before the clocks go back, and with one snoozed for 30 minutes first
+  - Do the same with a daily medicine beside it
+  - On an iPhone, do the same with several daily medicines (five or more dose times a day)
+invariants:
+  - The next weekly dose rings at its time, on the phone, by Web Push and in Telegram, whichever is chosen
+  - Daily reminders of the first 7 days, and their repeats, stay the same
+  - "After the last planned reminder the phone shows \"Open the app to keep reminders running\""
+  - "Known limits: a dose taken more than about 23 hours early leaves the next one out until the app is opened again; an iPhone holds 64 notifications, so some or all of the 8th day may be left out from about four daily dose times with repeats on (Strict; five with Flexible) or eight without repeats; the notice then comes after the last planned reminder"
+covered_by:
+  web: manual  # partial: web/cloud/js/tests/push.med-ids.test.js drives the take and pins the Web Push and Telegram upload, internal/cloudserver/push_test.go#TestPutSchedule_EighthDay the row on the server; missing: a real push and a real Telegram message a week later
+  android: manual  # partial: web/cloud/js/tests/push.med-ids.test.js pins the list handed to the shell (stand-in bridge); missing: a real phone that rings a week later
+  ios: manual  # partial: same as android; the limit of 64 is pinned in web/cloud/js/tests/reminders.local-notifications.test.js, not on a real iPhone
+source: [med-qlvo]

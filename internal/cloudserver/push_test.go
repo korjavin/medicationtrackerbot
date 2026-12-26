@@ -268,6 +268,52 @@ func TestPutSchedule_DeliveryValidation(t *testing.T) {
 	}
 }
 
+// TestPutSchedule_EighthDay: doses are planned 8 days ahead (bd med-qlvo); the
+// relay keeps such a row for both channels and sends it on its day.
+func TestPutSchedule_EighthDay(t *testing.T) {
+	store := setupStore(t)
+	account, claimToken := setupInvite(t, store)
+	addBotRow(t, store, account.ID)
+	host := account.Subdomain + ".localhost"
+
+	webauthnAPI := NewWebAuthnAPI(store, "test-session-secret-at-least-32-bytes-long")
+	pushAPI := NewPushAPI(store, &fakeSender{}, "test-session-secret-at-least-32-bytes-long")
+	mux := http.NewServeMux()
+	webauthnAPI.RegisterRoutes(mux)
+	pushAPI.RegisterRoutes(mux)
+	h := New("localhost", store, testFS(), testAppFS(), testDomainFS(), mux, "", false, false)
+	session := registerAndGetSession(t, h, host, claimToken)
+
+	fireAt := time.Now().Add(8*24*time.Hour - time.Minute)
+	body, _ := json.Marshal(putScheduleRequest{Entries: []scheduleEntryWire{
+		{FireAtUnix: fireAt.Unix(), CT: []byte("ct"), Delivery: "both", TGText: "Time to take: X"},
+	}})
+	r := httptest.NewRequest(http.MethodPut, "/api/push/schedule", bytes.NewReader(body))
+	r.Host = host
+	r.AddCookie(session)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, r)
+	if rec.Code/100 != 2 {
+		t.Fatalf("PUT status = %d", rec.Code)
+	}
+
+	for _, tc := range []struct {
+		at   time.Time
+		want int
+	}{{fireAt.Add(-time.Minute), 0}, {fireAt.Add(time.Second), 1}} {
+		due, err := store.DueScheduledPushes(t.Context(), tc.at)
+		if err != nil {
+			t.Fatalf("DueScheduledPushes: %v", err)
+		}
+		if len(due) != tc.want {
+			t.Fatalf("due at %v: %d rows, want %d", tc.at, len(due), tc.want)
+		}
+		if tc.want == 1 && (due[0].Delivery != "both" || due[0].TGText != "Time to take: X" || string(due[0].CT) != "ct") {
+			t.Errorf("due row = %+v", due[0])
+		}
+	}
+}
+
 // TestNativeTokens_Routes guards POST/DELETE /api/push/native-tokens
 // (med-erq1.1): session required, platform allowlist + token cap, 204 on
 // success, and the row lands under (and leaves) the session's account.

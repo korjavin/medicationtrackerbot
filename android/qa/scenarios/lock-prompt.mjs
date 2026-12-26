@@ -12,6 +12,10 @@ const TIMES = 3;
 const PIN = '1234';
 const HOLD = 4000; // the prompt must still be up after this long
 const expect = (cond, what) => { if (!cond) throw new Error(what); };
+// What the lock did wrong: a try that saw one of these fails, killed or not. A dead app draws nothing, so
+// a kill by itself reads as "neither prompt nor lock screen", never as "no prompt" or a page on screen.
+const PROMPT_ERROR = /^(no prompt|asked |the prompt |the page |a cancel was followed|a rotation asked)/;
+export const madeAgain = (error, killed) => killed && !PROMPT_ERROR.test(error);
 
 export default async function lockPrompt(ctx) {
   const { shell, pkg, device, sleep } = ctx;
@@ -105,13 +109,15 @@ export default async function lockPrompt(ctx) {
   /**
    * `times` tries of `fn(i)`, each from the open, unlocked app; a failed one is counted and the next goes on.
    * A try in which Android killed the app is no return: it is listed in `killed` and made again, at most 5 in all.
+   * Not one with a prompt error (PROMPT_ERROR): that one fails, marked `killed`.
    */
   const tries = (name, times, fn) => ctx.step(`${name}: ${times} of ${times}`, async () => {
     let ok = 0;
     for (let i = 0; i < times; i++) {
       const before = await kills();
-      const voided = async (error) => {
-        if ((await kills()) === before || r.killed.length >= 5) return false;
+      const wasKilled = async () => (await kills()) > before;
+      const voided = async (error, killed) => {
+        if (!madeAgain(error, killed) || r.killed.length >= 5) return false;
         r.killed.push({ name, i, error, at: await shell('date +%T') });
         ctx.log('LOCK-PROMPT', name, i, 'made again, Android killed the app as not responding:', error);
         i--;
@@ -121,12 +127,13 @@ export default async function lockPrompt(ctx) {
       try {
         expect(await inFront() && await pageIn(), 'the app was not open in front before the try');
         if (!(await fn(i))) await type(); // true: fn unlocked by itself
-        if (await voided('passed')) continue;
+        if (await voided('passed', await wasKilled())) continue;
         ok++;
       } catch (e) {
         const error = String(e.message).split('\n')[0];
-        if (await voided(error)) continue;
-        r.failed.push({ name, i, error, at: await shell('date +%T') });
+        const killed = await wasKilled();
+        if (await voided(error, killed)) continue;
+        r.failed.push({ name, i, error, killed, at: await shell('date +%T') });
         ctx.log('LOCK-PROMPT', name, i, error);
         if (r.failed.filter((f) => f.name === name).length === 1) await ctx.shot(`failed-${name.replace(/\W+/g, '-')}`);
         await recover();
@@ -242,6 +249,8 @@ export default async function lockPrompt(ctx) {
         await sleep(HOLD);
         r.split = { focused: await focused(), unlock: await has({ text: 'Unlock' }, 3000), page: await pageIn(), asked: (await asks()) - n };
         await ctx.shot('split');
+        expect(!r.split.page, 'the page is in the window beside the other app');
+        expect(r.split.asked <= 1, `asked ${r.split.asked} times`);
         expect(!r.split.focused && r.split.unlock && !r.split.page && r.split.asked === 1, `not locked beside the other app without the focus: ${JSON.stringify(r.split)}`);
         await device.tap({ text: 'Unlock' });
         await held(n + 1);

@@ -9,6 +9,7 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.content.SharedPreferences
 import android.os.UserManager
+import android.provider.Settings
 import android.widget.RemoteViews
 import com.example.medtracker.WidgetList.Button
 import com.example.medtracker.WidgetList.Kind
@@ -827,6 +828,57 @@ class TodayWidgetTest {
             Notifications.clear(c)
             schedule()
         }
+    }
+
+    /** bd med-wxc5. The test can't set the clock: set back by 10 minutes, every stored time is that much further ahead. */
+    @Test
+    fun withTheClockSetBackASilencedReminderRingsAndOneAnUndoRangStaysQuiet() {
+        Settings.Global.putInt(c.contentResolver, Settings.Global.BOOT_COUNT, 6)
+        val prefs = c.createDeviceProtectedStorageContext().getSharedPreferences("reminders", Context.MODE_PRIVATE)
+        /** The clock goes back and the page sends the dose, open, and its repeat; in how many seconds the next alarm is. */
+        fun nextAfterBack(own: Long): Long {
+            for (key in listOf("rows", "heard")) {
+                val stored = JSONArray(prefs.getString(key, "[]"))
+                for (i in 0 until stored.length()) stored.getJSONObject(i).let { it.put("fireAtUnix", it.getLong("fireAtUnix") + 600) }
+                prefs.edit().putString(key, stored.toString()).commit()
+            }
+            prefs.edit().putLong("postedThrough", prefs.getLong("postedThrough", 0) + 600).commit()
+            schedule(reminder("s:$noon", own + 600, "m"), reminder("s:$noon", own + 4200, "m"))
+            return shadowOf(c.getSystemService(AlarmManager::class.java)).scheduledAlarms
+                .single { shadowOf(it.operation).savedIntent.component?.className == Notifications.Fire::class.java.name }.triggerAtMs / 1000 - own
+        }
+        fun due() = JSONArray(rows()).getJSONObject(0).getLong("fireAtUnix")
+
+        silenced()
+        val first = due()
+        at(60)
+        TodayWidget.refresh(c)
+        prefs.edit().remove("actions@a.test").commit() // the page has the Take; then it is un-taken in the app
+        assertEquals("it never made a sound", 600L, nextAfterBack(first))
+
+        Notifications.clear(c)
+        schedule()
+        silenced()
+        val second = due()
+        undo()
+        fire()
+        assertEquals(listOf("s:$noon"), shade)
+        assertEquals("the Undo rang for it: only the repeat", 4200L, nextAfterBack(second))
+
+        Notifications.clear(c)
+        schedule()
+        silenced()
+        undo()
+        val put = JSONArray(rows()).let { it.getJSONObject(it.length() - 1) }
+        assertTrue(put.has("again"))
+        fire()
+        val end = system + 5 // the snooze's: after the Undo's ring, within the 5 s Fire looks ahead
+        assertTrue(Notifications.press(c, "a.test", "snooze", put, end - Notifications.SNOOZE))
+        assertEquals(emptyList<String>(), shade)
+        fire()
+        assertEquals("the snooze ends", listOf("s:$noon"), shade)
+        prefs.edit().remove("actions@a.test").commit() // the page has the Snooze
+        assertEquals("a Snooze of the Undo's ring rang at its own time: only the repeat", 4200L, nextAfterBack(end))
     }
 
     /** Neither may lose the reminder: the note on the press, or the reminders' own mark, refused by a full phone. */
