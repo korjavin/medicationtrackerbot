@@ -10,12 +10,14 @@ steps:
   - 'On A, finish with Merge (a move) or Replace (a file)'
   - Reload both devices
   - 'Again: on A restore while offline, then restore another file on B, then open A online'
+  - 'Again with A as the only device of the account, once with the app open in a second tab'
 invariants:
   - 'After Merge, both devices and a newly added one show the reading from B and the records from A'
   - 'After Replace the readings are the file''s, and the Telegram assistant still opens its messages (its key is in no backup)'
   - 'Merge without a connection changes nothing and says "Nothing was merged"; so it does when this device has no room for the latest records or an earlier restore still waits, and then it names that, not the connection; Replace still works offline and uploads at a later open'
   - 'The same on a device too full to store what B saved: Merge changes nothing, Replace uploads only once everything from B is stored here'
   - 'When B''s restore came first, also in the seconds while A''s own restore was still uploading, A shows the account and the notice "Records may be missing"; it comes back at every open until OK is tapped'
+  - 'On the only device of an account "Records may be missing" never appears after a restore or a move, and syncing goes on; every dose stands as in the file'
   - An entry made on A after its restore and not yet sent is still there after that notice
   - 'A Merge an older version left waiting is uploaded by this one, or the notice says it may be missing; also when the account had an import before'
   - 'A page from before this version that restores shows "Update required" and uploads after the reload; its other entries sync as before'
@@ -28,4 +30,4 @@ covered_by:
   web: web/cloud/js/tests/sync.import.test.js  # two devices, one account; importAll and the notice: web/cloud/js/tests/cloud-boot.test.js; the outdated page: internal/cloudserver/sync_test.go#TestSyncAPI_ImportBumpNeedsHeader
   android: web/cloud/js/tests/sync.import.test.js  # the same page code
   ios: web/cloud/js/tests/sync.import.test.js  # the same page code
-source: [med-y5xo, med-w614]
+source: [med-y5xo, med-w614, med-9rr2]

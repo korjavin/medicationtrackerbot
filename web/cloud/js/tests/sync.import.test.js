@@ -4,7 +4,7 @@
 // importAll itself and the notice: cloud-boot.test.js. For the person:
 // testscenarios/common/restore-beside-another-device.yaml.
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { IDBDatabase } from 'fake-indexeddb';
+import { IDBDatabase, IDBObjectStore } from 'fake-indexeddb';
 import { openDb } from '../localdb.js';
 import { device, fixtureAccount, syncServer, uploadStore } from './helpers/two-devices.js';
 
@@ -1270,5 +1270,353 @@ describe('an import the server refused', () => {
       expect(await open(a, ctx)).toEqual(HERE);
       expect(await status(a, ctx)).toMatchObject({ restoreBlocked: true, importRejected: true });
     }, 30000);
+  });
+});
+
+// bd med-9rr2: a fresh account, one device, whose records move in, said "changed
+// on another device". The server announces every durable write to the writer's
+// own page too (notifySync, internal/cloudserver/sync.go), and that page then
+// pulls beside its own import (requestDrain wake).
+describe('a claim that moves this device\'s records in, alone in the account', () => {
+  const at = 1751000000000;
+  const MOVED = [
+    { recordId: 1, recordType: 'medication', clientTs: at, deleted: false, name: 'A', dosage: '100mg', inventory_count: 30 },
+    { recordId: 'intake-1-1', recordType: 'intake', clientTs: at + 1, deleted: false, medication_id: 1, scheduled_at: '2026-07-02T08:00:00Z', status: 'TAKEN', rev: 2, via: 'user', acted_at: '2026-07-02T08:05:00Z', taken_at: '2026-07-02T08:05:00Z' },
+    { recordId: 'intake-1-2', recordType: 'intake', clientTs: 0, deleted: false, medication_id: 1, scheduled_at: '2026-07-03T08:00:00Z', status: 'PENDING' },
+    { ...bp('bp-1'), recordType: 'bp' },
+    { recordId: 'w-1', recordType: 'weight', clientTs: at + 2, deleted: false, weight: 70.5 },
+    { recordId: 'settings', recordType: 'settings', clientTs: at + 3, deleted: false, med_register: 'eu' },
+    { recordId: 'bp-gone', recordType: 'bp', clientTs: at + 4, deleted: true },
+    { recordId: 'sleep-hk-2026-07-01', recordType: 'sleep', clientTs: at + 5, deleted: false, light_minutes: 300 },
+    { recordId: 'ws-1', recordType: 'workoutsession', clientTs: at + 6, deleted: false, status: 'pending' },
+    { recordId: 'tzfloor', recordType: 'tzfloor', clientTs: 0, deleted: false, timezone: 'Europe/Berlin', at: at + 7 },
+  ];
+  // Beats the row above in a merge, however old: a fuller night, a finished workout, an earlier zone.
+  const STRONGER = [
+    { ...MOVED[7], light_minutes: 400 },
+    { ...MOVED[8], status: 'completed', completed_at: '2026-07-02T09:00:00Z' },
+    { ...MOVED[9], timezone: 'Asia/Tokyo', at },
+  ];
+  const KEY = { recordId: 'inboxkey', clientTs: 2, deleted: false, privateKey: 'AA==' }; // written by the page before the move
+  // Every row with its whole content, tombstones too; only the bump is left out.
+  const content = async (d, ctx) => {
+    d.use();
+    return (await d.sync.readAllRawRecords(ctx)).filter((r) => r.recordType !== 'importbump')
+      .sort((x, y) => (String(x.recordId) < String(y.recordId) ? -1 : 1));
+  };
+  const sorted = (rows) => [...rows].sort((x, y) => (String(x.recordId) < String(y.recordId) ? -1 : 1));
+
+  async function claimed(moved = MOVED) {
+    const server = syncServer();
+    const ctx = await fixtureAccount();
+    const a = await device(server, ctx);
+    await a.sync.pullOnOpen(ctx);
+    await a.sync.writeRecord(ctx, 'inboxkey', KEY);
+    expect(await a.sync.flushConfirmed(ctx)).toBe(true);
+    server.requests.length = 0;
+    const move = () => a.sync.replaceAllRecords((here) => ({ records: [...moved, ...here] }), { armImport: true }).then(() => a.sync.forceSnapshot(ctx));
+    return { server, ctx, a, move, want: sorted([...moved, { ...KEY, recordType: 'inboxkey' }]) };
+  }
+
+  // The next two starts of the app, and a device that joins afterwards.
+  async function after({ server, ctx, a }) {
+    vi.stubGlobal('fetch', server.fetch);
+    let told = await a.sync.importWasOvertaken();
+    let page;
+    for (let i = 0; i < 2; i += 1) {
+      page = await device(server, ctx, a.idb);
+      await page.sync.pullOnOpen(ctx);
+      told ||= await page.sync.importWasOvertaken();
+    }
+    const waits = (await meta(page)).forceSnapshotPending;
+    const here = await content(page, ctx);
+    const joined = await device(server, ctx);
+    await joined.sync.pullOnOpen(ctx);
+    return { told, waits, here, there: await content(joined, ctx) };
+  }
+
+  const REQUESTS = ['GET ops', 'POST ops', 'POST snapshot'];
+  const FAULTS = {
+    'cancelled before the server': async () => { throw new TypeError('cancelled'); },
+    'answer lost': async (send) => { await send(); throw new TypeError('connection lost'); },
+    // The page is gone (a reload, a second start): nothing after it runs.
+    'page gone before the server': (_send, gone) => { gone(); return new Promise(() => {}); },
+    'page gone before the answer': async (send, gone) => { await send(); gone(); return new Promise(() => {}); },
+  };
+  it.each([
+    ['no request', 'no fault'],
+    ...REQUESTS.flatMap((request) => Object.keys(FAULTS).map((fault) => [request, fault])),
+  ])('%s, %s: every record arrives unchanged and nothing is said', async (request, fault) => {
+    const all = await claimed();
+    const { server, a, move, want } = all;
+    let hit = 0;
+    let outcome;
+    await new Promise((gone, failed) => {
+      vi.stubGlobal('fetch', async (url, init) => {
+        const name = `${init?.method === 'POST' ? 'POST' : 'GET'} ${new URL(String(url), 'https://account.example').pathname.split('/').pop()}`;
+        if (hit || name !== request) return server.fetch(url, init);
+        hit += 1;
+        return FAULTS[fault](() => server.fetch(url, init), gone);
+      });
+      move().then((o) => { outcome = o; gone(); }, failed);
+    });
+    if (request === 'no request') expect({ outcome, requests: server.requests }).toEqual({ outcome: 'synced', requests: REQUESTS });
+    else expect(hit).toBe(1);
+    expect(await after(all)).toEqual({ told: false, waits: false, here: want, there: want });
+    expect(await a.sync.importWasOvertaken()).toBe(false);
+  });
+
+  it('without any records of its own nothing is said either', async () => {
+    const all = await claimed([]);
+    expect(await all.move()).toBe('synced');
+    expect(await after(all)).toEqual({ told: false, waits: false, here: all.want, there: all.want });
+  });
+
+  // The wake for the bump has read the store's bump row (none, or an older one)
+  // when the import puts its own with the id; then it puts the op's, without one.
+  // Two transactions, so only the order of these steps is forced here: the get's
+  // result reaches the wake once the import's put was queued.
+  function wakeDuringTheUpload({ server, ctx, a }, { race = true, wakeAgain = true } = {}) {
+    let armed = race;
+    let read;
+    let release;
+    const wasRead = new Promise((r) => { read = r; });
+    const { get, put } = IDBObjectStore.prototype;
+    let inWake = false;
+    vi.spyOn(IDBObjectStore.prototype, 'get').mockImplementation(function spied(key) {
+      const req = get.call(this, key);
+      if (!armed || !inWake || this.name !== 'records' || key !== BUMP_ID || this.transaction.mode !== 'readonly') return req;
+      armed = false; // the old get; a get inside the write's own transaction needs no order
+      const late = { get result() { return req.result; }, get error() { return req.error; } };
+      release = () => late.onsuccess?.();
+      read();
+      return late;
+    });
+    vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function spied(value, ...rest) {
+      const req = put.call(this, value, ...rest);
+      if (this.name === 'records' && value?.recordId === BUMP_ID && value.id) { release?.(); release = null; }
+      return req;
+    });
+    vi.stubGlobal('fetch', async (url, init) => {
+      const res = await server.fetch(url, init);
+      if (init?.method !== 'POST' || !res.ok) return res;
+      if (String(url).endsWith('/ops')) {
+        inWake = true;
+        const wake = a.sync.requestDrain(ctx, { wake: true });
+        await (race ? Promise.race([wasRead, wake]) : wake);
+        setTimeout(() => { release?.(); release = null; }, 100); // a repair may make the import's put wait for the wake
+      } else if (wakeAgain) { // the snapshot's own wake is quicker than its answer
+        for (let i = 0; i < 2; i += 1) await a.sync.requestDrain(ctx, { wake: true });
+      }
+      return res;
+    });
+  }
+  // RACE is bd med-9rr2: the row lost its id, and the import passed for another
+  // device's. CONTROL is its twin without the overlap.
+  const CONTROL = ['the wake is done before the answer', false];
+  const RACE = ['the wake writes last', true];
+  async function moveWithWake({ race, tab = false, loseAnswer = false }) {
+    const all = await claimed();
+    const waker = tab ? await device(all.server, all.ctx, all.a.idb) : all.a;
+    wakeDuringTheUpload({ ...all, a: waker }, { race, wakeAgain: !loseAnswer });
+    all.server.loseSnapshotAnswer = loseAnswer;
+    await all.move();
+    all.server.loseSnapshotAnswer = false;
+    vi.restoreAllMocks();
+    return { ...(await after(all)), want: all.want };
+  }
+  describe.each([
+    ['this page', {}],
+    ['a second tab', { tab: true }],
+    ['this page, and the snapshot\'s answer is lost', { loseAnswer: true }],
+  ])('a wake during the upload, in %s', (_where, how) => {
+    it.each([CONTROL, RACE])('loses no record (%s)', async (_what, race) => {
+      const { here, there, want } = await moveWithWake({ race, ...how });
+      expect({ here, there }).toEqual({ here: want, there: want });
+    });
+    it('is no other device (control)', async () => {
+      expect((await moveWithWake({ race: false, ...how })).told).toBe(false);
+    });
+    it('is no other device, also when it writes last', async () => {
+      expect((await moveWithWake({ race: true, ...how })).told).toBe(false);
+    });
+  });
+
+  const bumpRow = async (d, ctx) => (await d.sync.readAllRawRecords(ctx)).find((r) => r.recordId === BUMP_ID);
+
+  // The other order: the wake's page of changes comes once the import's row is there.
+  it('the op, read after the import put its own row, leaves that row as it is', async () => {
+    const { server, ctx, a, move } = await claimed();
+    let putDone;
+    const own = new Promise((r) => { putDone = r; });
+    const { put } = IDBObjectStore.prototype;
+    vi.spyOn(IDBObjectStore.prototype, 'put').mockImplementation(function spied(value, ...rest) {
+      if (this.name === 'records' && value?.recordId === BUMP_ID && value.id) this.transaction.addEventListener('complete', putDone);
+      return put.call(this, value, ...rest);
+    });
+    let asked;
+    const wakeAsked = new Promise((r) => { asked = r; });
+    let wake;
+    let held;
+    vi.stubGlobal('fetch', async (url, init) => {
+      const res = await server.fetch(url, init);
+      const what = `${init?.method || 'GET'} ${String(url).split('/').pop()}`;
+      if (what === 'POST ops') {
+        wake = a.sync.requestDrain(ctx, { wake: true });
+        await wakeAsked; // from the cursor before the bump
+      } else if (what === 'POST snapshot') {
+        await wake;
+      } else if (wake && !held) {
+        held = (await res.clone().json()).ops.length;
+        asked();
+        await own;
+      }
+      return res;
+    });
+    await move();
+    expect(held).toBe(1); // the wake did get the op
+    expect((await bumpRow(a, ctx)).id).toBe((await meta(a)).importGen);
+    expect(await a.sync.importWasOvertaken()).toBe(false);
+  });
+
+  // B's restore got as far as its bump: that op is all A can pull.
+  async function bumpOfB() {
+    const all = await claimed();
+    const { server, ctx, a, move } = all;
+    await move();
+    const mine = await bumpRow(a, ctx);
+    const b = await device(server, ctx);
+    await b.sync.pullOnOpen(ctx);
+    server.snapshotStatus = 413;
+    expect(await restore(b, ctx, 'bp-b')).toBe('rejected');
+    a.use();
+    return { ...all, mine };
+  }
+  it('a later import of another device still takes the row', async () => {
+    const { ctx, a, mine } = await bumpOfB();
+    expect(mine.id).toBeTruthy();
+    await a.sync.pullOnOpen(ctx);
+    const row = await bumpRow(a, ctx);
+    expect(row.clientTs).toBeGreaterThan(mine.clientTs);
+    expect(row.id).toBeUndefined();
+  });
+  // Another tab's reset: this page learns of it only inside its own transaction.
+  it('a reset between the pull and the write leaves the emptied store empty', async () => {
+    const { server, ctx, a } = await bumpOfB();
+    let pulled = false;
+    vi.stubGlobal('fetch', async (url, init) => {
+      const res = await server.fetch(url, init);
+      if (!pulled && init?.method !== 'POST' && new URL(String(url), 'https://account.example').pathname.endsWith('/ops')) {
+        pulled = true;
+        const db = await openDb();
+        await new Promise((resolve, reject) => {
+          const tx = db.transaction(['records', 'pending', 'sync_meta'], 'readwrite'); // as resetLocalSync wipes
+          for (const name of tx.objectStoreNames) tx.objectStore(name).clear();
+          tx.objectStore('sync_meta').put('reset-in-another-tab', 'syncGen');
+          tx.oncomplete = resolve;
+          tx.onerror = () => reject(tx.error);
+        });
+        db.close();
+      }
+      return res;
+    });
+    await a.sync.requestDrain(ctx, { wake: true });
+    expect(pulled).toBe(true);
+    expect(await a.sync.readAllRawRecords(ctx)).toEqual([]);
+  });
+
+  // Settings > Restore, replace, on A. B was there already: since the file was
+  // made it took a dose, undid another and changed the medicine, a night, a workout
+  // and the zone (all sent), has a reading unsent, and pulled the import's bump
+  // alone before its page closed.
+  // `marked`: B met a saved state it could not decode, twice (integrityErrors), so
+  // its next start loads the saved state again before it pulls, and tells by the
+  // id that it never saw that import.
+  async function restoreBesideB({ race, marked }) {
+    const all = await claimed();
+    const { server, ctx, a } = all;
+    await all.move();
+    const b = await device(server, ctx);
+    await b.sync.pullOnOpen(ctx);
+    const send = async (...rows) => {
+      for (const { recordType, ...r } of rows) await b.sync.writeRecord(ctx, recordType, { ...r, clientTs: Date.now() });
+      expect(await b.sync.flushConfirmed(ctx)).toBe(true);
+    };
+    await send({ ...MOVED[1], recordId: 'intake-1-2', scheduled_at: MOVED[2].scheduled_at }, { ...MOVED[1], status: 'PENDING', taken_at: null, rev: 3 }, { ...MOVED[0], dosage: '200mg' }, ...STRONGER);
+    a.use();
+    await a.sync.pullOnOpen(ctx);
+    if (marked) {
+      expect(await uploadStore(a.sync, ctx)).toBe('synced');
+      server.snapshotGarbled = true;
+      b.use();
+      await b.sync.pullOnOpen(ctx);
+      await b.sync.pullOnOpen(ctx);
+      expect((await b.sync.getSyncStatus(ctx)).integrityErrors).toBeGreaterThan(0);
+    }
+    b.use();
+    await b.sync.writeRecord(ctx, 'bp', bp('bp-unsent', Date.now() + 5000), undefined, { flush: false });
+    a.use();
+    wakeDuringTheUpload(all, { race });
+    const upload = globalThis.fetch;
+    vi.stubGlobal('fetch', async (url, init) => {
+      if (init?.method === 'POST' && String(url).endsWith('/snapshot')) {
+        await a.sync.requestDrain(ctx, { wake: true }); // A's own wake is done
+        b.use();
+        await b.sync.requestDrain(ctx, { wake: true });
+        a.use();
+        server.snapshotGarbled = false; // A's replaces it
+      }
+      return upload(url, init);
+    });
+    const stamp = Date.now(); // as importAll stamps the file's rows
+    await a.sync.replaceAllRecords((here) => ({
+      records: [...MOVED.map((r) => ({ ...r, clientTs: stamp })), ...here.filter((r) => r.recordType === 'inboxkey')],
+    }), { armImport: true });
+    await a.sync.forceSnapshot(ctx);
+    vi.restoreAllMocks();
+    vi.stubGlobal('fetch', server.fetch);
+    const result = {};
+    for (const [name, idb] of [['b', b.idb], ['a', a.idb], ['joined', undefined]]) {
+      const d = await device(server, ctx, idb);
+      await d.sync.pullOnOpen(ctx);
+      const rows = await content(d, ctx);
+      const row = (id) => rows.find((r) => r.recordId === id);
+      result[name] = { ids: rows.map((r) => r.recordId), doses: [row('intake-1-1').status, row('intake-1-2').status], dosage: row(1).dosage, others: [row('sleep-hk-2026-07-01').light_minutes, row('ws-1').status, row('tzfloor').timezone] };
+    }
+    return result;
+  }
+  const IDS = [1, 'bp-1', 'bp-gone', 'bp-unsent', 'inboxkey', 'intake-1-1', 'intake-1-2', 'settings', 'sleep-hk-2026-07-01', 'tzfloor', 'w-1', 'ws-1'];
+  const RESTORED = { ids: IDS, doses: ['TAKEN', 'PENDING'], dosage: '100mg', others: [300, 'pending', 'Europe/Berlin'] };
+  const everywhere = { a: RESTORED, b: RESTORED, joined: RESTORED };
+  it.each([[...CONTROL, false], [...RACE, false], [...CONTROL, true]])('a restore beside another device stands on both (%s, race %s, marked %s)', async (_what, race, marked) => {
+    expect(await restoreBesideB({ race, marked })).toEqual(everywhere);
+  });
+  // Without the id, B's doses, night, workout and zone came back, on every device.
+  it('a restore stands also when the wake writes last and the other device could not read the saved state before', async () => {
+    expect(await restoreBesideB({ race: true, marked: true })).toEqual(everywhere);
+  });
+
+  // The server refused the import, then takes it at "Try again", which runs in
+  // the drain slot: only another tab's wake can come in between.
+  async function tryAgain(race) {
+    const all = await claimed();
+    const { server, ctx, a } = all;
+    server.snapshotStatus = 413;
+    expect(await all.move()).toBe('rejected');
+    server.snapshotStatus = 0;
+    const tab = await device(server, ctx, a.idb);
+    wakeDuringTheUpload({ server, ctx, a: tab }, { race });
+    await a.sync.retryStoppedSync(ctx);
+    vi.restoreAllMocks();
+    const { there } = await after(all);
+    expect(there).toEqual(all.want);
+    a.use();
+    return (await a.sync.getSyncStatus(ctx)).restoreBlocked;
+  }
+  it('a refused import that lands at Try again does not pause syncing (control)', async () => {
+    expect(await tryAgain(false)).toBe(false);
+  });
+  it('a refused import that lands at Try again does not pause syncing, also when another tab\'s wake writes last', async () => {
+    expect(await tryAgain(true)).toBe(false);
   });
 });
