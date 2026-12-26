@@ -13,7 +13,7 @@ import {
 import { boundary } from '../../../domain/lineage.js';
 import { createIntakeDomain } from '../../../domain/medintake.js';
 import { computeReminderHorizon } from '../../../domain/reminders.js';
-import { createTzPlanDomain, planDosesWithTzPlan } from '../../../domain/tzplan.js';
+import { createTzPlanDomain, generatePlan, planDosesWithTzPlan } from '../../../domain/tzplan.js';
 import { createApiRouter } from '../../../cloud/js/apishim.js';
 import { cancelReminderRecompute } from '../../../cloud/js/reminders.js';
 
@@ -212,6 +212,36 @@ describe('TZ plan banner — every step names its day on the new place\'s clock 
         expect(env.window.reloadCurrentTab).toHaveBeenCalledTimes(1);
         const card = env.window.TZPlanBanner.mountCard(env.document.createElement('div'));
         expect(lines(card).map((l) => l.endsWith('already past'))).toEqual([true, false]);
+    });
+
+    it('a zone this browser does not know: the time stands in UTC and says so', async () => {
+        const card = await mount([['2027-01-02T18:00:00Z']], { old_tz: 'Mars/Olympus' });
+        expect(lines(card)).toEqual(['Metformin: step 1/1 — Sun, Jan 3, 03:00 new / Sat, Jan 2, 18:00 UTC old']);
+    });
+
+    it('a new plan\'s stored note names the day in both places; a plan made before keeps its note through Apply', async () => {
+        await mount([['2027-01-01T23:30:00Z']], { status: 'REJECTED' });
+        const at = '2027-01-01T11:00:00.000Z';
+        const { steps } = generatePlan({
+            medications: [{ recordId: 1, name: 'Metformin', schedule: JSON.stringify({ type: 'daily', times: ['06:00', '18:00'] }), tz_shift_policy: 'strict' }],
+            oldTz: 'America/New_York',
+            newTz: 'Asia/Tokyo',
+            now: NOW,
+            recentIntakes: [{ recordId: 'intake-1-1798801200', medication_id: 1, status: 'TAKEN', taken_at: at, scheduled_at: at }],
+        });
+        expect(steps.length).toBeGreaterThan(1);
+        for (const s of steps) {
+            const day = (timeZone) => new Intl.DateTimeFormat('en-US', { timeZone, weekday: 'short', month: 'short', day: 'numeric', hourCycle: 'h23', hour: '2-digit', minute: '2-digit' }).format(s.scheduledAtMs);
+            expect(s.note).toContain(` — ${day('America/New_York')} EST old / ${day('Asia/Tokyo')} GMT+9 new`);
+        }
+        env.cleanup();
+
+        await mount([['2027-01-01T23:30:00Z', 'Metformin (medium): step 1/1 — 18:30 EST old / 08:30 GMT+9 new']]);
+        const { plan } = await env.window.apiCall('/api/tz-plan/current', 'GET');
+        await env.window.apiCall(`/api/tz-plan/${plan.id}/approve`, 'POST');
+        const after = await env.window.apiCall('/api/tz-plan/current', 'GET');
+        expect(after.plan.status).toBe('APPROVED');
+        expect(after.steps[0].note).toBe('Metformin (medium): step 1/1 — 18:30 EST old / 08:30 GMT+9 new');
     });
 
     it('keeps the planner\'s "review manually" remark, and shows a medicine name as text', async () => {

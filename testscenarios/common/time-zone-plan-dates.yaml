@@ -11,9 +11,10 @@ invariants:
   - When a step falls on different days in the two places, each time has its own day
   - Before Apply, a step whose time has gone by says "already past"; after Apply it leaves the list and counts as done
   - A plan made by an older app version shows the same
+  - The step note the assistant reads names weekday and date too, in plans made from this version on; older plans keep their note
   - The planner's "review manually" remark stays on its step
 covered_by:
-  web: web/static/js/tests/cloud.shim-contract.tz-plan.test.js  # "every step names its day on the new place's clock"
-  android: web/static/js/tests/cloud.shim-contract.tz-plan.test.js  # the same page code
-  ios: web/static/js/tests/cloud.shim-contract.tz-plan.test.js  # the same page code
+  web: manual  # partial: web/static/js/tests/cloud.shim-contract.tz-plan.test.js pins the lines, web/static/js/tests/today.loader.test.js the mark on a page left open; missing: the whole way through Apply in a browser, a long plan scrolled to Apply
+  android: manual  # partial: same page code and tests as web; missing: a real phone moved to another zone
+  ios: manual  # partial: same as android
 source: [med-dyov]

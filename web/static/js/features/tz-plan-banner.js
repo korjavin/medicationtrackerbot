@@ -95,9 +95,9 @@
         try {
             return new Intl.DateTimeFormat('en-US', { ...opts, timeZone: tz }).format(new Date(ms));
         } catch (_) {
-            // Unknown/absent zone — fall back to the device zone rather than
+            // Unknown zone — say the time in UTC, named as such, rather than
             // dropping the line entirely.
-            return new Intl.DateTimeFormat('en-US', opts).format(new Date(ms));
+            return new Intl.DateTimeFormat('en-US', { ...opts, timeZone: 'UTC', timeZoneName: 'short' }).format(new Date(ms));
         }
     }
 
@@ -105,8 +105,8 @@
     // (web/domain/tzplan.js stepsForMedication appends it to the note).
     const REVIEW_REMARK = 'review manually: gap to first normal dose may be too short';
 
-    // One line of the steps list, built from the step's data: the stored note
-    // has times without a day, also in plans made before this (bd med-dyov).
+    // One line of the steps list, built from the step's data: the stored note of
+    // a plan made before bd med-dyov has times without a day.
     function stepLine(step, plan, allSteps) {
         const total = allSteps.filter((s) => String(s.medication_id) === String(step.medication_id)).length;
         const ms = stepTimeMs(step);
