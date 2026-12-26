@@ -292,12 +292,23 @@ func (r *Repo) ReplaceScheduleChains(ctx context.Context, accountID string, entr
 		if len(entries) == 0 {
 			empty = 1
 		}
+		// The last reminder's time when it goes to Telegram, else NULL twice
+		// (med-xpso): the dry-queue notice needs it after the row is cancelled.
+		var tgFire, tgUpload any
+		if len(entries) > 0 {
+			last := slices.MaxFunc(entries, func(a, b ScheduledPushInput) int { return a.FireAt.Compare(b.FireAt) })
+			if last.Delivery == DeliveryTelegram || last.Delivery == DeliveryBoth {
+				tgFire, tgUpload = storedb.TimeToUnix(last.FireAt), storedb.TimeToUnix(now)
+			}
+		}
 		if fence == nil {
 			if _, err := tx.ExecContext(ctx,
-				`INSERT INTO sync_state (account_id, last_seq, last_schedule_unix, last_schedule_empty) VALUES (?, 0, ?, ?)
+				`INSERT INTO sync_state (account_id, last_seq, last_schedule_unix, last_schedule_empty, last_schedule_tg_fire_unix, last_schedule_tg_upload_unix) VALUES (?, 0, ?, ?, ?, ?)
 				 ON CONFLICT(account_id) DO UPDATE SET last_schedule_unix = excluded.last_schedule_unix,
-				 last_schedule_empty = excluded.last_schedule_empty`,
-				accountID, storedb.TimeToUnix(now), empty); err != nil {
+				 last_schedule_empty = excluded.last_schedule_empty,
+				 last_schedule_tg_fire_unix = excluded.last_schedule_tg_fire_unix,
+				 last_schedule_tg_upload_unix = excluded.last_schedule_tg_upload_unix`,
+				accountID, storedb.TimeToUnix(now), empty, tgFire, tgUpload); err != nil {
 				return err
 			}
 		} else {
@@ -308,13 +319,15 @@ func (r *Repo) ReplaceScheduleChains(ctx context.Context, accountID string, entr
 			// against that capped value, so the ahead device is accepted and a
 			// fresh one ties (breakage F3, Archie 5808).
 			res, err := tx.ExecContext(ctx,
-				`INSERT INTO sync_state (account_id, last_seq, last_schedule_unix, last_schedule_empty, schedule_seq, schedule_generation) VALUES (?, 0, ?, ?, 0, ?)
+				`INSERT INTO sync_state (account_id, last_seq, last_schedule_unix, last_schedule_empty, last_schedule_tg_fire_unix, last_schedule_tg_upload_unix, schedule_seq, schedule_generation) VALUES (?, 0, ?, ?, ?, ?, 0, ?)
 				 ON CONFLICT(account_id) DO UPDATE SET last_schedule_unix = excluded.last_schedule_unix,
 				 last_schedule_empty = excluded.last_schedule_empty,
+				 last_schedule_tg_fire_unix = excluded.last_schedule_tg_fire_unix,
+				 last_schedule_tg_upload_unix = excluded.last_schedule_tg_upload_unix,
 				 schedule_seq = MIN(?, sync_state.last_seq), schedule_generation = excluded.schedule_generation
 				 WHERE excluded.schedule_generation != sync_state.schedule_generation
 				    OR ? >= sync_state.schedule_seq`,
-				accountID, storedb.TimeToUnix(now), empty, fence.Generation, fence.BasedOnSeq, fence.BasedOnSeq)
+				accountID, storedb.TimeToUnix(now), empty, tgFire, tgUpload, fence.Generation, fence.BasedOnSeq, fence.BasedOnSeq)
 			if err != nil {
 				return err
 			}

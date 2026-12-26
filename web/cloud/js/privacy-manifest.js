@@ -163,7 +163,7 @@ export const PRIVACY_MANIFEST = [
     activation: 'opt-in',
     activationNote: 'you grant notification permission',
     byo: 'n/a',
-    evidence: ['internal/cloudserver/push.go:215', 'internal/cloudserver/relay.go:86', 'internal/cloudserver/relay.go:380'],
+    evidence: ['internal/cloudserver/push.go:215', 'internal/cloudserver/relay.go:86', 'internal/cloudserver/relay.go:381'],
     code: {
       go: ['internal/cloudserver/relay.go', 'internal/cloudserver/push.go'],
       hosts: [],
@@ -186,7 +186,7 @@ export const PRIVACY_MANIFEST = [
     activation: 'opt-in',
     activationNote: 'when you allow notifications in the iPhone or Android app with an account; the iPhone app does not register yet',
     byo: 'n/a',
-    evidence: ['internal/cloudserver/relay.go:722', 'internal/cloudserver/nativepush.go:45', 'android/app/src/main/java/com/example/medtracker/Push.kt:80'],
+    evidence: ['internal/cloudserver/relay.go:727', 'internal/cloudserver/nativepush.go:45', 'android/app/src/main/java/com/example/medtracker/Push.kt:80'],
     code: {
       go: ['internal/cloudserver/nativepush.go'],
       hosts: ['api.push.apple.com', 'api.sandbox.push.apple.com', 'fcm.googleapis.com', 'oauth2.googleapis.com'],
@@ -582,7 +582,7 @@ export const PRIVACY_MANIFEST = [
     data: 'Outbound reminder and confirmation text the client composes, and the assistant\'s answers with any health data in them (imported data included), forwarded verbatim; a fixed line the server writes itself, asking you to open the app before planned reminders run out; the opaque medication ids a dose reminder names, stored on its queued row; with each schedule upload, the dose slots of the last 6 hours still due (slot time, opaque medication ids and the re-reminder text at your verbosity), so the relay keeps re-reminding exactly those; your chat id',
     destination: 'The operator\'s relay, then api.telegram.org',
     operatorVisibility: 'plaintext',
-    retention: 'Reminder text is stored readable on the server until the server has processed the reminder or until you unlink Telegram (with detailed reminders it includes medication names), then erased from the queued entry. That can be later than the reminder\'s time, for example if our server is down or its database can\'t be updated. If the reminder repeats, the text for the repeat is kept the same way until that repeat is processed or the dose is recorded; the medication ids and dose-slot key stay on the sent row for 48 hours so a later Confirm tap still resolves, then are erased; our server log keeps your Telegram user id, the chat\'s id, your bot\'s name and id, and the size of messages you send the bot, never their text; Telegram keeps the chat',
+    retention: 'Reminder text is stored readable on the server until the server has processed the reminder or until you unlink Telegram (with detailed reminders it includes medication names), then erased from the queued entry. That can be later than the reminder\'s time, for example if our server is down or its database can\'t be updated. If the reminder repeats, the text for the repeat is kept the same way until that repeat is processed or the dose is recorded; the medication ids and dose-slot key stay on the sent row for 48 hours so a later Confirm tap still resolves, then are erased; our server log keeps your Telegram user id, the chat\'s id, your bot\'s name and id, and the size of messages you send the bot, never their text; the time of the last reminder in your latest plan is kept, even if you cancel that reminder or unlink Telegram, until your app sends a newer plan or for about 90 days after that plan; Telegram keeps the chat',
     activation: 'opt-in',
     activationNote: 'requires you to link your own bot',
     byo: 'The bot is yours; a chat bot cannot be made end-to-end encrypted',
@@ -592,7 +592,7 @@ export const PRIVACY_MANIFEST = [
       'internal/cloudserver/telegram.go:1479',
       'internal/cloudserver/telegram.go:1752',
       'internal/cloudserver/telegram.go:2506',
-      'internal/cloudserver/relay.go:588',
+      'internal/cloudserver/relay.go:593',
       'internal/cloudserver/inbox.go:287',
       'web/cloud/js/inbox-apply.js:561',
     ],
@@ -609,7 +609,7 @@ export const PRIVACY_MANIFEST = [
     userCopy: {
       category: 'visible',
       title: 'Telegram chat + reminders, if you turn them on',
-      detail: 'A chat bot cannot be end-to-end encrypted, so text crosses the relay in plain text both ways. Reminders it sends carry the detail you choose — "Medication time" with no names (generic), or the medication named (detailed) — in Settings → Reminders & notifications. If you have not opened the app for days, our server also sends the chat a fixed line, the same for everyone, asking you to open it so your reminders keep running. The text of a coming Telegram reminder is stored on our server in a form we can read until it is sent or you unlink Telegram (it can stay longer, for example if our server is down or can\'t update its database), and a copy can stay in our backups for up to 30 days; with detailed reminders it includes medication names. The assistant\'s answers go to the chat the same way, so Telegram has them, with any health data in them. Messages you send the bot also transit the relay in the clear; the server seals each on arrival, and the RELAY itself reads only a command at the start (such as /help), never calls AI on it, and never logs it. What happens next is your own app\'s doing: an unlocked device opens the message and may hand it to an AI assistant — your own provider, or the operator\'s trial key with your consent (see "Telegram assistant answers" below). Photos are fetched through the server but never stored there. A dose reminder also carries the opaque id numbers of the medications it names, so tapping Confirm records exactly those doses — numbers only, never names, and at "detailed" the message text already spells the names out. Each schedule upload also lists the doses of the last 6 hours still untaken, the same way (ids, and the reminder text at your chosen detail), so the bot keeps reminding about those and stops for the rest; with Web Push only, nothing of this is sent.',
+      detail: 'A chat bot cannot be end-to-end encrypted, so text crosses the relay in plain text both ways. Reminders it sends carry the detail you choose — "Medication time" with no names (generic), or the medication named (detailed) — in Settings → Reminders & notifications. If you have not opened the app for days, our server also sends the chat a fixed line, the same for everyone, asking you to open it so your reminders keep running. To pick the hour, our server keeps the time of the last reminder in your latest plan, even if you cancel that reminder or unlink Telegram, until your app sends a newer plan or for about 90 days after that plan. The text of a coming Telegram reminder is stored on our server in a form we can read until it is sent or you unlink Telegram (it can stay longer, for example if our server is down or can\'t update its database), and a copy can stay in our backups for up to 30 days; with detailed reminders it includes medication names. The assistant\'s answers go to the chat the same way, so Telegram has them, with any health data in them. Messages you send the bot also transit the relay in the clear; the server seals each on arrival, and the RELAY itself reads only a command at the start (such as /help), never calls AI on it, and never logs it. What happens next is your own app\'s doing: an unlocked device opens the message and may hand it to an AI assistant — your own provider, or the operator\'s trial key with your consent (see "Telegram assistant answers" below). Photos are fetched through the server but never stored there. A dose reminder also carries the opaque id numbers of the medications it names, so tapping Confirm records exactly those doses — numbers only, never names, and at "detailed" the message text already spells the names out. Each schedule upload also lists the doses of the last 6 hours still untaken, the same way (ids, and the reminder text at your chosen detail), so the bot keeps reminding about those and stops for the rest; with Web Push only, nothing of this is sent.',
     },
   },
   {

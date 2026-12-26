@@ -1706,12 +1706,35 @@ func TestStaleTelegramAccounts(t *testing.T) {
 	}
 	want[id] = true
 
-	id = linked("only dose due a second before its plan arrived")
-	upload(id, 6*day, DeliveryTelegram, -6*day-time.Second)
+	id = linked("only dose due an hour before its plan arrived")
+	upload(id, 6*day, DeliveryTelegram, -6*day-time.Hour)
 	want[id] = true
 
-	// Past the allowance the row counts as an older plan's.
-	upload(linked("only dose due 10 minutes before the plan arrived"), 6*day, DeliveryTelegram, -6*day-lastPlanGrace)
+	// The notice stays, at this plan's hour and not the older one's; the dose
+	// stays cancelled.
+	cancelled := linked("only reminder cancelled")
+	upload(cancelled, 7*day, DeliveryTelegram, -7*day+time.Minute)
+	upload(cancelled, 6*day, DeliveryTelegram, -5*day)
+	if err := r.CancelClientPushes(ctx, cancelled, "s:1", now); err != nil {
+		t.Fatalf("CancelClientPushes: %v", err)
+	}
+	due, err := r.DueScheduledPushes(ctx, now)
+	if err != nil {
+		t.Fatalf("DueScheduledPushes: %v", err)
+	}
+	for _, p := range due {
+		if p.AccountID == cancelled {
+			t.Errorf("the cancelled dose is still due: %+v", p)
+		}
+	}
+	want[cancelled] = true
+
+	// After a rollback the older server moves only last_schedule_unix.
+	id = linked("last upload taken by a server without the Telegram columns")
+	upload(id, 30*day, DeliveryTelegram, -23*day)
+	if _, err := r.db.ExecContext(ctx, `UPDATE sync_state SET last_schedule_unix = ? WHERE account_id = ?`, now.Add(-10*day).Unix(), id); err != nil {
+		t.Fatalf("older server's upload: %v", err)
+	}
 
 	id = linked("switched to push since, a repeat still in Telegram")
 	upload(id, 30*day, DeliveryTelegram, -29*day)
@@ -1756,6 +1779,9 @@ func TestStaleTelegramAccounts(t *testing.T) {
 			t.Errorf("%q must not get a Telegram notice", a.AccountID)
 		}
 		delete(want, a.AccountID)
+		if a.AccountID == cancelled && !a.LastReminder.Equal(now.Add(-5*day)) {
+			t.Errorf("cancelled: LastReminder = %v, want the last plan's own", a.LastReminder)
+		}
 		if a.AccountID == first {
 			if exp := (StaleTelegramAccount{AccountID: first, LastSchedule: now.Add(-6 * day), LastReminder: now.Add(2 * day), LastWarned: now}); a != exp {
 				t.Errorf("got %+v, want %+v", a, exp)

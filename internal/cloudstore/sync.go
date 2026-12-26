@@ -453,37 +453,28 @@ type StaleTelegramAccount struct {
 	LastWarned   time.Time // zero when never warned
 }
 
-// lastPlanGrace is how long before its own upload arrived a plan's reminder may
-// have been due: the upload takes a moment, and clocks differ.
-const lastPlanGrace = 10 * time.Minute
-
 // StaleTelegramAccounts returns every account that has a linked Telegram chat
 // and Telegram reminders on, and that meets the dry-queue conditions of
 // AccountsNeedingStaleSyncWarning's exact branch: last upload not empty and
 // older than dryQueueWithin, queue dry within it. No cooldown: the caller
-// decides when to warn. Telegram is on when the newest client row (highest id:
-// an upload inserts in order of time) goes there. Relay re-fires don't count,
-// nor does a row due more than lastPlanGrace before the last upload: it is an
-// older plan's, left when a cancel took the last one's only row. Rows blanked
-// by an unlink still name their channel. An account with no last_schedule_unix
-// is left out: there is no day to count from.
+// decides when to warn. Telegram is on when the last upload's last reminder
+// goes there, whether or not its row was cancelled since. An account whose last
+// plan is unknown (no last_schedule_tg_fire_unix, or one from another upload)
+// is left out.
 //
 // ponytail: scans scheduled_pushes per account, see the note above.
 func (r *Repo) StaleTelegramAccounts(ctx context.Context, now time.Time, dryQueueWithin time.Duration) ([]StaleTelegramAccount, error) {
 	rows, err := r.db.QueryContext(ctx,
-		`SELECT ss.account_id, ss.last_schedule_unix, p.fire_at_unix, COALESCE(ss.last_warned_unix, 0)
+		`SELECT ss.account_id, ss.last_schedule_unix, ss.last_schedule_tg_fire_unix, COALESCE(ss.last_warned_unix, 0)
 		 FROM sync_state ss
 		 JOIN tg_bots b ON b.account_id = ss.account_id AND b.chat_id IS NOT NULL
-		 JOIN scheduled_pushes p ON p.id = (SELECT MAX(id) FROM scheduled_pushes
-		                                    WHERE account_id = ss.account_id AND origin = ?)
-		 WHERE p.delivery IN (?, ?)
-		   AND p.fire_at_unix > ss.last_schedule_unix - ?
+		 WHERE ss.last_schedule_tg_fire_unix IS NOT NULL
+		   AND ss.last_schedule_tg_upload_unix = ss.last_schedule_unix
 		   AND ss.last_schedule_unix <= ?
 		   AND ss.last_schedule_empty = 0
 		   AND COALESCE((SELECT MAX(fire_at_unix) FROM scheduled_pushes
 		                 WHERE account_id = ss.account_id AND sent_at_unix IS NULL), 0) <= ?
 		 ORDER BY ss.account_id`,
-		PushOriginClient, DeliveryTelegram, DeliveryBoth, int64(lastPlanGrace/time.Second),
 		storedb.TimeToUnix(now.Add(-dryQueueWithin)),
 		storedb.TimeToUnix(now.Add(dryQueueWithin)))
 	if err != nil {
@@ -507,6 +498,15 @@ func (r *Repo) StaleTelegramAccounts(ctx context.Context, now time.Time, dryQueu
 		out = append(out, a)
 	}
 	return out, rows.Err()
+}
+
+// ForgetTelegramPlans clears the Telegram reminder time of every plan uploaded
+// before cutoff: no Telegram notice is left to need it.
+func (r *Repo) ForgetTelegramPlans(ctx context.Context, cutoff time.Time) error {
+	_, err := r.db.ExecContext(ctx,
+		`UPDATE sync_state SET last_schedule_tg_fire_unix = NULL, last_schedule_tg_upload_unix = NULL
+		 WHERE last_schedule_tg_fire_unix IS NOT NULL AND last_schedule_unix <= ?`, storedb.TimeToUnix(cutoff))
+	return err
 }
 
 // LastScheduleAt is the time of the account's last schedule upload, for an

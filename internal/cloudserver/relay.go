@@ -170,6 +170,7 @@ type relayStore interface {
 	AccountsNeedingStaleSyncWarning(ctx context.Context, now time.Time, dryQueueWithin, warnCooldown time.Duration) ([]string, error)
 	StaleTelegramAccounts(ctx context.Context, now time.Time, dryQueueWithin time.Duration) ([]cloudstore.StaleTelegramAccount, error)
 	LastScheduleAt(ctx context.Context, accountID string) (time.Time, error)
+	ForgetTelegramPlans(ctx context.Context, cutoff time.Time) error
 	MarkStaleSyncWarned(ctx context.Context, accountID string, now time.Time) error
 	AccountVAPIDKeysByID(ctx context.Context, accountID string) (cloudstore.AccountVAPIDKeys, error)
 	BotByAccount(ctx context.Context, accountID string) (*cloudstore.TGBot, error)
@@ -517,7 +518,8 @@ const (
 	// staleTelegramDailyDays: up to this day after the last upload Telegram
 	// gets the notice daily, then every 7th day until the app is opened.
 	staleTelegramDailyDays = 14
-	// staleTelegramMaxDays ends it in Telegram. The push goes on.
+	// staleTelegramMaxDays ends it in Telegram, and the plan's Telegram time is
+	// forgotten. The push goes on by the rule for every other account.
 	staleTelegramMaxDays = 90
 )
 
@@ -560,6 +562,9 @@ func (rl *Relay) StaleSyncSweep(ctx context.Context) {
 	// sent rows (med-kbpf). Nothing here depends on it, so a failure only logs.
 	if _, err := rl.store.ScrubSentPushIdentity(ctx, now.Add(-sentIdentityRetention)); err != nil {
 		slog.Error("push relay: scrub sent push identity", "error", err)
+	}
+	if err := rl.store.ForgetTelegramPlans(ctx, now.AddDate(0, 0, -staleTelegramMaxDays)); err != nil {
+		slog.Error("push relay: forget old telegram plans", "error", err)
 	}
 	accountIDs, err := rl.store.AccountsNeedingStaleSyncWarning(ctx, now, rl.dryQueueWarnWithin, warnCooldown)
 	if err != nil {
