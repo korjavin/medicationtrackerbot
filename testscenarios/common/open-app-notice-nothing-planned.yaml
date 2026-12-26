@@ -14,6 +14,7 @@ invariants:
   - Opening the app plans the next dose, or the notice a week later when the dose is still too far off
   - As needed, archived, ended or switched off, no such notice comes
   - "Known limit: where the server can send a push, it also sends its own warning with the same words, once a day from about the 5th day until the app is opened"
+  - "Known limit: on a phone whose list is full of other reminders the 7th-day notice may not fit; the same words then come right after the last reminder the phone holds, so no silent gap"
 covered_by:
   web: manual  # partial: web/cloud/js/tests/push.med-ids.test.js pins the Web Push and Telegram upload, web/static/js/tests/reminders.domain.test.js who gets it and when; missing: a real push and a real Telegram message a week later
   android: manual  # partial: web/cloud/js/tests/push.med-ids.test.js pins the list handed to the shell (stand-in bridge); missing: a real phone a week later

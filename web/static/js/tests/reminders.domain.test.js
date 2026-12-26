@@ -675,12 +675,21 @@ describe('computeReminderHorizon — no dose planned, one still to come', () => 
     const med = (type, extra = {}) => ({ recordId: 1, name: 'Pill', schedule: JSON.stringify({ type, days: [5], times: ['09:00'] }), ...extra });
     // Friday's dose taken today, two days early: the next one is 9 days away.
     const friday = Date.UTC(2026, 5, 5, 9);
-    const early = [{ recordId: `intake-1-${friday / 1000}`, deleted: false, medication_id: 1, scheduled_at: new Date(friday).toISOString(), taken_at: iso(0), status: 'TAKEN' }];
+    const acted = (ms, status = 'TAKEN') => ({ recordId: `intake-1-${ms / 1000}`, deleted: false, medication_id: 1, scheduled_at: new Date(ms).toISOString(), taken_at: iso(0), status });
+    const early = [acted(friday)];
+    // All that can be acted on ahead (medintake.js MAX_FORECAST_DAYS): 5, 12, 19, 26 June and 3 July.
+    const fridays = (status) => [0, 1, 2, 3, 4].map((w) => acted(friday + w * 7 * DAY, status));
     const run = (m, rest = {}) => computeReminderHorizon({ medications: [].concat(m), timeZone: 'UTC', now: NOW, ...rest });
     const kinds = (list) => list.map((e) => e.kind);
 
     it.each([
         ['a weekly dose taken two days early', med('weekly'), { intakes: early }],
+        ['every weekly dose of the next 30 days taken', med('weekly'), { intakes: fridays() }],
+        ['every weekly dose of the next 30 days skipped', med('weekly'), { intakes: fridays('SKIPPED') }],
+        ['the last step of an approved time zone plan taken early, after the ledger cut', med('weekly'), {
+            cutMs: NOW - DAY, intakes: [{ ...acted(friday + DAY / 12), source: 'tz_step' }],
+            tzPlan: { status: 'APPROVED', approved_at: iso(-0.5), steps: [{ medicationId: 1, medName: 'Pill', scheduledAtMs: friday + DAY / 12, stepNumber: 1, totalSteps: 1 }] },
+        }],
         ['a daily medicine that starts in three weeks', med('daily', { start_date: iso(21) }), {}],
         ['a weekly one that starts in three weeks', med('weekly', { start_date: iso(21) }), {}],
         ['a start in two years', med('weekly', { start_date: iso(730) }), {}],

@@ -12,7 +12,7 @@
 // Record type: medreminderpref — a singleton {enabled} toggle (default true,
 // matching the server always reminding while the medication feature is on)
 // gating whether the med portion of the horizon is computed at all.
-import { DUE_SLOT_WINDOW_MS, projectOccurrences } from './medintake.js';
+import { DUE_SLOT_WINDOW_MS, MAX_FORECAST_DAYS, projectOccurrences } from './medintake.js';
 import { lineageTable, regenerateWindow, regenerationStartMs } from './lineage.js';
 import {
   localWallToUtcMs, localDateParts,
@@ -762,12 +762,14 @@ export function computeReminderHorizon({
 
   // No dose planned, but one is still to come (bd med-37tf): a notice at 10:00
   // on the 7th day, before that dose. Each med is asked for its upcoming doses
-  // as seen from the horizon's end, or from just before its start date.
+  // as seen from the horizon's end, or from just before its start date. The
+  // search goes MAX_FORECAST_DAYS on: no dose further ahead than that can be
+  // taken or skipped yet, so the first open one after them is still in reach.
   const horizonMs = MED_FORECAST_DAYS * 86400000;
   if (!bySlot.size && meds.some((m) => {
     const from = Math.max(now + horizonMs, (Date.parse(m.start_date) || 0) - 1);
     return computeMedSlots({
-      medications, intakes, scheds, transitions, tzPlan, timeZone, cutMs, now: from, fromMs: from, toMs: from + horizonMs, states: ['upcoming'],
+      medications, intakes, scheds, transitions, tzPlan, timeZone, cutMs, now: from, fromMs: from, toMs: from + MAX_FORECAST_DAYS * 86400000, states: ['upcoming'],
     }).length;
   })) {
     entries.push({ fireAtUnix: Math.floor(measureSlotMs(now, timeZone, OPEN_APP_HOUR, 7) / 1000), kind: 'open_app', text: OPEN_APP_TEXT, genericText: OPEN_APP_TEXT });
