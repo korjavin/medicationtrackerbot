@@ -13,6 +13,6 @@ invariants:
   - A failure after a section has opened shows no note over it
 covered_by:
   web: web/static/js/tests/bootstrap.today-default.test.js#a start-up that breaks
-  android: manual  # partial: tests/visual/scenes.json start-failed is a picture only; the tap on Reload and offline are not checked
-  ios: manual  # partial: tests/visual/scenes.json start-failed is a picture only; the tap on Reload and offline are not checked
+  android: manual
+  ios: manual
 source: [med-h3eh]

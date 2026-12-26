@@ -86,6 +86,45 @@ describe('a start-up that breaks', () => {
         }
     });
 
+    it('switchTab marks Today open, then throws before drawing it: the note shows', async () => {
+        allowConsoleNoise();
+        const { window, document, cleanup } = loadFrontendEnv();
+        try {
+            stubFetch(window, { features: { bp: true, weight: true, medication: true } });
+            window.AppKernel.register('broken', { onTabSwitch() { throw new Error('broken'); } });
+            await start(window);
+            expect(window.AppStore.get('currentTab')).toBe('today');
+            expect(document.querySelectorAll('#today-content > #startup-failed-note')).toHaveLength(1);
+        } finally {
+            cleanup();
+        }
+    });
+
+    // cloud-boot.js sends a signed-out browser to /unlock and resolves, so this
+    // page starts without a vault while it is being left.
+    it.each([
+        ['signed out', async () => ({ ok: false, status: 401, text: async () => '' })],
+        ['no network', async () => { throw new TypeError('Failed to fetch'); }],
+    ])('%s: the reads fail, no note flashes up', async (_, fetch) => {
+        allowConsoleNoise();
+        const { window, document, cleanup } = loadFrontendEnv();
+        try {
+            window.MedTrackerCloudReady = Promise.resolve();
+            window.fetch = fetch;
+            const opened = signal();
+            const ready = window.AppBack.ready;
+            window.AppBack.ready = () => { ready(); opened.fire(); }; // the last step of the start
+            const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+            window.eval(fs.readFileSync(BOOTSTRAP_JS, 'utf8'));
+            await opened.wait;
+            await macrotask();
+            expect(document.getElementById('startup-failed-note')).toBeNull();
+            expect(error.mock.calls.some((c) => c[0] === '[bootstrap] start-up failed')).toBe(false);
+        } finally {
+            cleanup();
+        }
+    });
+
     it('a failure after a section opened is logged only, without the error\'s own text', async () => {
         allowConsoleNoise();
         const { window, document, cleanup } = loadFrontendEnv();

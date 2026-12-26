@@ -171,9 +171,12 @@ let sectionOpened = false;
 function startupFailed(e) {
     const at = String(e?.stack || '').match(/\/(?:static|js|domain)\/[\w./-]+\.js(?:\?[\w=.-]*)?:\d+/g) || [];
     console.error('[bootstrap] start-up failed', e?.name || 'Error', at.join(' '));
-    // switchTab sets currentTab as it opens a section. The static markup marks
-    // Today active from the start, so the class proves nothing.
-    if (sectionOpened || window.AppStore?.get('currentTab')) return;
+    // switchTab sets currentTab before it draws, so Today counts as open only
+    // with something in it. The static markup marks Today active from the
+    // start: the class proves nothing.
+    const today = document.getElementById('today-content');
+    const tab = window.AppStore?.get('currentTab');
+    if (sectionOpened || (tab && (tab !== 'today' || today?.childElementCount))) return;
     const note = document.createElement('div');
     note.id = 'startup-failed-note';
     note.className = 'wg-note wg-note--warn';
@@ -198,7 +201,7 @@ function startupFailed(e) {
     body.append(text, btn);
     note.append(body);
     // Under Today's title, the view the static markup shows.
-    (document.getElementById('today-content') || document.body).prepend(note);
+    (today || document.body).prepend(note);
 }
 
 // async: a missing checkAuth (app.js never loaded) lands in the catch too.
