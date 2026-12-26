@@ -39,6 +39,25 @@ final class FlowQAFoodSwipeTests: XCTestCase {
         day(0, "open")
         shot("open")
 
+        // TEMPORARY (med-xmt0): step d only, many times, with what moved the strip each time.
+        for i in 0..<30 {
+            go(3)
+            drag(0, width * 0.7, cardY(), [XCUIGestureVelocity.default, .fast, .slow][i % 3])
+            _ = QA.waitFlow(app, timeout: 10) { $0["tab"] as? String != "food" }
+            if i % 2 == 0 { Thread.sleep(forTimeInterval: 1) }
+            openFood()
+            Thread.sleep(forTimeInterval: 1)
+            let s = day(3, "loop \(i)")
+            table.append(["i": i, "pos": s?["pos"] ?? "", "hiddenAt": trace(s)["hiddenAt"] ?? "", "shown": trace(s)["shown"] ?? ""])
+            if s?["pos"] as? Double != 1 { shot("loop-\(i)") }
+        }
+        seen["table"] = table
+        let loop = XCTAttachment(string: QA.json(seen))
+        loop.name = "food-swipe-\(scene).json"
+        loop.lifetime = .keepAlways
+        add(loop)
+        if start != nil { return }
+
         // a. Slow swipes, no momentum; on today nothing follows.
         swipe(.back, .slow)
         day(1, "a. slow back")

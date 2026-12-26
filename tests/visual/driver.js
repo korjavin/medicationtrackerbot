@@ -2106,6 +2106,7 @@
                 strip.addEventListener('scroll', moved);
             }, { once: true });
         });
+        traceShown(strip, t);
         let date = foodDayState().date;
         let last = window.performance.now();
         let was = 0; // what the frame before left on screen: 2 old rows, 3 none, 0 the right ones
@@ -2124,6 +2125,42 @@
             window.requestAnimationFrame(frame);
         };
         window.requestAnimationFrame(frame);
+    }
+
+    // `shown`: what moved the strip since Food was last opened (bd med-xmt0), in px:
+    // [ms, 'set', where it stood, where the page put it, where it then stood],
+    // [ms, 'scroll' | 'scrollend' | a touch event, where it stands], and [ms, 'at', where]
+    // for each frame it stands elsewhere than the frame before. `hiddenAt`: its last place before.
+    function traceShown(strip, t) {
+        const own = Object.getOwnPropertyDescriptor(window.Element.prototype, 'scrollLeft');
+        const at = () => Math.round(own.get.call(strip) * 10) / 10;
+        let from = window.performance.now();
+        let was = at();
+        t.shown = [];
+        const note = (...what) => { if (t.shown.length < 60) t.shown.push([Math.round(window.performance.now() - from), ...what]); };
+        const open = () => {
+            if (was !== null || !strip.clientWidth) return;
+            from = window.performance.now();
+            t.shown = [];
+            was = undefined;
+        };
+        Object.defineProperty(strip, 'scrollLeft', {
+            configurable: true,
+            get: () => own.get.call(strip),
+            set: (v) => { open(); const old = at(); own.set.call(strip, v); note('set', old, v, at()); },
+        });
+        for (const type of ['scroll', 'scrollend', 'touchstart', 'touchend', 'touchcancel']) {
+            window.addEventListener(type, (e) => { if (e.target === strip || type.startsWith('touch')) { open(); note(type, at()); } }, { capture: true, passive: true });
+        }
+        const frame = () => {
+            open();
+            const now = strip.clientWidth ? at() : null;
+            if (now === null && was !== null) t.hiddenAt = was;
+            if (now !== was && now !== null) note('at', now);
+            was = now;
+            window.requestAnimationFrame(frame);
+        };
+        frame();
     }
 
     // Entries right after a day swipe, for XCUITest (Android's twin reads the page
