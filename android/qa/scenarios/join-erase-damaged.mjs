@@ -96,6 +96,7 @@ export default async function joinEraseDamaged(ctx) {
     const p = await ctx.attachPage();
     expect(p, 'no account page');
     await p.waitForURL((u) => u.host === account, { timeout: 30_000 });
+    await sleep(4000); // / goes on to /unlock by itself
     await p.waitForFunction(() => document.readyState === 'complete' && !!window.wgNative, null, { timeout: 30_000 });
     return p;
   };
