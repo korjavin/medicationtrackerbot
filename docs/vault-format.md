@@ -304,7 +304,10 @@ is called out as unix-seconds or milliseconds, it is an **RFC3339 string**.
   med-1kro, id suffix `merge`) with `merged: true`, the schedule unchanged and its
   own `boundary`; when the merge also added the medicine, `regen_floor` (RFC3339):
   no dose before it is recomputed, and from it on this row's schedule holds. A later
-  merge leaves a `merged` row out for a medicine the receiver holds. Exported in effective
+  merge leaves a `merged` row out for a medicine the receiver holds. The store's
+  links between a medicine and its rows (`card_ts`, `sched_row`, `of`, `prev`, `named`, bd
+  med-2cxg) name rows of one vault: they are not exported, and an import drops
+  them from `items` and `schedules`. Exported in effective
   order (`from`, then `id`). Import keeps the id; an id without the
   `medsched-` prefix fails the import before the wipe.
 

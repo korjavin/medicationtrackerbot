@@ -6516,7 +6516,7 @@ describe('Try again on a stopped sync', () => {
     let late = 0;
     vi.spyOn(IDBDatabase.prototype, 'transaction').mockImplementation(function (names, ...rest) {
       const tx = real.call(this, names, ...rest);
-      if (this !== tab && names === 'pending' && !late && posts(server) === (orphan ? 0 : 1)) {
+      if (this !== tab && String(names) === 'pending,records' && !late && posts(server) === (orphan ? 0 : 1)) {
         late += 1;
         const other = real.call(tab, ['records', 'pending'], 'readwrite'); // next in line after this read
         other.objectStore('records').put({ ...bp('bp-late', 9000), recordType: 'bp' });

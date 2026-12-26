@@ -1,0 +1,143 @@
+{
+  "format": "medtracker-vault",
+  "version": 1,
+  "exported_at": "2026-12-23T09:00:00Z",
+  "data": {
+    "medications": {
+      "items": [
+        {
+          "id": 1797750000000821,
+          "name": "Testol",
+          "dosage": "5 mg",
+          "schedule": "{\"type\":\"daily\",\"times\":[\"13:00\"]}",
+          "archived": false,
+          "supplement": false,
+          "start_date": null,
+          "end_date": null,
+          "rxcui": "",
+          "normalized_name": "",
+          "inventory_count": null,
+          "pack_size": null,
+          "tz_shift_policy": "flexible",
+          "created_at": "2026-12-20T07:00:00.000Z",
+          "sched_row": "medsched-1797750000000821-1798016400-km9wko71"
+        }
+      ],
+      "intakes": [],
+      "restocks": [],
+      "schedules": [
+        {
+          "id": "medsched-1797750000000821-1797750000-base",
+          "medication_id": 1797750000000821,
+          "schedule": "{\"type\":\"daily\",\"times\":[\"08:00\"]}",
+          "tz_shift_policy": "flexible",
+          "from": "2026-12-20T07:00:00.000Z",
+          "card_ts": 1797750000000,
+          "of": "medsched-1797750000000821-1797750000-base"
+        },
+        {
+          "id": "medsched-1797750000000821-1797843600-llrfgc76",
+          "boundary": [
+            {
+              "medId": 1797750000000821,
+              "kept": [],
+              "cancelled": [
+                "intake-1797750000000821-1797840000",
+                "intake-1797750000000821-1797926400"
+              ],
+              "replacement": {
+                "intake-1797750000000821-1797840000": "intake-1797750000000821-1797883200",
+                "intake-1797750000000821-1797926400": "intake-1797750000000821-1797969600"
+              }
+            }
+          ],
+          "medication_id": 1797750000000821,
+          "schedule": "{\"type\":\"daily\",\"times\":[\"20:00\"]}",
+          "tz_shift_policy": "flexible",
+          "from": "2026-12-21T09:00:00.000Z",
+          "prev": "medsched-1797750000000821-1797750000-base",
+          "card_ts": 1797843600000,
+          "of": "medsched-1797750000000821-1797843600-llrfgc76"
+        },
+        {
+          "id": "medsched-1797750000000821-1798016400-km9wko71",
+          "boundary": [
+            {
+              "medId": 1797750000000821,
+              "kept": [],
+              "cancelled": [
+                "intake-1797750000000821-1798027200",
+                "intake-1797750000000821-1798113600"
+              ],
+              "replacement": {
+                "intake-1797750000000821-1798027200": "intake-1797750000000821-1798030800",
+                "intake-1797750000000821-1798113600": "intake-1797750000000821-1798117200"
+              }
+            }
+          ],
+          "medication_id": 1797750000000821,
+          "schedule": "{\"type\":\"daily\",\"times\":[\"13:00\"]}",
+          "tz_shift_policy": "flexible",
+          "from": "2026-12-23T09:00:00.000Z",
+          "named": "medsched-1797750000000821-1797843600-llrfgc76",
+          "card_ts": 1798016400000,
+          "of": "medsched-1797750000000821-1798016400-km9wko71"
+        }
+      ]
+    },
+    "bp": {
+      "readings": [],
+      "goal": null
+    },
+    "weight": {
+      "logs": [],
+      "goals": [],
+      "unit_pref": null
+    },
+    "food": {
+      "logs": [],
+      "products": []
+    },
+    "workouts": {
+      "groups": [],
+      "variants": [],
+      "exercises": [],
+      "library": [],
+      "rotations": [],
+      "sessions": [],
+      "exercise_logs": [],
+      "miband": [],
+      "equipment": [],
+      "locations": []
+    },
+    "vitals": {
+      "sleep": [],
+      "day_stats": [],
+      "heart": [],
+      "spo2": []
+    },
+    "diary": {
+      "notes": []
+    },
+    "tz": {
+      "current": null,
+      "history": [],
+      "transition_plans": []
+    },
+    "settings": {
+      "timezone": "",
+      "dismissed_tz_suggestion": "",
+      "features": {},
+      "tab_order": null,
+      "food_targets": null,
+      "integrations": {},
+      "med_reminder_pref": null
+    },
+    "gamification": {
+      "targets": [],
+      "ledger": [],
+      "state": null
+    },
+    "api_tokens": []
+  }
+}
