@@ -294,8 +294,9 @@ func (r *Repo) ReplaceScheduleChains(ctx context.Context, accountID string, entr
 		}
 		// The plan's last scheduled time when a reminder at that time goes to
 		// Telegram, else NULL twice (med-xpso): the dry-queue notice needs it after
-		// the row is cancelled. Nothing is kept without a linked chat, so linking
-		// again never revives a plan from before.
+		// the row is cancelled. Nothing is kept without a linked chat, and the
+		// triggers of migration 041 clear it when the link ends, so linking again
+		// never revives a plan from before.
 		var last int64
 		onTelegram := false
 		for _, e := range entries {

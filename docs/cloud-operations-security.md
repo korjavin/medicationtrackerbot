@@ -237,6 +237,15 @@ busy_timeout, full disk) is a Warn, not a startup failure: the file stays at
   outranks the restored one, e.g. a later TAKEN). A rollback to before #1413 also shows doubled sleep
   on every day that has a live session ledger plus its day row, until rolled
   forward again.
+- **After a rollback to a version before migration 041, run the 90-day expiry of
+  the Telegram reminder time by hand once a day**, as long as that version stays
+  in service (bd med-xpso). Only newer versions do it themselves; the privacy
+  policy promises it. An unlink and a new plan clear the time without your help.
+  The app image has no `sqlite3`; use one that can reach the `cloud_data` volume:
+
+  ```bash
+  sqlite3 -cmd '.timeout 5000' cloud.db "UPDATE sync_state SET last_schedule_tg_fire_unix = NULL, last_schedule_tg_upload_unix = NULL WHERE last_schedule_tg_fire_unix IS NOT NULL AND last_schedule_unix <= unixepoch('now', '-90 days');"
+  ```
 
 ## 4. Deletion propagation
 

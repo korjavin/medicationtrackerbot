@@ -456,14 +456,15 @@ type StaleTelegramAccount struct {
 // StaleTelegramAccounts returns every account that has a linked Telegram chat
 // and Telegram reminders on, and that meets the dry-queue conditions of
 // AccountsNeedingStaleSyncWarning's exact branch: last upload not empty and
-// older than dryQueueWithin, queue dry within it. No cooldown: the caller
+// older than dryQueueWithin, queue dry within it. Plans uploaded at cutoff or
+// before are too old, also when ForgetTelegramPlans has not run. No cooldown: the caller
 // decides when to warn. Telegram is on when a reminder at the last upload's
 // last scheduled time goes there, whether or not its row was cancelled since. An account whose last
 // plan is unknown (no last_schedule_tg_fire_unix, or one from another upload)
 // is left out.
 //
 // ponytail: scans scheduled_pushes per account, see the note above.
-func (r *Repo) StaleTelegramAccounts(ctx context.Context, now time.Time, dryQueueWithin time.Duration) ([]StaleTelegramAccount, error) {
+func (r *Repo) StaleTelegramAccounts(ctx context.Context, now time.Time, dryQueueWithin time.Duration, cutoff time.Time) ([]StaleTelegramAccount, error) {
 	rows, err := r.db.QueryContext(ctx,
 		`SELECT ss.account_id, ss.last_schedule_unix, ss.last_schedule_tg_fire_unix, COALESCE(ss.last_warned_unix, 0)
 		 FROM sync_state ss
@@ -471,11 +472,13 @@ func (r *Repo) StaleTelegramAccounts(ctx context.Context, now time.Time, dryQueu
 		 WHERE ss.last_schedule_tg_fire_unix IS NOT NULL
 		   AND ss.last_schedule_tg_upload_unix = ss.last_schedule_unix
 		   AND ss.last_schedule_unix <= ?
+		   AND ss.last_schedule_unix > ?
 		   AND ss.last_schedule_empty = 0
 		   AND COALESCE((SELECT MAX(fire_at_unix) FROM scheduled_pushes
 		                 WHERE account_id = ss.account_id AND sent_at_unix IS NULL), 0) <= ?
 		 ORDER BY ss.account_id`,
 		storedb.TimeToUnix(now.Add(-dryQueueWithin)),
+		storedb.TimeToUnix(cutoff),
 		storedb.TimeToUnix(now.Add(dryQueueWithin)))
 	if err != nil {
 		return nil, err
@@ -501,7 +504,7 @@ func (r *Repo) StaleTelegramAccounts(ctx context.Context, now time.Time, dryQueu
 }
 
 // ForgetTelegramPlans clears the Telegram reminder time of every plan uploaded
-// before cutoff: no Telegram notice is left to need it.
+// at cutoff or before: no Telegram notice is left to need it.
 func (r *Repo) ForgetTelegramPlans(ctx context.Context, cutoff time.Time) error {
 	_, err := r.db.ExecContext(ctx,
 		`UPDATE sync_state SET last_schedule_tg_fire_unix = NULL, last_schedule_tg_upload_unix = NULL

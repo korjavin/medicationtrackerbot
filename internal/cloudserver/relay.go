@@ -168,7 +168,7 @@ type relayStore interface {
 	List(ctx context.Context, accountID string) ([]cloudstore.PushSubscription, error)
 	Disable(ctx context.Context, endpoint string) error
 	AccountsNeedingStaleSyncWarning(ctx context.Context, now time.Time, dryQueueWithin, warnCooldown time.Duration) ([]string, error)
-	StaleTelegramAccounts(ctx context.Context, now time.Time, dryQueueWithin time.Duration) ([]cloudstore.StaleTelegramAccount, error)
+	StaleTelegramAccounts(ctx context.Context, now time.Time, dryQueueWithin time.Duration, cutoff time.Time) ([]cloudstore.StaleTelegramAccount, error)
 	TelegramPlanAt(ctx context.Context, accountID string) (time.Time, error)
 	ForgetTelegramPlans(ctx context.Context, cutoff time.Time) error
 	MarkStaleSyncWarned(ctx context.Context, accountID string, now time.Time) error
@@ -528,7 +528,8 @@ const (
 // reminder. due: that time has just come and this day's notice has not gone out
 // (the 12 hours keep a warning from the hourly push rule off the same half
 // day). telegram: Telegram gets it too on this day. The days count from the
-// last upload to the notice time, so nothing but last_warned_unix is stored.
+// last upload to the notice time, so nothing but last_warned_unix is stored; a
+// plan of staleTelegramMaxDays never gets here.
 func staleNoticeDue(a cloudstore.StaleTelegramAccount, now time.Time) (due, telegram bool) {
 	const day = 24 * time.Hour
 	since := now.Sub(a.LastReminder) % day
@@ -540,7 +541,7 @@ func staleNoticeDue(a cloudstore.StaleTelegramAccount, now time.Time) (due, tele
 		return false, false
 	}
 	n := int(at.Sub(a.LastSchedule) / day)
-	return true, n <= staleTelegramMaxDays && (n <= staleTelegramDailyDays || n%7 == 0)
+	return true, n <= staleTelegramDailyDays || n%7 == 0
 }
 
 // StaleSyncSweep sends the generic dry-queue warning to every account whose
@@ -563,7 +564,8 @@ func (rl *Relay) StaleSyncSweep(ctx context.Context) {
 	if _, err := rl.store.ScrubSentPushIdentity(ctx, now.Add(-sentIdentityRetention)); err != nil {
 		slog.Error("push relay: scrub sent push identity", "error", err)
 	}
-	if err := rl.store.ForgetTelegramPlans(ctx, now.AddDate(0, 0, -staleTelegramMaxDays)); err != nil {
+	tgCutoff := now.AddDate(0, 0, -staleTelegramMaxDays)
+	if err := rl.store.ForgetTelegramPlans(ctx, tgCutoff); err != nil {
 		slog.Error("push relay: forget old telegram plans", "error", err)
 	}
 	accountIDs, err := rl.store.AccountsNeedingStaleSyncWarning(ctx, now, rl.dryQueueWarnWithin, warnCooldown)
@@ -575,7 +577,7 @@ func (rl *Relay) StaleSyncSweep(ctx context.Context) {
 	// On an error (or with no sender) these accounts keep the push rule below.
 	var tgAccounts []cloudstore.StaleTelegramAccount
 	if rl.tg != nil {
-		if tgAccounts, err = rl.store.StaleTelegramAccounts(ctx, now, rl.dryQueueWarnWithin); err != nil {
+		if tgAccounts, err = rl.store.StaleTelegramAccounts(ctx, now, rl.dryQueueWarnWithin, tgCutoff); err != nil {
 			slog.Error("push relay: list stale telegram accounts", "error", err)
 		}
 	}

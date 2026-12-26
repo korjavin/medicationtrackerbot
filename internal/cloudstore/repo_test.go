@@ -1689,9 +1689,11 @@ func TestStaleTelegramAccounts(t *testing.T) {
 	want[id] = true
 	first := id
 
-	id = linked("both, ended a year ago")
-	upload(id, 365*day, DeliveryBoth, -358*day, -357*day)
+	id = linked("both, almost 90 days old")
+	upload(id, 90*day-time.Second, DeliveryBoth, -83*day, -82*day)
 	want[id] = true
+
+	upload(linked("90 days old, not cleared yet"), 90*day, DeliveryBoth, -83*day, -82*day)
 
 	// Linking again alone revives nothing; the app's next upload does.
 	id = linked("unlinked and linked again")
@@ -1768,7 +1770,7 @@ func TestStaleTelegramAccounts(t *testing.T) {
 	if err := r.MarkStaleSyncWarned(ctx, first, now); err != nil {
 		t.Fatalf("MarkStaleSyncWarned: %v", err)
 	}
-	accounts, err := r.StaleTelegramAccounts(ctx, now, dryWithin)
+	accounts, err := r.StaleTelegramAccounts(ctx, now, dryWithin, now.Add(-90*day))
 	if err != nil {
 		t.Fatalf("StaleTelegramAccounts: %v", err)
 	}

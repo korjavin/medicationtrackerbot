@@ -115,19 +115,14 @@ func (r *Repo) PendingUsernameByAccount(ctx context.Context, accountID string, n
 // managed provision or BYO token) rotates every field and clears any prior
 // chat link — the new bot must be /start'ed again.
 func (r *Repo) UpsertBot(ctx context.Context, b TGBot) error {
-	err := r.db.WithTx(ctx, func(tx storedb.TX) error {
-		if _, err := tx.ExecContext(ctx,
-			`INSERT INTO tg_bots (account_id, bot_id, bot_username, token_ct, token_nonce, kind, webhook_secret, created_at_unix)
+	_, err := r.db.ExecContext(ctx,
+		`INSERT INTO tg_bots (account_id, bot_id, bot_username, token_ct, token_nonce, kind, webhook_secret, created_at_unix)
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		 ON CONFLICT(account_id) DO UPDATE SET bot_id = excluded.bot_id, bot_username = excluded.bot_username,
 		   token_ct = excluded.token_ct, token_nonce = excluded.token_nonce, kind = excluded.kind,
 		   webhook_secret = excluded.webhook_secret, created_at_unix = excluded.created_at_unix,
 		   chat_id = NULL, linked_at_unix = NULL`,
-			b.AccountID, b.BotID, b.BotUsername, b.TokenCT, b.TokenNonce, b.Kind, b.WebhookSecret, storedb.TimeToUnix(b.CreatedAt)); err != nil {
-			return err
-		}
-		return forgetTelegramPlan(ctx, tx, b.AccountID)
-	})
+		b.AccountID, b.BotID, b.BotUsername, b.TokenCT, b.TokenNonce, b.Kind, b.WebhookSecret, storedb.TimeToUnix(b.CreatedAt))
 	if err != nil {
 		return err
 	}
@@ -146,30 +141,24 @@ func (r *Repo) UpsertBot(ctx context.Context, b TGBot) error {
 // only writes the bot row here once that succeeds, so a failed SetWebhook 500s
 // with the pending retry anchor still intact; the caller deletes it last.
 func (r *Repo) UpsertManagedBotIfPending(ctx context.Context, b TGBot, suggestedUsername string, now time.Time) (bool, error) {
-	written := false
-	err := r.db.WithTx(ctx, func(tx storedb.TX) error {
-		written = false
-		res, err := tx.ExecContext(ctx,
-			`INSERT INTO tg_bots (account_id, bot_id, bot_username, token_ct, token_nonce, kind, webhook_secret, created_at_unix)
+	res, err := r.db.ExecContext(ctx,
+		`INSERT INTO tg_bots (account_id, bot_id, bot_username, token_ct, token_nonce, kind, webhook_secret, created_at_unix)
 		 SELECT ?, ?, ?, ?, ?, ?, ?, ?
 		 WHERE EXISTS (SELECT 1 FROM tg_pending WHERE suggested_username = ? AND expires_at_unix > ?)
 		 ON CONFLICT(account_id) DO UPDATE SET bot_id = excluded.bot_id, bot_username = excluded.bot_username,
 		   token_ct = excluded.token_ct, token_nonce = excluded.token_nonce, kind = excluded.kind,
 		   webhook_secret = excluded.webhook_secret, created_at_unix = excluded.created_at_unix,
 		   chat_id = NULL, linked_at_unix = NULL`,
-			b.AccountID, b.BotID, b.BotUsername, b.TokenCT, b.TokenNonce, b.Kind, b.WebhookSecret, storedb.TimeToUnix(b.CreatedAt),
-			suggestedUsername, storedb.TimeToUnix(now))
-		if err != nil {
-			return err
-		}
-		n, err := res.RowsAffected()
-		if err != nil || n == 0 {
-			return err
-		}
-		written = true
-		return forgetTelegramPlan(ctx, tx, b.AccountID)
-	})
-	return written && err == nil, err
+		b.AccountID, b.BotID, b.BotUsername, b.TokenCT, b.TokenNonce, b.Kind, b.WebhookSecret, storedb.TimeToUnix(b.CreatedAt),
+		suggestedUsername, storedb.TimeToUnix(now))
+	if err != nil {
+		return false, err
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return false, err
+	}
+	return n > 0, nil
 }
 
 const tgBotColumns = `account_id, bot_id, bot_username, token_ct, token_nonce, kind, chat_id, webhook_secret, created_at_unix, linked_at_unix, proxy_migrated_at_unix`
@@ -328,20 +317,9 @@ func (r *Repo) DeleteBot(ctx context.Context, accountID string) error {
 			accountID); err != nil {
 			return err
 		}
-		if err := forgetTelegramPlan(ctx, tx, accountID); err != nil {
-			return err
-		}
 		_, err := tx.ExecContext(ctx, `DELETE FROM tg_bots WHERE account_id = ?`, accountID)
 		return err
 	})
-}
-
-// forgetTelegramPlan clears what ReplaceScheduleChains kept of the last plan
-// (med-xpso). Every write that ends a chat link calls it in its own transaction.
-func forgetTelegramPlan(ctx context.Context, tx storedb.TX, accountID string) error {
-	_, err := tx.ExecContext(ctx,
-		`UPDATE sync_state SET last_schedule_tg_fire_unix = NULL, last_schedule_tg_upload_unix = NULL WHERE account_id = ?`, accountID)
-	return err
 }
 
 // tgPlaintext empties vals (a row's tg_text / tg_med_ids about to be stored)

@@ -5,7 +5,10 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"os"
 	"path"
+	"regexp"
+	"slices"
 	"testing"
 	"testing/fstest"
 	"time"
@@ -71,6 +74,8 @@ func TestMigration041_FillsFromTheLastPlanOnly(t *testing.T) {
 		{"no upload on record, old rows", nil, nil, []row{{12_000, "telegram", "client"}}, "NULL/NULL", upload},
 		{"Telegram and push at the last time", upload, 0, []row{{12_000, "telegram", "client"}, {12_000, "webpush", "client"}}, "12000/10000", upload},
 		{"push only after the last Telegram reminder", upload, 0, []row{{11_000, "telegram", "client"}, {12_000, "webpush", "client"}}, "NULL/NULL", upload},
+		{"last reminder cancelled, the one before it sent", upload, 0, []row{{11_000, "telegram", "client"}}, "11000/10000", upload},
+		{"last reminder cancelled, a push-only one left", upload, 0, []row{{10_500, "telegram", "client"}, {11_000, "webpush", "client"}}, "NULL/NULL", upload},
 		{"not linked", upload, 0, []row{{12_000, "telegram", "client"}}, "NULL/NULL", nil},
 		{"linked again after the upload", upload, 0, []row{{12_000, "telegram", "client"}}, "NULL/NULL", upload + 1},
 		{"never uploaded", nil, nil, nil, "NULL/NULL", upload},
@@ -207,12 +212,92 @@ func TestReplaceSchedule_TelegramPlan(t *testing.T) {
 	}
 }
 
+// The clearing lives in triggers (bd med-xpso). A later migration that rebuilds
+// tg_bots or sync_state drops them without a word: create them again there.
+func TestTelegramPlan_TriggersExist(t *testing.T) {
+	r := setupRepo(t)
+	for name, table := range map[string]string{
+		"tg_bots_delete_forgets_plan":      "tg_bots",
+		"tg_bots_chat_forgets_plan":        "tg_bots",
+		"sync_state_schedule_forgets_plan": "sync_state",
+	} {
+		var got string
+		if err := r.db.QueryRowContext(t.Context(), `SELECT tbl_name FROM sqlite_master WHERE type = 'trigger' AND name = ?`, name).Scan(&got); err != nil || got != table {
+			t.Errorf("trigger %s on %q (%v), want on %s", name, got, err, table)
+		}
+	}
+	var left int
+	if err := r.db.QueryRowContext(t.Context(), `SELECT count(*) FROM sqlite_master WHERE name LIKE 'tmp_041%'`).Scan(&left); err != nil || left != 0 {
+		t.Errorf("%d helper indexes left behind (%v)", left, err)
+	}
+}
+
+// The one line the operator runs daily while an older version stays in service
+// (docs/cloud-operations-security.md) clears plans of 90 days and nothing else.
+func TestTelegramPlan_ExpiryByHand(t *testing.T) {
+	doc, err := os.ReadFile("../../docs/cloud-operations-security.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stmt := regexp.MustCompile(`UPDATE sync_state SET last_schedule_tg_[^"]*`).FindAllString(string(doc), -1)
+	if len(stmt) != 1 {
+		t.Fatalf("%d statements in the document, want 1", len(stmt))
+	}
+	r := setupRepo(t)
+	now := time.Now()
+	for id, age := range map[string]time.Duration{"old": 90*24*time.Hour + time.Minute, "young": 90*24*time.Hour - time.Minute} {
+		linkTestBot(t, r, id)
+		if err := r.LinkChat(t.Context(), id, "s", 7, now); err != nil {
+			t.Fatal(err)
+		}
+		at := now.Add(-age)
+		if err := r.ReplaceSchedule(t.Context(), id, []ScheduledPushInput{{FireAt: at.Add(time.Hour), Delivery: DeliveryTelegram, TGText: "X"}}, at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rest := func() (out string) {
+		t.Helper()
+		if err := r.db.QueryRowContext(t.Context(), `SELECT group_concat(account_id || last_seq || last_schedule_unix || last_schedule_empty) FROM (SELECT * FROM sync_state ORDER BY account_id)`).Scan(&out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	young, before := telegramPlan(t, r.db, "young"), rest()
+	res, err := r.db.ExecContext(t.Context(), stmt[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		t.Errorf("%d rows changed (%v), want 1", n, err)
+	}
+	if got := telegramPlan(t, r.db, "old"); got != "NULL/NULL" {
+		t.Errorf("old: %s", got)
+	}
+	if got := telegramPlan(t, r.db, "young"); got != young || young == "NULL/NULL" {
+		t.Errorf("young: %s, was %s", got, young)
+	}
+	if got := rest(); got != before {
+		t.Errorf("other columns changed: %s, was %s", got, before)
+	}
+}
+
 // Every way a chat link ends clears the plan's Telegram time, an upload without
 // a linked chat keeps none, and linking again brings nothing back (bd med-xpso).
+// The link functions know nothing of the columns, so this also holds for an older
+// server on this database; its uploads are oldUpload.
 func TestTelegramPlan_EndsWithTheLink(t *testing.T) {
 	r := setupRepo(t)
 	now := time.Unix(1_800_000_000, 0).UTC()
 	const set, none = "1800007200/1800000000", "NULL/NULL"
+	// The upload of the version before migration 041 (push.go at 0a08706ee).
+	oldUpload := func(id string, at time.Time) error {
+		_, err := r.db.ExecContext(t.Context(),
+			`INSERT INTO sync_state (account_id, last_seq, last_schedule_unix, last_schedule_empty) VALUES (?, 0, ?, ?)
+				 ON CONFLICT(account_id) DO UPDATE SET last_schedule_unix = excluded.last_schedule_unix,
+				 last_schedule_empty = excluded.last_schedule_empty`,
+			id, storedb.TimeToUnix(at), 0)
+		return err
+	}
 	bot := TGBot{BotID: 2, BotUsername: "b2", TokenCT: []byte("x"), TokenNonce: []byte("y"), Kind: "managed", WebhookSecret: "s", CreatedAt: now}
 	for name, unlink := range map[string]func(id string) error{
 		"unlink": func(id string) error { return r.DeleteBot(t.Context(), id) },
@@ -244,6 +329,18 @@ func TestTelegramPlan_EndsWithTheLink(t *testing.T) {
 				if got := telegramPlan(t, r.db, id); got != want {
 					t.Errorf("%s: %s, want %s", what, got, want)
 				}
+				// A week later, with the reminder sent: does a notice go out?
+				later := now.Add(7 * 24 * time.Hour)
+				if _, err := r.db.ExecContext(t.Context(), `UPDATE scheduled_pushes SET sent_at_unix = 1 WHERE account_id = ?`, id); err != nil {
+					t.Fatal(err)
+				}
+				accounts, err := r.StaleTelegramAccounts(t.Context(), later, 5*24*time.Hour, time.Time{})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if notice := slices.ContainsFunc(accounts, func(a StaleTelegramAccount) bool { return a.AccountID == id }); notice != (want != none) {
+					t.Errorf("%s: notice %v, want %v", what, notice, want != none)
+				}
 			}
 			upload := func() error {
 				return r.ReplaceSchedule(t.Context(), id, []ScheduledPushInput{{FireAt: now.Add(2 * time.Hour), Delivery: DeliveryTelegram, TGText: "X"}}, now)
@@ -257,11 +354,15 @@ func TestTelegramPlan_EndsWithTheLink(t *testing.T) {
 			step("Start pressed again in the same chat", set, link())
 			step("the link ends", none, unlink(id))
 			step("late upload from another device", none, upload())
+			step("late upload to an older server", none, oldUpload(id, now.Add(time.Second)))
 			if name == "unlink" {
 				linkTestBot(t, r, id)
 			}
 			step("linked again", none, link())
+			step("upload to an older server after the link", none, oldUpload(id, now.Add(2*time.Second)))
 			step("fresh plan", set, upload())
+			step("the next plan goes to an older server", none, oldUpload(id, now.Add(3*time.Second)))
+			step("fresh plan after the update", set, upload())
 		})
 	}
 }

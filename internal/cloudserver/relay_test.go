@@ -312,7 +312,7 @@ func TestRelay_StaleSyncSweep_Telegram(t *testing.T) {
 				if len(pushDays) != 0 {
 					t.Errorf("push days = %v without a device", pushDays)
 				}
-				silent, err := store.StaleTelegramAccounts(t.Context(), relay.now(), 120*time.Hour)
+				silent, err := store.StaleTelegramAccounts(t.Context(), relay.now(), 120*time.Hour, time.Time{})
 				if err != nil || len(silent) != 1 {
 					t.Fatalf("StaleTelegramAccounts = %+v, %v", silent, err)
 				}
@@ -376,7 +376,7 @@ func TestRelay_StaleSyncSweep_TelegramFirstWeek(t *testing.T) {
 	if got[year] != 0 {
 		t.Errorf("silent for a year: %d Telegram messages, want none", got[year])
 	}
-	silent, err := store.StaleTelegramAccounts(t.Context(), relay.now(), defaultDryQueueWarnWithin)
+	silent, err := store.StaleTelegramAccounts(t.Context(), relay.now(), defaultDryQueueWarnWithin, time.Time{})
 	if err != nil || len(silent) != accounts {
 		t.Errorf("%d Telegram plans on record (%v), want the year-old one forgotten", len(silent), err)
 	}
@@ -601,6 +601,38 @@ func (s *slowNoticeSender) SendReminder(ctx context.Context, accountID, text, ca
 	return 0, ctx.Err()
 }
 
+type forgetFails struct{ *cloudstore.Repo }
+
+func (forgetFails) ForgetTelegramPlans(context.Context, time.Time) error { return errors.New("busy") }
+
+// A plan that turned 90 days old while a server without the clean-up ran (bd
+// med-xpso): the first sweep after the update sends nothing to Telegram, even
+// when the clean-up itself fails, and it empties both columns. The push goes on.
+func TestRelay_StaleSyncSweep_TelegramPlanExpiredBeforeUpdate(t *testing.T) {
+	store := setupStore(t)
+	lastOpen := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	account := linkedDryAccount(t, store, lastOpen, 8*time.Hour, cloudstore.DeliveryBoth)
+	update := lastOpen.Add(91*24*time.Hour + 8*time.Hour) // a weekly day, at its hour
+	for _, tc := range []struct {
+		name  string
+		store relayStore
+		gone  bool
+	}{{"clean-up fails", forgetFails{store}, false}, {"first sweep", store, true}} {
+		push, tg := &fakeSender{}, &fakeTGSender{}
+		relay := NewRelay(tc.store, push, tg, 0)
+		relay.now = func() time.Time { return update }
+		relay.StaleSyncSweep(t.Context())
+		if len(tg.sent) != 0 || len(push.sent) != 1 {
+			t.Errorf("%s: %d Telegram messages and %d pushes, want 0 and 1", tc.name, len(tg.sent), len(push.sent))
+		}
+		at, err := store.TelegramPlanAt(t.Context(), account)
+		if err != nil || at.Equal(time.Unix(0, 0)) != tc.gone {
+			t.Errorf("%s: plan on record from %v (%v), want gone: %v", tc.name, at, err, tc.gone)
+		}
+		update = update.Add(24 * time.Hour)
+	}
+}
+
 // silentAtNoticeTime is a store with five silent accounts whose notice is due
 // now. Call it in a synctest bubble.
 func silentAtNoticeTime(t *testing.T) *cloudstore.Repo {
@@ -698,7 +730,7 @@ func TestRelay_StaleSyncSweep_PlanArrivesMeanwhile(t *testing.T) {
 			}
 		}
 		// The sweep's own order.
-		accounts, err := store.StaleTelegramAccounts(t.Context(), time.Now(), defaultDryQueueWarnWithin)
+		accounts, err := store.StaleTelegramAccounts(t.Context(), time.Now(), defaultDryQueueWarnWithin, time.Time{})
 		if err != nil || len(accounts) != 5 {
 			t.Fatalf("StaleTelegramAccounts = %d accounts, %v, want 5", len(accounts), err)
 		}
@@ -758,7 +790,7 @@ func TestStaleNoticeDue(t *testing.T) {
 	}
 
 	// Which days Telegram gets it; the notice itself (the push) is due on all.
-	for day, want := range map[int]bool{14: true, 15: false, 21: true, 84: true, 90: false, 91: false, 98: false, 364: false} {
+	for day, want := range map[int]bool{14: true, 15: false, 21: true, 84: true, 89: false} {
 		a := base
 		a.LastSchedule = at.Add(-time.Duration(day)*24*time.Hour - time.Hour)
 		if due, telegram := staleNoticeDue(a, at); !due || telegram != want {
