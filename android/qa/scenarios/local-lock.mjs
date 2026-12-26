@@ -10,8 +10,6 @@ export default async function localLock(ctx) {
     wifi: await shell('settings get global wifi_on'), data: await shell('settings get global mobile_data') });
   r.radiosBefore = await radios();
   await shell(`pm clear ${pkg}`);
-  // The booting launcher's "isn't responding" dialog would lie over the PIN prompt (runs 51508507311, 51512474966).
-  if (await device.wait({ text: /.*isn['’]t responding.*/ }, { timeout: 2000 }).then(() => true, () => false)) await device.tap({ text: 'Wait' });
   let page = await ctx.launchLocal('today');
   await page.goto(`${ctx.LOCAL_ORIGIN}/`, { waitUntil: 'load' });
   await ctx.waitLocalReady(page);
