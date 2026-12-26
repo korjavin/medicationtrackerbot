@@ -9,6 +9,7 @@ steps:
   - Do the same with reminders switched off, with Telegram unlinked, with delivery "Push only", and with the bot blocked
 invariants:
   - "From about the 5th day the chat gets \"Open Med Tracker to keep your reminders running. Taking doses here in Telegram doesn't plan new ones.\" once a day, after the 14th day once a week"
+  - When the app has not been open for 90 days, no more such messages come to Telegram; a device that allows notifications still gets its daily notice
   - It comes at about the time of the last reminder of the day (within an hour or so), without buttons
   - After the app is opened it stops, and the reminders go on
   - A dose not confirmed still repeats in Telegram as before

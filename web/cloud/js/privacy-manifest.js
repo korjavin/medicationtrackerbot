@@ -186,7 +186,7 @@ export const PRIVACY_MANIFEST = [
     activation: 'opt-in',
     activationNote: 'when you allow notifications in the iPhone or Android app with an account; the iPhone app does not register yet',
     byo: 'n/a',
-    evidence: ['internal/cloudserver/relay.go:694', 'internal/cloudserver/nativepush.go:45', 'android/app/src/main/java/com/example/medtracker/Push.kt:80'],
+    evidence: ['internal/cloudserver/relay.go:696', 'internal/cloudserver/nativepush.go:45', 'android/app/src/main/java/com/example/medtracker/Push.kt:80'],
     code: {
       go: ['internal/cloudserver/nativepush.go'],
       hosts: ['api.push.apple.com', 'api.sandbox.push.apple.com', 'fcm.googleapis.com', 'oauth2.googleapis.com'],
@@ -592,7 +592,7 @@ export const PRIVACY_MANIFEST = [
       'internal/cloudserver/telegram.go:1479',
       'internal/cloudserver/telegram.go:1752',
       'internal/cloudserver/telegram.go:2506',
-      'internal/cloudserver/relay.go:572',
+      'internal/cloudserver/relay.go:574',
       'internal/cloudserver/inbox.go:287',
       'web/cloud/js/inbox-apply.js:561',
     ],

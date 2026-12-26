@@ -510,6 +510,8 @@ const (
 	// staleTelegramDailyDays: up to this day after the last upload Telegram
 	// gets the notice daily, then every 7th day until the app is opened.
 	staleTelegramDailyDays = 14
+	// staleTelegramMaxDays ends it in Telegram. The push goes on.
+	staleTelegramMaxDays = 90
 )
 
 // staleNoticeDue decides one sweep for an account with Telegram reminders on.
@@ -529,7 +531,7 @@ func staleNoticeDue(a cloudstore.StaleTelegramAccount, now time.Time) (due, tele
 		return false, false
 	}
 	n := int(at.Sub(a.LastSchedule) / day)
-	return true, n <= staleTelegramDailyDays || n%7 == 0
+	return true, n <= staleTelegramMaxDays && (n <= staleTelegramDailyDays || n%7 == 0)
 }
 
 // StaleSyncSweep sends the generic dry-queue warning to every account whose
