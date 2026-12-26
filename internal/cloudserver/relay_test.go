@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -539,6 +540,7 @@ func TestRelay_Run_StaleNoticeAcrossRestarts(t *testing.T) {
 type slowNoticeSender struct {
 	fakeTGSender
 	reminders []time.Time
+	accounts  []string // of the notices
 }
 
 func (s *slowNoticeSender) SendReminder(ctx context.Context, accountID, text, callbackStem string) (int64, error) {
@@ -546,6 +548,7 @@ func (s *slowNoticeSender) SendReminder(ctx context.Context, accountID, text, ca
 		s.reminders = append(s.reminders, time.Now())
 		return 1, nil
 	}
+	s.accounts = append(s.accounts, accountID)
 	_, _ = s.fakeTGSender.SendReminder(ctx, accountID, text, callbackStem)
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
@@ -621,6 +624,60 @@ func TestRelay_StaleSyncSweep_OneAtATime(t *testing.T) {
 		synctest.Wait()
 		if p, m := notices(push, &tg.fakeTGSender); p != 5 || m != 5 {
 			t.Errorf("%d pushes and %d Telegram messages to 5 accounts, want one of each", p, m)
+		}
+	})
+}
+
+// hookSender runs hook in the middle of the first push.
+type hookSender struct {
+	fakeSender
+	hook func()
+}
+
+func (s *hookSender) Send(ctx context.Context, sub cloudstore.PushSubscription, keys cloudstore.AccountVAPIDKeys, ct []byte) (int, error) {
+	if s.hook != nil {
+		s.hook()
+		s.hook = nil
+	}
+	return s.fakeSender.Send(ctx, sub, keys, ct)
+}
+
+// A plan that arrives while the sweep is still sending counts: whoever just
+// switched reminders or Telegram off gets no notice (bd med-xpso).
+func TestRelay_StaleSyncSweep_PlanArrivesMeanwhile(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		store := silentAtNoticeTime(t)
+		upload := func(accountID string, entries ...cloudstore.ScheduledPushInput) {
+			if err := store.ReplaceSchedule(t.Context(), accountID, entries, time.Now()); err != nil {
+				t.Errorf("ReplaceSchedule: %v", err)
+			}
+		}
+		// The sweep's own order.
+		accounts, err := store.StaleTelegramAccounts(t.Context(), time.Now(), defaultDryQueueWarnWithin)
+		if err != nil || len(accounts) != 5 {
+			t.Fatalf("StaleTelegramAccounts = %d accounts, %v, want 5", len(accounts), err)
+		}
+		pushOnly := cloudstore.ScheduledPushInput{FireAt: time.Now().Add(24 * time.Hour), CT: []byte("ct"), Delivery: cloudstore.DeliveryWebPush}
+
+		// The first account switches Telegram off during its own push.
+		push := &hookSender{hook: func() { upload(accounts[0].AccountID, pushOnly) }}
+		tg := &slowNoticeSender{}
+		go NewRelay(store, push, tg, 0).StaleSyncSweep(t.Context())
+		time.Sleep(5 * time.Second) // the second account's Telegram send hangs
+		upload(accounts[2].AccountID)
+		upload(accounts[3].AccountID, pushOnly)
+		time.Sleep(5 * time.Minute)
+		synctest.Wait()
+
+		var pushed []string
+		for _, p := range push.sent {
+			pushed = append(pushed, strings.TrimPrefix(p.endpoint, "https://push.example/"))
+		}
+		if want := []string{accounts[0].AccountID, accounts[1].AccountID, accounts[4].AccountID}; !slices.Equal(pushed, want) {
+			t.Errorf("pushes to %v, want %v", pushed, want)
+		}
+		if want := []string{accounts[1].AccountID, accounts[4].AccountID}; !slices.Equal(tg.accounts, want) {
+			t.Errorf("Telegram notices to %v, want %v", tg.accounts, want)
 		}
 	})
 }

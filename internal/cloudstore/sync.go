@@ -509,6 +509,14 @@ func (r *Repo) StaleTelegramAccounts(ctx context.Context, now time.Time, dryQueu
 	return out, rows.Err()
 }
 
+// LastScheduleAt is the time of the account's last schedule upload, for an
+// account StaleTelegramAccounts returned (so it has one).
+func (r *Repo) LastScheduleAt(ctx context.Context, accountID string) (time.Time, error) {
+	var unix int64
+	err := r.db.QueryRowContext(ctx, `SELECT last_schedule_unix FROM sync_state WHERE account_id = ?`, accountID).Scan(&unix)
+	return storedb.UnixToTime(unix), err
+}
+
 // MarkStaleSyncWarned records that accountID was just sent the dry-queue
 // warning push, so AccountsNeedingStaleSyncWarning skips it until warnCooldown
 // elapses.

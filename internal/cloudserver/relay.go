@@ -169,6 +169,7 @@ type relayStore interface {
 	Disable(ctx context.Context, endpoint string) error
 	AccountsNeedingStaleSyncWarning(ctx context.Context, now time.Time, dryQueueWithin, warnCooldown time.Duration) ([]string, error)
 	StaleTelegramAccounts(ctx context.Context, now time.Time, dryQueueWithin time.Duration) ([]cloudstore.StaleTelegramAccount, error)
+	LastScheduleAt(ctx context.Context, accountID string) (time.Time, error)
 	MarkStaleSyncWarned(ctx context.Context, accountID string, now time.Time) error
 	AccountVAPIDKeysByID(ctx context.Context, accountID string) (cloudstore.AccountVAPIDKeys, error)
 	BotByAccount(ctx context.Context, accountID string) (*cloudstore.TGBot, error)
@@ -578,10 +579,10 @@ func (rl *Relay) StaleSyncSweep(ctx context.Context) {
 		onTelegram[a.AccountID] = true
 		due, telegram := staleNoticeDue(a, now)
 		// The push goes first: a failed Telegram send must not cost it.
-		if !due || !rl.pushStaleWarning(ctx, a.AccountID) {
+		if !due || !rl.samePlan(ctx, a) || !rl.pushStaleWarning(ctx, a.AccountID) {
 			continue
 		}
-		if telegram {
+		if telegram && rl.samePlan(ctx, a) {
 			// Logged and marked all the same: a blocked bot gets one try per
 			// notice, not one per sweep.
 			if _, err := rl.tg.SendReminder(ctx, a.AccountID, staleTelegramText, ""); err != nil {
@@ -596,6 +597,18 @@ func (rl *Relay) StaleSyncSweep(ctx context.Context) {
 			rl.markStaleWarned(ctx, accountID, now)
 		}
 	}
+}
+
+// samePlan reports whether the account has sent no plan since the sweep listed
+// it. The sends before it can take minutes, and the new plan may have Telegram
+// or all reminders off.
+func (rl *Relay) samePlan(ctx context.Context, a cloudstore.StaleTelegramAccount) bool {
+	last, err := rl.store.LastScheduleAt(ctx, a.AccountID)
+	if err != nil {
+		slog.Error("push relay: re-read last schedule for stale-sync warning", "accountID", a.AccountID, "error", err)
+		return false
+	}
+	return last.Equal(a.LastSchedule)
 }
 
 // pushStaleWarning sends the dry-queue warning to every device of the account.
