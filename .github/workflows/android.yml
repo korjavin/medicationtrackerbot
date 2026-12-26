@@ -8,7 +8,7 @@ name: Android
 # deploy.yml ignores android/** and this file, so Android-only merges never redeploy.
 on:
   push:
-    branches: [master]
+    branches: [master, tmp-4kmt34-red]
     paths:
       - 'android/**'
       - 'ios/LocalSpike/**' # the debug APK's local-mode spike page (bd med-nt9p.32.1)
