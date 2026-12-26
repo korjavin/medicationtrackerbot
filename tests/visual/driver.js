@@ -2059,9 +2059,24 @@
     // `logs`: every stored food log of the 15 days, read again each second.
     // `changes`: each day change, [from, to, ms the middle box then stood in view
     // with the rows of the day before, ms with none].
+    // `frames`: frames since Food was last shown, up to 2. Before the second nothing of
+    // it is on the screen and the app hasn't centred the strip yet, so a read is too
+    // early: a busy Simulator drew none for seconds (bd med-xmt0).
+    // `opened`: where the strip stood since then, [ms, 'shown' | 'frame' | 'scroll', widths].
     async function traceFood() {
         const strip = document.getElementById('food-days');
-        const t = qa.memo.food = { scrollend: 'onscrollend' in window, logs: null, changes: [], gesture: null };
+        const t = qa.memo.food = { scrollend: 'onscrollend' in window, logs: null, changes: [], gesture: null, frames: 2, opened: [] };
+        let shownAt = strip.clientWidth ? 0 : null;
+        const stood = (what) => { if (t.opened.length < 12) t.opened.push([Math.round(window.performance.now() - shownAt), what, foodDayState().pos]); };
+        new window.MutationObserver(() => {
+            if (!strip.clientWidth) shownAt = null;
+            else if (shownAt === null) {
+                shownAt = window.performance.now();
+                Object.assign(t, { frames: 0, opened: [] });
+                stood('shown');
+            }
+        }).observe(document.getElementById('food-view'), { attributes: true, attributeFilter: ['class'] });
+        strip.addEventListener('scroll', () => { if (shownAt !== null) stood('scroll'); });
         qa.foodLogs = async () => {
             const groups = await window.apiCall(`/api/food/log?date=${localDate(new Date())}&days=15`, 'GET') || [];
             return groups.flatMap((g) => g.logs || []).map((l) => [l.id, l.name, l.weight, l.calories, l.eaten_at].join(' ')).sort().join('\n');
@@ -2106,44 +2121,17 @@
                 strip.addEventListener('scroll', moved);
             }, { once: true });
         });
-        traceShown(strip, t);
-        // TEMPORARY (med-xmt0): the page opens Food again by itself, on four ways.
-        const loop = t.loop = { n: 0, sum: {}, bad: [], good: [] };
-        let busy = false;
-        window.setInterval(async () => {
-            if (busy || window.AppStore.get('currentTab') === 'food') return;
-            busy = true;
-            const pause = (ms) => new Promise((go) => { window.setTimeout(go, ms); });
-            const block = (ms) => { const end = window.performance.now() + ms; while (window.performance.now() < end) { /* busy */ } };
-            const way = loop.n % 4;
-            const hidden = way === 3 ? 20 + Math.round(Math.random() * 200) : 300 + Math.round(Math.random() * 900);
-            await pause(hidden);
-            window.switchTab('food');
-            if (way === 1) block(300);
-            if (way === 2) window.requestAnimationFrame(() => window.requestAnimationFrame(() => block(600)));
-            await pause(1600);
-            const one = foodDayState();
-            const trace = t.shown.slice();
-            await pause(one.pos === 1 ? 0 : 1500);
-            const two = foodDayState();
-            const row = { n: loop.n, way, hidden, hiddenAt: t.hiddenAt, date: one.date, list: one.list, pos: [one.pos, two.pos], trace: one.pos === 1 ? trace : t.shown.slice() };
-            const sets = trace.filter((e) => e[1] === 'set').length;
-            const key = `way ${way}, pos ${one.pos}, sets ${sets}`;
-            loop.sum[key] = (loop.sum[key] || 0) + 1;
-            if (one.pos !== 1) loop.bad = [...loop.bad.slice(-9), row];
-            else if (sets > 1 || loop.good.length < 4) loop.good = [...loop.good.slice(-9), row];
-            loop.n += 1;
-            while (foodDayState().date !== 3) { window.shiftFoodDate(foodDayState().date > 3 ? 1 : -1); await pause(300); }
-            if (two.pos !== 1) { window.switchTab('today'); await pause(300); window.switchTab('food'); await pause(500); }
-            qa.again?.();
-            busy = false;
-        }, 20);
         let date = foodDayState().date;
         let last = window.performance.now();
         let was = 0; // what the frame before left on screen: 2 old rows, 3 none, 0 the right ones
         const frame = () => {
             const now = window.performance.now();
             const s = foodDayState();
+            if (shownAt !== null && t.frames < 2) {
+                t.frames += 1;
+                stood('frame');
+                if (t.frames === 2) qa.again?.();
+            }
             if (was) t.changes.at(-1)[was] += Math.round(now - last);
             if (s.date !== date) {
                 t.changes = [...t.changes.slice(-59), [date, s.date, 0, 0]];
@@ -2156,42 +2144,6 @@
             window.requestAnimationFrame(frame);
         };
         window.requestAnimationFrame(frame);
-    }
-
-    // `shown`: what moved the strip since Food was last opened (bd med-xmt0), in px:
-    // [ms, 'set', where it stood, where the page put it, where it then stood],
-    // [ms, 'scroll' | 'scrollend' | a touch event, where it stands], and [ms, 'at', where]
-    // for each frame it stands elsewhere than the frame before. `hiddenAt`: its last place before.
-    function traceShown(strip, t) {
-        const own = Object.getOwnPropertyDescriptor(window.Element.prototype, 'scrollLeft');
-        const at = () => Math.round(own.get.call(strip) * 10) / 10;
-        let from = window.performance.now();
-        let was = at();
-        t.shown = [];
-        const note = (...what) => { if (t.shown.length < 60) t.shown.push([Math.round(window.performance.now() - from), ...what]); };
-        const open = () => {
-            if (was !== null || !strip.clientWidth) return;
-            from = window.performance.now();
-            t.shown = [];
-            was = undefined;
-        };
-        Object.defineProperty(strip, 'scrollLeft', {
-            configurable: true,
-            get: () => own.get.call(strip),
-            set: (v) => { open(); const old = at(); own.set.call(strip, v); note('set', old, v, at()); },
-        });
-        for (const type of ['scroll', 'scrollend', 'touchstart', 'touchend', 'touchcancel']) {
-            window.addEventListener(type, (e) => { if (e.target === strip || type.startsWith('touch')) { open(); note(type, at()); } }, { capture: true, passive: true });
-        }
-        const frame = () => {
-            open();
-            const now = strip.clientWidth ? at() : null;
-            if (now === null && was !== null) t.hiddenAt = was;
-            if (now !== was && now !== null) note('at', now);
-            was = now;
-            window.requestAnimationFrame(frame);
-        };
-        frame();
     }
 
     // Entries right after a day swipe, for XCUITest (Android's twin reads the page

@@ -39,25 +39,6 @@ final class FlowQAFoodSwipeTests: XCTestCase {
         day(0, "open")
         shot("open")
 
-        // TEMPORARY (med-xmt0): step d only, many times, with what moved the strip each time.
-        go(3)
-        let y = cardY(), w = width
-        let end = Date().addingTimeInterval(scene.hasSuffix("timer") ? 15 * 60 : 7 * 60)
-        var i = 0
-        while Date() < end {
-            drag(0, w * [0.7, 0.55, 0.85][i % 3], y, [XCUIGestureVelocity.default, .fast, .slow][(i / 3) % 3])
-            Thread.sleep(forTimeInterval: 3)
-            i += 1
-        }
-        Thread.sleep(forTimeInterval: 4)
-        seen["drags"] = i
-        seen["loop"] = trace(settled())["loop"] ?? ""
-        let loop = XCTAttachment(string: QA.json(seen))
-        loop.name = "food-swipe-\(scene).json"
-        loop.lifetime = .keepAlways
-        add(loop)
-        if start != nil { return }
-
         // a. Slow swipes, no momentum; on today nothing follows.
         swipe(.back, .slow)
         day(1, "a. slow back")
@@ -109,7 +90,11 @@ final class FlowQAFoodSwipeTests: XCTestCase {
             XCTAssertTrue(left, "d. Back did not leave Food: \(QA.json(f?["foodDay"]))")
             Thread.sleep(forTimeInterval: 1)
             openFood()
-            day(3, "d. left-edge Back, Food opened again")
+            let s = day(3, "d. left-edge Back, Food opened again")
+            let opened = trace(s)["opened"] as? [[Any]] ?? []
+            note("d. \(speed.rawValue): where the strip stood, Food opened again", opened)
+            // The app centres the strip within the first frame, before it is painted.
+            XCTAssertEqual(opened.filter { $0[1] as? String == "frame" }.last?[2] as? Double, 1, "d. Food was drawn on another box: \(opened)")
         }
 
         // g. A swipe that starts on a food row opens its actions.
@@ -201,7 +186,8 @@ final class FlowQAFoodSwipeTests: XCTestCase {
         XCTContext.runActivity(named: "\(check): \(QA.json(["saw": value]))") { _ in }
     }
 
-    /// The Food log once two reads in a row agree.
+    /// The Food log once it has been drawn and two reads in a row agree. The report is
+    /// written without a frame too: then it is from before the app centred the strip.
     private func settled() -> [String: Any]? {
         var last = ""
         var s: [String: Any]?
@@ -209,7 +195,7 @@ final class FlowQAFoodSwipeTests: XCTestCase {
             Thread.sleep(forTimeInterval: 0.4)
             s = QA.flow(app)?["foodDay"] as? [String: Any]
             let now = ["shown", "date", "list", "pos", "top", "actions"].map { "\(s?[$0] ?? "nil")" }.joined(separator: "|")
-            if s != nil, now == last { return s }
+            if s != nil, now == last, trace(s)["frames"] as? Int == 2 { return s }
             last = now
         }
         return s
