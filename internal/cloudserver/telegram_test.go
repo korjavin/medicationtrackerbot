@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -3831,5 +3832,76 @@ func TestChildWebhook_MedConfirmForgetsSentMessage(t *testing.T) {
 	}
 	if id, err := f.store.LastReminderMessageID(ctx, f.accountID, stem); err != nil || id != 0 {
 		t.Fatalf("LastReminderMessageID after confirm = %d, %v; want 0", id, err)
+	}
+}
+
+// med-0499: the tap only queues the answer, so the pop-up and the message say
+// "not recorded yet"; the result, recorded or refused, comes from the device
+// and always lands last, even when an open app drains the event at once.
+func TestTapMessage_WaitsForTheDevice(t *testing.T) {
+	const (
+		confirmPopup = "Not recorded yet. Open the app to finish."
+		confirmWait  = "⏳ Not recorded yet. Open the app when online to check the result."
+		skipPopup    = "Skip not recorded yet. Open the app to finish."
+		skipWait     = "⏳ Skip not recorded yet. Open the app when online to check the result."
+		refused      = "⚠️ Not recorded. This reminder no longer matches your schedule. Check your log in the app."
+	)
+	for _, tap := range []struct{ name, data, popup, wait, recorded string }{
+		{"confirm", "s:1767225600:confirm", confirmPopup, confirmWait, "✅ Confirmed 1 medication."},
+		{"workout skip", "w:6:20260720:skip", skipPopup, skipWait, "⏭️ Skipped."},
+		{"bp skip", "bp:1721550000:skip", skipPopup, skipWait, "⏭️ Skipped."},
+		{"weight skip", "wt:1721550000:skip", skipPopup, skipWait, "⏭️ Skipped."},
+	} {
+		for _, result := range []string{"", tap.recorded, refused} {
+			t.Run(tap.name+"/"+result, func(t *testing.T) {
+				top, tg, host, childPath, session, accountID, _, api := tgCommandFixtureAPI(t)
+				if err := api.store.RescheduleRelayRefire(t.Context(), accountID, time.Now().Add(time.Hour), "Medication time", "s:1767225600", "1", 0); err != nil {
+					t.Fatalf("seed med ids: %v", err)
+				}
+				// The wake is sent between the seal and the waiting edit: the app
+				// answers right there.
+				answered := make(chan int, 1)
+				api.SetInboxWaker(func(context.Context, string) {
+					if result == "" {
+						return
+					}
+					body, _ := json.Marshal(map[string]any{"message_id": 9, "text": result})
+					go func() {
+						answered <- doReq(t, top, http.MethodPost, "http://"+host+"/api/telegram/reply-edit", host, session, body).Code
+					}()
+					time.Sleep(100 * time.Millisecond)
+				})
+				secret := childPath[strings.LastIndex(childPath, "/")+1:]
+				if rec := postWebhook(t, top, childPath, secret, workoutCallbackUpdate(tap.data, 12345, "Reminder")); rec.Code != http.StatusOK {
+					t.Fatalf("tap status = %d", rec.Code)
+				}
+				want := []string{tap.wait}
+				if result != "" {
+					if code := <-answered; code != http.StatusNoContent {
+						t.Fatalf("reply-edit status = %d", code)
+					}
+					want = append(want, result)
+				}
+
+				tg.mu.Lock()
+				defer tg.mu.Unlock()
+				var got []string
+				for _, e := range tg.mu.edits {
+					var m struct {
+						Text string `json:"text"`
+					}
+					if err := json.Unmarshal([]byte(e), &m); err != nil {
+						t.Fatalf("edit body %q: %v", e, err)
+					}
+					got = append(got, m.Text)
+				}
+				if !slices.Equal(got, want) {
+					t.Errorf("edits = %q, want %q", got, want)
+				}
+				if len(tg.mu.answered) != 1 || !strings.Contains(tg.mu.answered[0], tap.popup) {
+					t.Errorf("pop-up = %q, want %q", tg.mu.answered, tap.popup)
+				}
+			})
+		}
 	}
 }

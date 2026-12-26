@@ -581,7 +581,7 @@ describe('inbox.js — one mailbox key per account', () => {
             for (let i = 0; i < 3; i += 1) await d.sync.flushConfirmed(ctx);
         };
         const collected = async (...devices) => {
-            expect([mailbox.waiting.length, replies]).toEqual([0, ['This reminder is out of date — open the app to log it.']]);
+            expect([mailbox.waiting.length, replies]).toEqual([0, ['⚠️ Not recorded. This reminder no longer matches your schedule. Check your log in the app.']]);
             for (const d of devices) { await d.pull(); expect(await d.state()).toEqual(OPEN_AT_TWO); }
         };
 

@@ -205,13 +205,23 @@ function isStaleCallback(err) {
 
 // The receipt for a tap that names a dose the vault no longer has at that
 // instant (bd med-wi09.4): a tz change or schedule edit moved it, or the med is
-// gone. Nothing is guessed — the app shows the timeline at that med (MT6).
+// gone. Nothing is guessed — the app shows the timeline at that med (MT6). A
+// Confirm says staleConfirmText instead (bd med-0499); this one is a Snooze's.
 export const OUT_OF_DATE_TEXT = 'This reminder is out of date — open the app to log it.';
 
+// A Confirm's words for the same (Iris 133821, Miles 133854): never "log it",
+// which could get a dose logged twice. Beside other lines it leads with the
+// count, except in generic verbosity, which carries none.
+function staleConfirmText(count, { partial, verbosity }) {
+  const lead = partial && verbosity !== 'generic' ? `${count} medication${count === 1 ? '' : 's'} not recorded.` : 'Not recorded.';
+  return `⚠️ ${lead} This reminder no longer matches your schedule. Check your log in the app.`;
+}
+// The dose was moved and is already settled at its other time.
+const SETTLED_ELSEWHERE_TEXT = 'ℹ️ Nothing added: this dose is already marked in the app.';
+
 // The receipt lines for a Confirm tap's settled doses (bd med-944k). A tap that
-// records nothing must say so on the message — the relay's static "✅
-// Confirmed — waiting for your device" is otherwise left standing over a dose
-// still Due. Only a dose already TAKEN reads as done; one marked skipped in the
+// records nothing must say so on the message — the relay's static "⏳ Not
+// recorded yet" is otherwise left standing for good. Only a dose already TAKEN reads as done; one marked skipped in the
 // app says why it was not recorded; anything else still open after the tap
 // (no write landed) is plainly "not recorded", and so is a tap older than the
 // dose's last in-app action, saying why. Generic verbosity carries no counts.
@@ -351,7 +361,7 @@ async function applySlot(event, { intake, records, now = Date.now, verbosity = '
   // rather than guess a band-wide set — the tap already stopped the nagging
   // server-side, so the cost is "confirm it in the app", not six overnight
   // nags. Still answer the message so the user is not left looking at a
-  // spinner-less "Confirmed" that recorded nothing.
+  // "not recorded yet" that never changes.
   if (!named.length) {
     console.warn('[inbox] intake slot tap carries no medication identity, nothing applied', slotUnix);
     try {
@@ -362,7 +372,7 @@ async function applySlot(event, { intake, records, now = Date.now, verbosity = '
     return;
   }
 
-  const unresolved = named.filter((medId) => before.get(medId) === null);
+  let unresolved = named.filter((medId) => before.get(medId) === null);
 
   const stale = new Set();
   let applied = 0;
@@ -438,10 +448,13 @@ async function applySlot(event, { intake, records, now = Date.now, verbosity = '
     // already settled at its other time.
     const vanished = named.filter((medId) => after.get(medId) === null);
     const [lineage, raw] = vanished.length ? await Promise.all([loadLineage(records), rawIntakes()]) : [];
+    const elsewhere = new Set(vanished.filter((medId) => settledInLineage(lineage, `intake-${medId}-${slotUnix}`, raw)));
     for (const medId of vanished) {
-      if (!settledInLineage(lineage, `intake-${medId}-${slotUnix}`, raw)) notLogged.push({ medId: String(medId), reason: 'unresolved' });
+      if (!elsewhere.has(medId)) notLogged.push({ medId: String(medId), reason: 'unresolved' });
     }
+    unresolved = unresolved.filter((medId) => !elsewhere.has(medId));
     for (const medId of named) {
+      if (elsewhere.has(medId)) continue;
       const dose = after.get(medId);
       if (isOpen(dose)) notLogged.push({ medId: String(medId), reason: stale.has(medId) ? 'stale' : 'open' });
       if (unresolved.includes(medId) || dose === 'gone') continue;
@@ -450,21 +463,21 @@ async function applySlot(event, { intake, records, now = Date.now, verbosity = '
       else if (dose && dose.status === 'SKIPPED') settled.skipped += 1;
       else settled.notRecorded += 1;
     }
-    // Edit the original reminder message to a receipt and drop its buttons
-    // (the edit sends no reply_markup — bug 1) — whenever the drain recorded
-    // nothing, too (bd med-944k: never a silent ack). The one skip is a
-    // redelivery or double-tap of a tap that already landed whole (nothing
-    // applied now, every med confirmed at this tap's instant): that receipt
-    // is already on the message. message_id is absent when Telegram omitted
-    // cq.Message for an old message → editReply is a safe no-op.
-    const landedWhole = applied === 0 && !unresolved.length && settled.confirmed > 0 && !settled.already && !settled.skipped && !settled.stale && !settled.notRecorded;
-    if (!landedWhole) lines.push(...intakeReceiptLines(settled, verbosity));
+    // Edit the original reminder message to a receipt — whenever the drain
+    // recorded nothing, too (bd med-944k: never a silent ack), and on a
+    // redelivery or double-tap that finds everything recorded: that tap put
+    // "not recorded yet" on the message again (bd med-0499), and the receipt is
+    // read from the vault, so it is the same one. message_id is absent when
+    // Telegram omitted cq.Message for an old message → editReply is a safe no-op.
+    lines.push(...intakeReceiptLines(settled, verbosity));
+    if (elsewhere.size) lines.push(SETTLED_ELSEWHERE_TEXT);
+    if (unresolved.length) lines.push(staleConfirmText(unresolved.length, { partial: lines.length > 0, verbosity }));
     // Every named slot tombstoned: still answer the message.
-    if (!landedWhole && !lines.length && !unresolved.length) lines.push(confirmationText({ kind: 'intake' }, { confirmed: 0 }, verbosity));
+    if (!lines.length) lines.push(confirmationText({ kind: 'intake' }, { confirmed: 0 }, verbosity));
   } else if (applied > 0) {
     lines.push(verbosity === 'generic' ? '⏰ Snoozed.' : '⏰ Snoozed — will remind you again shortly.');
   }
-  if (unresolved.length) lines.push(OUT_OF_DATE_TEXT);
+  if (unresolved.length && event.action !== 'confirm') lines.push(OUT_OF_DATE_TEXT);
   if (lines.length) {
     try {
       await editReply(event.message_id, lines.join('\n'));
