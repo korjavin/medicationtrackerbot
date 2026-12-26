@@ -40,18 +40,18 @@ final class FlowQAFoodSwipeTests: XCTestCase {
         shot("open")
 
         // TEMPORARY (med-xmt0): step d only, many times, with what moved the strip each time.
-        for i in 0..<30 {
-            go(3)
-            drag(0, width * 0.7, cardY(), [XCUIGestureVelocity.default, .fast, .slow][i % 3])
-            _ = QA.waitFlow(app, timeout: 10) { $0["tab"] as? String != "food" }
-            if i % 2 == 0 { Thread.sleep(forTimeInterval: 1) }
-            openFood()
-            Thread.sleep(forTimeInterval: 1)
-            let s = day(3, "loop \(i)")
-            table.append(["i": i, "pos": s?["pos"] ?? "", "hiddenAt": trace(s)["hiddenAt"] ?? "", "shown": trace(s)["shown"] ?? ""])
-            if s?["pos"] as? Double != 1 { shot("loop-\(i)") }
+        go(3)
+        let y = cardY(), w = width
+        let end = Date().addingTimeInterval(scene.hasSuffix("timer") ? 15 * 60 : 7 * 60)
+        var i = 0
+        while Date() < end {
+            drag(0, w * [0.7, 0.55, 0.85][i % 3], y, [XCUIGestureVelocity.default, .fast, .slow][(i / 3) % 3])
+            Thread.sleep(forTimeInterval: 3)
+            i += 1
         }
-        seen["table"] = table
+        Thread.sleep(forTimeInterval: 4)
+        seen["drags"] = i
+        seen["loop"] = trace(settled())["loop"] ?? ""
         let loop = XCTAttachment(string: QA.json(seen))
         loop.name = "food-swipe-\(scene).json"
         loop.lifetime = .keepAlways

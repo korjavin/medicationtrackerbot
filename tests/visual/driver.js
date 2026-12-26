@@ -2107,6 +2107,37 @@
             }, { once: true });
         });
         traceShown(strip, t);
+        // TEMPORARY (med-xmt0): the page opens Food again by itself, on four ways.
+        const loop = t.loop = { n: 0, sum: {}, bad: [], good: [] };
+        let busy = false;
+        window.setInterval(async () => {
+            if (busy || window.AppStore.get('currentTab') === 'food') return;
+            busy = true;
+            const pause = (ms) => new Promise((go) => { window.setTimeout(go, ms); });
+            const block = (ms) => { const end = window.performance.now() + ms; while (window.performance.now() < end) { /* busy */ } };
+            const way = loop.n % 4;
+            const hidden = way === 3 ? 20 + Math.round(Math.random() * 200) : 300 + Math.round(Math.random() * 900);
+            await pause(hidden);
+            window.switchTab('food');
+            if (way === 1) block(300);
+            if (way === 2) window.requestAnimationFrame(() => window.requestAnimationFrame(() => block(600)));
+            await pause(1600);
+            const one = foodDayState();
+            const trace = t.shown.slice();
+            await pause(one.pos === 1 ? 0 : 1500);
+            const two = foodDayState();
+            const row = { n: loop.n, way, hidden, hiddenAt: t.hiddenAt, date: one.date, list: one.list, pos: [one.pos, two.pos], trace: one.pos === 1 ? trace : t.shown.slice() };
+            const sets = trace.filter((e) => e[1] === 'set').length;
+            const key = `way ${way}, pos ${one.pos}, sets ${sets}`;
+            loop.sum[key] = (loop.sum[key] || 0) + 1;
+            if (one.pos !== 1) loop.bad = [...loop.bad.slice(-9), row];
+            else if (sets > 1 || loop.good.length < 4) loop.good = [...loop.good.slice(-9), row];
+            loop.n += 1;
+            while (foodDayState().date !== 3) { window.shiftFoodDate(foodDayState().date > 3 ? 1 : -1); await pause(300); }
+            if (two.pos !== 1) { window.switchTab('today'); await pause(300); window.switchTab('food'); await pause(500); }
+            qa.again?.();
+            busy = false;
+        }, 20);
         let date = foodDayState().date;
         let last = window.performance.now();
         let was = 0; // what the frame before left on screen: 2 old rows, 3 none, 0 the right ones
