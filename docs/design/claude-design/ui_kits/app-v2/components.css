@@ -115,6 +115,8 @@ button.wg-row{cursor:pointer}button.wg-row:hover{background:var(--wg-bg-card-hi)
 .wg-row__body{flex:1;min-width:0;display:flex;flex-direction:column;gap:3px}
 .wg-row__title{font:500 var(--wg-fs-md)/1.3 var(--wg-font-ui);color:var(--wg-fg-1);display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
 .wg-row__title--mono{font-family:var(--wg-font-mono);font-size:var(--wg-fs-md)}
+/* a name the person must tell apart from others is never cut (TG6, TG7) */
+.wg-row__title--full{display:block;overflow:visible}
 .wg-row__meta{display:flex;align-items:center;flex-wrap:wrap;gap:4px 8px;font:500 var(--wg-fs-xs)/1.3 var(--wg-font-mono);color:var(--wg-fg-3)}
 .wg-row__trail{display:flex;align-items:center;gap:2px;flex-shrink:0}
 .wg-row__value{padding:0 6px;font:500 var(--wg-fs-md)/1.2 var(--wg-font-mono);color:var(--wg-fg-1);text-align:right;white-space:nowrap}
@@ -209,6 +211,8 @@ button.wg-setting{cursor:pointer}button.wg-setting:hover{background:var(--wg-bg-
 .wg-setting__title{font:500 var(--wg-fs-md)/1.3 var(--wg-font-ui)}
 .wg-setting__desc{font:400 var(--wg-fs-xs)/1.4 var(--wg-font-ui);color:var(--wg-fg-3)}
 .wg-setting__value{font:500 var(--wg-fs-sm) var(--wg-font-mono);color:var(--wg-fg-2);white-space:nowrap}
+.wg-setting__value--wrap{white-space:normal;overflow-wrap:anywhere;text-align:right;max-width:45%}
+.wg-setting__body:has(+.wg-setting__value--wrap){min-width:min-content}
 .wg-setting--boxed{border-radius:var(--wg-r-lg);border:1px solid var(--wg-line);box-shadow:var(--wg-sh-card)}
 .wg-setting--bare{padding-left:0;padding-right:0;background:transparent}
 .wg-setting--danger .wg-setting__title{color:var(--wg-danger-fg)}
@@ -270,6 +274,7 @@ button.wg-setting{cursor:pointer}button.wg-setting:hover{background:var(--wg-bg-
 .wg-sheet__body{flex:1;min-height:0;overflow-y:auto;padding:0 16px 16px;display:flex;flex-direction:column;gap:14px;scrollbar-width:none}
 .wg-sheet__foot{display:flex;gap:8px;padding:12px 16px 30px;flex-shrink:0;border-top:1px solid var(--wg-line);background:var(--wg-bg-sheet)}
 .wg-sheet__foot>.wg-btn{flex:1}.wg-sheet__foot>.wg-btn--primary{flex:2}
+.wg-sheet__foot{flex-wrap:wrap}
 .wg-scrim--kb .wg-sheet__foot{padding-bottom:12px}
 /* action tiles (fast paths) */
 .wg-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.wg-actions--3{grid-template-columns:repeat(3,minmax(0,1fr))}
@@ -429,6 +434,9 @@ button.wg-setting{cursor:pointer}button.wg-setting:hover{background:var(--wg-bg-
 .wg-note>.wg-ico{margin-top:1px;color:var(--wg-fg-2)}
 .wg-note__body{flex:1;min-width:0;display:flex;flex-direction:column;gap:8px;align-items:flex-start}
 .wg-note__body>.wg-list{align-self:stretch}
+/* large text: buttons go under each other instead of out of the note */
+.wg-note__body>.wg-hstack,.wg-note__body .wg-row{flex-wrap:wrap}
+.wg-note__body .wg-row__body{flex:1 1 calc(var(--wg-fs-md)*7)}
 .wg-note__body b{font-weight:600}
 .wg-note--info{background:var(--wg-pending-bg);border-color:var(--wg-pending-line)}.wg-note--info>.wg-ico{color:var(--wg-pending-fg)}
 .wg-note--warn{background:var(--wg-warn-bg);border-color:var(--wg-warn-line)}.wg-note--warn>.wg-ico{color:var(--wg-warn-fg)}
