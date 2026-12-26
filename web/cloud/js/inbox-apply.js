@@ -214,10 +214,11 @@ export const OUT_OF_DATE_TEXT = 'This reminder is out of date — open the app t
 // which could get a dose logged twice.
 const NO_MATCH_TEXT = 'This reminder no longer matches your schedule. Check your log in the app.';
 const SETTLED_ELSEWHERE_TEXT = 'ℹ️ Nothing added: this dose is already marked in the app.';
+const ALL_MARKED_TEXT = 'ℹ️ Nothing added. These doses are already marked in the app.';
 // Generic verbosity, several doses with different results: no counts.
-const PARTLY_RECORDED_TEXT = '⚠️ Only part of your response was recorded. Your schedule has changed. Check your log in the app.';
 const REST_MARKED_TEXT = 'ℹ️ The rest was already marked in the app.';
-const SOME_MARKED_TEXT = 'ℹ️ Some of it was already marked in the app.';
+const SOME_MARKED_TEXT = 'ℹ️ Some doses were already marked in the app.';
+const REST_NO_MATCH_TEXT = `⚠️ The rest was not recorded. ${NO_MATCH_TEXT}`;
 
 // The receipt lines for a Confirm tap's settled doses (bd med-944k). A tap that
 // records nothing must say so on the message — the relay's static "⏳ Not
@@ -229,28 +230,29 @@ const SOME_MARKED_TEXT = 'ℹ️ Some of it was already marked in the app.';
 function intakeReceiptLines({ confirmed, already, skipped, stale, notRecorded, elsewhere, noMatch }, verbosity) {
   const generic = verbosity === 'generic';
   const meds = (n) => `${n} medication${n === 1 ? '' : 's'}`;
-  const refused = skipped || stale || notRecorded;
+  const marked = already + elsewhere;
+  const refusedInApp = skipped || stale;
+  const refused = refusedInApp || notRecorded || noMatch;
+  if (generic && confirmed && refused) {
+    // One line, never "Recorded." above a warning.
+    return [`⚠️ Only part of your response was recorded.${noMatch ? ' Your schedule has changed.' : ''}${refusedInApp ? ' Some doses were skipped or changed in the app.' : ''} Check your log in the app.`];
+  }
   const lines = [];
-  if (generic && confirmed && noMatch) {
-    lines.push(PARTLY_RECORDED_TEXT); // for the saved, the marked and the refused ones
-  } else {
-    if (confirmed) lines.push(confirmationText({ kind: 'intake' }, { confirmed }, verbosity));
-    if (!generic) {
-      if (already) lines.push(`✅ Already taken: ${meds(already)}.`);
-      const alone = elsewhere === 1 && !confirmed && !already && !refused && !noMatch;
-      if (elsewhere) lines.push(alone ? SETTLED_ELSEWHERE_TEXT : `ℹ️ ${meds(elsewhere)} ${elsewhere === 1 ? 'was' : 'were'} already marked in the app.`);
-    } else if (confirmed && (already || elsewhere) && !refused) {
-      lines.push(REST_MARKED_TEXT);
-    } else {
-      if (already && !noMatch) lines.push('✅ Already recorded.');
-      if ((already && noMatch) || (elsewhere && (confirmed || already || refused || noMatch))) lines.push(SOME_MARKED_TEXT);
-      else if (elsewhere) lines.push(SETTLED_ELSEWHERE_TEXT);
-    }
+  if (confirmed) lines.push(confirmationText({ kind: 'intake' }, { confirmed }, verbosity));
+  if (elsewhere && !confirmed && !refused) {
+    lines.push(marked === 1 ? SETTLED_ELSEWHERE_TEXT : ALL_MARKED_TEXT);
+  } else if (!generic) {
+    if (already) lines.push(`✅ Already taken: ${meds(already)}.`);
+    if (elsewhere) lines.push(`ℹ️ ${meds(elsewhere)} ${elsewhere === 1 ? 'was' : 'were'} already marked in the app.`);
+  } else if (marked) {
+    if (confirmed) lines.push(REST_MARKED_TEXT);
+    else lines.push(refused ? SOME_MARKED_TEXT : '✅ Already recorded.');
+    if (noMatch && !refusedInApp && !notRecorded) return [...lines, REST_NO_MATCH_TEXT];
   }
   if (skipped) lines.push(generic ? '⚠️ Not recorded: marked skipped in the app.' : `⚠️ Not recorded: ${meds(skipped)} marked skipped in the app.`);
   if (stale) lines.push(generic ? '⚠️ Not recorded: changed in the app after this tap.' : `⚠️ Not recorded: ${meds(stale)} changed in the app after this tap.`);
   if (notRecorded) lines.push('⚠️ Not recorded — open the app to mark it taken.');
-  if (noMatch && !(generic && confirmed)) lines.push(`⚠️ ${lines.length && !generic ? `${meds(noMatch)} not recorded.` : 'Not recorded.'} ${NO_MATCH_TEXT}`);
+  if (noMatch) lines.push(`⚠️ ${lines.length && !generic ? `${meds(noMatch)} not recorded.` : 'Not recorded.'} ${NO_MATCH_TEXT}`);
   return lines;
 }
 

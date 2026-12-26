@@ -5488,33 +5488,46 @@ describe('inbox-apply.js — taps on lineage-cancelled slots', () => {
 
     // bd med-0499: one reminder, several doses, every mix of results. saved: open
     // at the slot; taken: already taken there; moved: settled at its new time;
-    // skipped: skipped in the app; gone: not in the schedule any more.
+    // skipped: skipped in the app; stale: changed there after the tap; unwritten: no
+    // write landed; gone: not in the schedule any more.
     const SAVED = '✅ Confirmed 1 medication.';
     const TAKEN = '✅ Already taken: 1 medication.';
     const MOVED = 'ℹ️ 1 medication was already marked in the app.';
     const GONE = `⚠️ 1 medication not recorded. ${NO_MATCH}`;
     const SKIPPED = '⚠️ Not recorded: 1 medication marked skipped in the app.';
-    const PARTLY = '⚠️ Only part of your response was recorded. Your schedule has changed. Check your log in the app.';
+    const STALE = '⚠️ Not recorded: 1 medication changed in the app after this tap.';
+    const ONE_MARKED = 'ℹ️ Nothing added: this dose is already marked in the app.';
+    const ALL_MARKED = 'ℹ️ Nothing added. These doses are already marked in the app.';
     const REST = 'ℹ️ The rest was already marked in the app.';
-    const SOME = 'ℹ️ Some of it was already marked in the app.';
+    const SOME = 'ℹ️ Some doses were already marked in the app.';
+    const REST_GONE = '⚠️ The rest was not recorded. This reminder no longer matches your schedule. Check your log in the app.';
     const G_SKIPPED = '⚠️ Not recorded: marked skipped in the app.';
+    const PARTLY_GONE = '⚠️ Only part of your response was recorded. Your schedule has changed. Check your log in the app.';
+    const PARTLY_APP = '⚠️ Only part of your response was recorded. Some doses were skipped or changed in the app. Check your log in the app.';
+    const PARTLY_BOTH = '⚠️ Only part of your response was recorded. Your schedule has changed. Some doses were skipped or changed in the app. Check your log in the app.';
     it.each([
         ['saved', [SAVED], ['✅ Recorded.']],
-        ['moved', ['ℹ️ Nothing added: this dose is already marked in the app.'], ['ℹ️ Nothing added: this dose is already marked in the app.']],
+        ['moved', [ONE_MARKED], [ONE_MARKED]],
+        ['moved moved2', [ALL_MARKED], [ALL_MARKED]],
+        ['taken moved', [ALL_MARKED], [ALL_MARKED]],
+        ['taken', [TAKEN], ['✅ Already recorded.']],
         ['gone', [`⚠️ Not recorded. ${NO_MATCH}`], [`⚠️ Not recorded. ${NO_MATCH}`]],
-        ['saved gone', [SAVED, GONE], [PARTLY]],
         ['saved moved', [SAVED, MOVED], ['✅ Recorded.', REST]],
         ['saved moved moved2', [SAVED, 'ℹ️ 2 medications were already marked in the app.'], ['✅ Recorded.', REST]],
         ['saved taken', [SAVED, TAKEN], ['✅ Recorded.', REST]],
         ['saved taken moved', [SAVED, TAKEN, MOVED], ['✅ Recorded.', REST]],
-        ['saved moved gone', [SAVED, MOVED, GONE], [PARTLY]],
-        ['saved taken gone', [SAVED, TAKEN, GONE], [PARTLY]],
-        ['moved gone', [MOVED, GONE], [SOME, `⚠️ Not recorded. ${NO_MATCH}`]],
-        ['taken gone', [TAKEN, GONE], [SOME, `⚠️ Not recorded. ${NO_MATCH}`]],
-        ['taken moved', [TAKEN, MOVED], ['✅ Already recorded.', SOME]],
-        ['saved moved skipped', [SAVED, MOVED, SKIPPED], ['✅ Recorded.', SOME, G_SKIPPED]],
-        ['saved skipped', [SAVED, SKIPPED], ['✅ Recorded.', G_SKIPPED]],
-        ['saved skipped gone', [SAVED, SKIPPED, GONE], [PARTLY, G_SKIPPED]],
+        ['saved gone', [SAVED, GONE], [PARTLY_GONE]],
+        ['saved moved gone', [SAVED, MOVED, GONE], [PARTLY_GONE]],
+        ['saved taken gone', [SAVED, TAKEN, GONE], [PARTLY_GONE]],
+        ['saved skipped', [SAVED, SKIPPED], [PARTLY_APP]],
+        ['saved stale', [SAVED, STALE], [PARTLY_APP]],
+        ['saved moved skipped', [SAVED, MOVED, SKIPPED], [PARTLY_APP]],
+        ['saved skipped gone', [SAVED, SKIPPED, GONE], [PARTLY_BOTH]],
+        ['saved unwritten', [SAVED, '⚠️ Not recorded — open the app to mark it taken.'], ['⚠️ Only part of your response was recorded. Check your log in the app.']],
+        ['moved gone', [MOVED, GONE], [SOME, REST_GONE]],
+        ['taken gone', [TAKEN, GONE], [SOME, REST_GONE]],
+        ['taken skipped', [TAKEN, SKIPPED], [SOME, G_SKIPPED]],
+        ['moved skipped gone', [MOVED, SKIPPED, GONE], [SOME, G_SKIPPED, `⚠️ Not recorded. ${NO_MATCH}`]],
     ])('one reminder with different results: %s', async (mix, detailed, generic) => {
         for (const [verbosity, lines] of [['detailed', detailed], ['generic', generic]]) {
             const names = mix.split(' ');
@@ -5525,6 +5538,7 @@ describe('inbox-apply.js — taps on lineage-cancelled slots', () => {
                 medication: names.filter((n) => n !== 'gone').map((n) => ({ ...med, recordId: n })),
                 intake: [
                     at('saved', A), at('taken', A, { status: 'TAKEN', taken_at: iso(A) }), at('skipped', A, { status: 'SKIPPED' }),
+                    at('stale', A, { status: 'UNTAKEN', acted_at: iso(A + 120), rev: 2 }), at('unwritten', A),
                     ...moved.map((n) => at(n, B, { status: 'TAKEN', taken_at: iso(B) })),
                 ].filter((i) => names.includes(i.medication_id)),
                 medsched: moved.map(move),
@@ -5532,12 +5546,14 @@ describe('inbox-apply.js — taps on lineage-cancelled slots', () => {
             });
             const editReply = vi.fn(async () => {});
             const onOutOfDate = vi.fn();
-            const { wrote } = await applyIntakeSlotAction(
+            const intake = domainFor(records, chainNow);
+            const confirm = async (occId, atMs) => (occId.includes('unwritten') ? undefined : intake.confirm(occId, atMs));
+            await applyIntakeSlotAction(
                 { kind: INTAKE_SLOT_ACTION, slot_unix: A, action: 'confirm', at_unix: A + 60, medication_ids: names, message_id: 5 },
-                { intake: domainFor(records, chainNow), records, now: chainNow, editReply, onOutOfDate, verbosity },
+                { intake: { ...intake, confirm }, records, now: chainNow, editReply, onOutOfDate, verbosity },
             );
             expect(editReply.mock.calls).toEqual([[5, lines.join('\n')]]);
-            expect(wrote).toBe(names.includes('saved') ? 1 : 0);
+            expect((await records.list('intake')).filter((i) => i.taken_at === iso(A + 60)).map((i) => i.medication_id)).toEqual(names.filter((n) => n === 'saved'));
             expect(onOutOfDate.mock.calls).toEqual(names.includes('gone') ? [[{ medId: 'gone', scheduled: iso(A), count: 1 }]] : []);
         }
     });
