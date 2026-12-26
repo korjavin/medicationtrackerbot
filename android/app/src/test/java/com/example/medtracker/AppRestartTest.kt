@@ -66,7 +66,7 @@ class AppRestartTest {
         val reply = { s: String -> replies += s; Unit }
         MainActivity::class.java.declaredMethods.single { it.name == "onBridge" }.apply { isAccessible = true }
             .invoke(a, JSONObject().put("op", op).put("id", 1).put("args", args).toString(), Uri.parse(origin), main, reply)
-        if (op == "local.reset" || op == "local.erase") afterTheLog()
+        if (op == "local.reset" || op == "local.erase" || op == "setEgressHosts") afterTheLog()
         assertTrue("$op answered ${replies.size} times: $replies", replies.size <= 1)
         return replies.firstOrNull()?.let { JSONObject(it) }
     }
@@ -662,8 +662,11 @@ class AppRestartTest {
     /** bd med-vy29: the page's list, never a wider one in this process, and on the disk with the spare's room. */
     @Test
     fun theHostsOfAnOwnAiReachAFullPhonesDisk() {
-        fun changed(vararg hosts: String) = bridge(activity(), "setEgressHosts", JSONObject().put("hosts", JSONArray(hosts.toList())))!!
-            .getJSONObject("result").getBoolean("changed").also { afterTheLog() }
+        fun changed(vararg hosts: String, saved: Boolean = true): Boolean {
+            val r = bridge(activity(), "setEgressHosts", JSONObject().put("hosts", JSONArray(hosts.toList())))!!.getJSONObject("result")
+            assertEquals("the page is told whether it is on the disk", saved, r.opt("saved"))
+            return r.getBoolean("changed")
+        }
         fun written() = ReflectionHelpers.callStaticMethod<Unit>(Class.forName("android.app.QueuedWork"), "waitToFinish")
         fun full(spare: Boolean, body: () -> Unit) {
             written()
@@ -677,9 +680,9 @@ class AppRestartTest {
         full(false) {} // a new process
         assertEquals("a normal write, its form unchanged", "a.test b.test", shell.getString(key, null))
         full(false) {
-            assertTrue("the page loads again with the new list", changed("a.test"))
+            assertTrue("the page loads again with the new list", changed("a.test", saved = false))
             assertEquals("a.test", shell.getString(key, null))
-            assertFalse("once", changed("a.test"))
+            assertFalse("once", changed("a.test", saved = false))
         }
         assertEquals("refused: the old list until the page sends its own", "a.test b.test", shell.getString(key, null))
         for (hosts in listOf(arrayOf("a.test"), arrayOf("a.test", "c.test"))) {
